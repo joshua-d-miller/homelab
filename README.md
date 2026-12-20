@@ -5,7 +5,7 @@ Small tools from a home network built around Proxmox, OPNsense, Omada and Home A
 | Folder | What it does |
 |---|---|
 | [`dns/`](dns/) | Keeps DNS (BIND), DHCP leases (Kea) and Omada client names in step, from one list of names. |
-| [`homekit/`](homekit/) | `hk-provision`: brings a factory-reset Meross HomeKit device back onto Wi-Fi, re-pairs it to Home Assistant and restores its name, area and entity IDs. Can also add each device to Meross LAN so firmware updates show up in Home Assistant. |
+| [`homekit/`](homekit/) | `hk-provision`: brings a factory-reset Meross HomeKit device back onto Wi-Fi, re-pairs it to Home Assistant and restores its name, area and entity IDs. With its small Home Assistant helper (`homekit/ha/`), the HA HomeKit Bridge keeps the same accessory, so Apple Home keeps the name, room and automations. Can also add each device to Meross LAN so firmware updates show up in Home Assistant. |
 
 More will be added as they're cleaned up for sharing.
 

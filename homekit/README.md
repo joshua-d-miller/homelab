@@ -4,7 +4,7 @@ Brings a Meross HomeKit device back after a factory reset, with no manual steps.
 
 A reset Meross device loses its Wi-Fi and its HomeKit pairing, and its pairing ID
 changes, so Home Assistant sees a brand-new device. `hk-provision` watches for a
-reset device's setup hotspot (`Meross_SW_xxxx`), gives it your IoT Wi-Fi, removes
+reset device's setup hotspot (`Meross_SW_xxxx` and the like), gives it your IoT Wi-Fi, removes
 the dead Home Assistant entry, pairs the device again with its setup code, and puts
 the old entity IDs, name and area back. With [pin](#keep-apple-home-the-same-after-a-reset-pin)
 set up, the HA HomeKit Bridge and Apple Home never notice: names, rooms and
@@ -13,7 +13,9 @@ automations stay.
 It also names a **new** device. Give it a label of the form `Area | Device` and it
 sets the Home Assistant device name to `Device`, puts it in the HA area `Area`
 (creating the area if it is missing), and gives its main entity the ID
-`<type>.<area>_<device>`.
+`<type>.<area>_<device>`, with an HA icon picked from the device name (fan, lamp,
+light, plug, printer, garage opener and so on). The icon is for Home Assistant only:
+Apple Home picks its own from the accessory type.
 
 ## What you need
 
@@ -21,7 +23,8 @@ sets the Home Assistant device name to `Device`, puts it in the HA area `Area`
   works if the radio is handed to it. The host must not be using the radio.
 - A Home Assistant with the HomeKit Device integration, and a long-lived access token.
 - Each device's HomeKit setup code (the 8 digits under the device's QR sticker).
-- `python3`, `python3-aiohttp`, `iw`, `iproute2`, `git`.
+- `python3`, `python3-aiohttp`, `iw`, `iproute2`, `git`, and `openssl` for newer firmware
+  (see [Newer firmware](#newer-firmware)).
 - **If you want firmware updates for Meross devices:** the
   [Meross LAN](https://github.com/krahabb/meross_lan) integration, version 6.0 or newer,
   installed in Home Assistant through HACS. Without it, recovery and naming still work,
@@ -63,19 +66,38 @@ script refuses to start if they are not `chmod 600`.
   After a later reset it is restored from what was saved.
 - **A device you reset:** nothing to do. Watch it with
   `journalctl -u homekit-provisioner -f`. Devices are handled one at a time, about
-  30 seconds each.
+  30 seconds each. Nothing else is needed: no reload or restart in Home Assistant.
+- **You renamed an entity in HA:** run `hk-provision learn` again, or the next reset puts
+  the old entity ID back.
 - **Pause it:** `touch /etc/homekit-provisioner/PAUSE`; remove the file to resume.
+- **See what a reset device says about itself:** pause the service, then
+  `hk-provision hotspot-probe Meross_SW_00AA`. It joins the hotspot, prints the model,
+  firmware and what the device supports, and changes nothing on it.
 
 Only devices in the vault are touched, and a hotspot only counts if its MAC prefix is
 Meross's and its last four digits match its name.
 The prefixes it accepts are `prefixes` in the vault (see `vault.json.example`); leave it
 out and the two Meross prefixes known today are used. Add one there if Meross ships
 devices with a new prefix. Likewise `hotspots` lists the setup
-hotspot names to look for (the name plus the last four hex digits of the MAC, default
-`Meross_SW_`), so a model that names its hotspot differently can be added with a
-config edit. The four digits must still match the hotspot's MAC, so a stranger's
+hotspot names to look for (the name plus the last four hex digits of the MAC). The
+defaults are `Meross_SW_` (switches and plugs), `Meross_SL_` (lights, such as LED strips)
+and `Meross_MG_` (the MSG200 garage opener). Setting `hotspots` replaces the defaults, so
+list all the ones you want. A model that names its hotspot differently can be added with
+a config edit. The name your phone shows can differ from what the device broadcasts in
+setup mode (the MSG200 shows as `MSG200-xxxx` on a phone), so check with
+`iw dev <radio> scan | grep -i "SSID: Meross"`. The four digits must still match the hotspot's MAC, so a stranger's
 hotspot is never touched. Other models may also use a different setup address or
 Wi-Fi request than the `Meross_SW_` switches, so test one before trusting it.
+
+## Newer firmware
+
+Older Meross firmware (4.x) takes the Wi-Fi settings in one plain request. Newer firmware
+(7.x, for example the MSS110 plug on 7.3.46) closes that connection. For those,
+`hk-provision` sets up the encrypted setup channel the device asks for (an
+`Appliance.Encrypt.ECDHE` key exchange) and sends the settings over it with an
+encrypted password, as the open-source [Meross](https://github.com/bytespider/Meross)
+tool does. It tries the plain request first, so nothing changes for older devices.
+`openssl` does the key exchange.
 
 ## Keep Apple Home the same after a reset (pin)
 
@@ -104,7 +126,12 @@ that `hk-provision` calls through HA's API. Set that up once:
    `<file>.bak-hkpin` first.
 
 `sync` runs `pin` at the end, so a device you add to the bridge later is pinned the next
-time you run `sync`. Do that before the device's first reset.
+time you run `sync`. Do that before the device's first reset. A device with several
+accessories (a garage opener with one per door, a two-outlet plug) puts them on separate
+HA devices; they are all found by the device's pairing ID and pinned together.
+
+Avoid **Reload** on the HomeKit Bridge. In testing, a reload once left every accessory in
+it "No Response" until Home Assistant was restarted. A reset never needs one.
 
 ## Firmware updates
 
@@ -181,6 +208,27 @@ reset the device, add it in Apple Home, update it in the Meross app with your ph
 same Wi-Fi, remove it from Apple Home, reset it again and remove the pause. The service
 then recovers it as usual. It is more steps and Meross LAN avoids all of them.
 
+## Troubleshooting
+
+- **`authentication_error` when pairing:** the setup code in the vault is wrong (a
+  mistyped or swapped digit). Run `hk-provision add 00aa` again with the right code and
+  the same label; the service retries by itself.
+- **A reset device is never noticed:** the hotspot may have a name the service does not
+  look for, or be out of the radio's range. Scan for it (see the `hotspots` note above),
+  and add its name to `hotspots` if needed. Some devices leave setup mode after a few
+  minutes, so reset again just before watching the log.
+- **`the device never acknowledged the Wi-Fi settings`:** pause the service and run
+  `hotspot-probe` on it; paste what it prints into an issue.
+- **A Meross LAN entry made before the reset stops working** (`Invalid key`, MQTT rate
+  limit errors): the old entry still signs with the key the device had before it was
+  reset. In Home Assistant, open the entry's Configure, clear the device key and set the
+  protocol to HTTP. If the key cannot be cleared, delete the entry and run
+  `hk-provision sync` to add it again (rename its entities afterwards if they were renamed
+  by hand).
+- **Meross LAN shows a newer-firmware device as unavailable** while HomeKit control works:
+  some 7.x firmware does not answer Meross LAN's local requests. That is a Meross LAN
+  limitation; control through HomeKit and Apple Home is not affected.
+
 ## Update
 
 ```
@@ -195,7 +243,7 @@ the old version back if the test fails.
 
 - Adding a new accessory to the HA HomeKit Bridge's entity list, and choosing its
   room in Apple Home. Both are one-time steps per device.
-- Other device families. Only `Meross_SW_xxxx` hotspots are recognised.
+- Other device families. Only the hotspot names in `hotspots` are recognised.
 
 ## License
 

@@ -4,7 +4,7 @@
  "ssid": "YOUR_IOT_WIFI_NAME",
  "notify": null,
  "prefixes": ["48:e1:e9", "c4:e7:ae"],
- "hotspots": ["Meross_SW_"],
+ "hotspots": ["Meross_SW_", "Meross_SL_", "Meross_MG_"],
  "meross_lan": false,
  "dns_zone": "iot.example.net",
  "meross_label": "Meross LAN",

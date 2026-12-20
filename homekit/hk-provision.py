@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.7.2
+#   Version:   1.7.3
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -65,7 +65,8 @@
 #
 #   Known limitations
 #     - Only recovers devices whose setup hotspot is named <name>xxxx (name =
-#       Meross_SW_ by default, or "hotspots" in the vault), and
+#       Meross_SW_, Meross_SL_ or Meross_MG_ by default, or "hotspots" in
+#       the vault), and
 #       whose MAC starts with an allowed prefix (MEROSS_OUIS by default, or
 #       "prefixes" in the vault).
 #     - Matches devices by the last four hex digits of their MAC, never by
@@ -93,6 +94,9 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.7.3   | 2026-12-20 | Joshua Miller | Meross_MG_ (the MSG200 garage   |
+#   |         |            |               | opener's hotspot) is looked for |
+#   |         |            |               | by default.                     |
 #   | 1.7.2   | 2026-12-20 | Joshua Miller | A command (learn, sync) saving  |
 #   |         |            |               | at the same moment as the       |
 #   |         |            |               | service no longer crashes: each |
@@ -211,7 +215,7 @@ IFACE = os.environ.get("HK_IFACE", "wlo1")
 AP_IP, MY_IP = "10.10.10.1", "10.10.10.2"   # a Meross setup hotspot's addresses
 SCAN_EVERY = 15                     # seconds between hotspot scans
 MEROSS_OUIS = ("48:e1:e9", "c4:e7:ae")      # default Meross MAC prefixes; the vault can override
-HOTSPOT_NAMES = ("Meross_SW_", "Meross_SL_")              # default setup hotspot name starts; the vault can override
+HOTSPOT_NAMES = ("Meross_SW_", "Meross_SL_", "Meross_MG_")              # default setup hotspot name starts; the vault can override
 MEROSS_LABEL = "Meross LAN"                       # HA label put on every Meross LAN entity (vault "meross_label")
 MEROSS_DOMAIN = "meross_lan"                     # Home Assistant integration used for firmware visibility
 PRIMARY = ("switch", "light", "fan", "cover")   # entity types that get a new entity ID
