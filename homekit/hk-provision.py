@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.5.3
+#   Version:   1.5.4
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -30,7 +30,7 @@
 #   Usage:     hk-provision run | learn | name <last4> [label] | add <last4>
 #                            | host <last4> [address|auto] | meross-probe
 #                            | meross-link <last4> | sync [--check] | set-wifi
-#                            | set-token | selftest
+#                            | set-token | hotspot-probe <hotspot> | selftest
 #                run         the service loop; scans for hotspots forever
 #                learn       save how every vault device looks in HA right now
 #                name        name a paired device from its vault label (give
@@ -46,6 +46,8 @@
 #                            name and label it, put it in its area, and hide
 #                            its everyday entities, leaving the update entity
 #                            (or update button) shown
+#                hotspot-probe  join a reset device's setup hotspot and print what it
+#                            says about itself (pause the service first)
 #                sync        for every vault device: name it if nothing is saved,
 #                            then add it to Meross LAN or tidy it. --check only
 #                            reports. One line each; exits 1 if any failed
@@ -79,6 +81,11 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.5.4   | 2026-12-20 | Joshua Miller | New: hotspot-probe <Meross_SW_ |
+#   |         |            |               | xxxx> shows what a setup        |
+#   |         |            |               | hotspot says about itself. The  |
+#   |         |            |               | Meross_SL_ (light) hotspot is   |
+#   |         |            |               | now looked for by default.      |
 #   | 1.5.3   | 2026-12-20 | Joshua Miller | The Meross LAN switch or light  |
 #   |         |            |               | gets the same icon as the       |
 #   |         |            |               | HomeKit one, not a plug.        |
@@ -156,7 +163,7 @@ IFACE = os.environ.get("HK_IFACE", "wlo1")
 AP_IP, MY_IP = "10.10.10.1", "10.10.10.2"   # a Meross setup hotspot's addresses
 SCAN_EVERY = 15                     # seconds between hotspot scans
 MEROSS_OUIS = ("48:e1:e9", "c4:e7:ae")      # default Meross MAC prefixes; the vault can override
-HOTSPOT_NAMES = ("Meross_SW_",)               # default setup hotspot name starts; the vault can override
+HOTSPOT_NAMES = ("Meross_SW_", "Meross_SL_")              # default setup hotspot name starts; the vault can override
 MEROSS_LABEL = "Meross LAN"                       # HA label put on every Meross LAN entity (vault "meross_label")
 MEROSS_DOMAIN = "meross_lan"                     # Home Assistant integration used for firmware visibility
 PRIMARY = ("switch", "light", "fan", "cover")   # entity types that get a new entity ID
@@ -1038,6 +1045,34 @@ def cmd_host(suffix, host=None):
 
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------------------- ###
+### | cmd_hotspot_probe | ###
+### --------------------- ###
+# For a device whose Wi-Fi setup fails: joins its setup hotspot, asks it what
+# it can do and prints the answers (ids and addresses blanked). Sends nothing
+# that changes the device. Create the PAUSE file first so the service leaves
+# the radio alone, and remove it afterwards.
+def cmd_hotspot_probe(hotspot):
+    assert re.fullmatch(r"[\w-]{1,32}", hotspot), "give the hotspot name, e.g. Meross_SW_00AA"
+    quiet = lambda x: ({k: "-" if k in ("uuid", "macAddress", "wifiMac", "innerIp", "ssid", "key")
+                        else quiet(v) for k, v in x.items()} if isinstance(x, dict)
+                       else [quiet(i) for i in x] if isinstance(x, list) else x)
+    sh("ip", "link", "set", IFACE, "up")
+    try:
+        sh("iw", "dev", IFACE, "connect", "-w", hotspot, timeout=25)
+        if "Connected to" not in sh("iw", "dev", IFACE, "link").stdout:
+            sys.exit(f"could not join {hotspot}")
+        sh("ip", "addr", "replace", f"{MY_IP}/24", "dev", IFACE)
+        for ns in ("Appliance.System.Ability", "Appliance.System.All", "Appliance.Config.WifiList"):
+            try:
+                print(ns, json.dumps(quiet(meross_request(ns, "GET", {}).get("payload")), indent=1))
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                print(ns, "failed:", e)
+    finally:
+        sh("iw", "dev", IFACE, "disconnect")
+        sh("ip", "addr", "flush", "dev", IFACE)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------------------- ###
 ### | cmd_meross_probe | ###
 ### -------------------- ###
@@ -1529,6 +1564,8 @@ def main():
         cmd_meross_probe()
     elif cmd == "meross-link" and len(args) == 1:
         cmd_meross_link(args[0])
+    elif cmd == "hotspot-probe" and len(args) == 1:
+        cmd_hotspot_probe(*args)
     elif cmd == "sync" and args in ([], ["--check"]):
         cmd_sync(bool(args))
     elif cmd == "set-wifi":
@@ -1540,7 +1577,7 @@ def main():
     else:
         print("usage: hk-provision run | learn | name <last4> [label] | add <last4>"
               " | host <last4> <address> | meross-probe | meross-link <last4>"
-              " | sync [--check] | set-wifi | set-token | selftest")
+              " | sync [--check] | set-wifi | set-token | hotspot-probe <hotspot> | selftest")
         sys.exit(1)
 
 
