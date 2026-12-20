@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.5.2
+#   Version:   1.5.3
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -79,6 +79,9 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.5.3   | 2026-12-20 | Joshua Miller | The Meross LAN switch or light  |
+#   |         |            |               | gets the same icon as the       |
+#   |         |            |               | HomeKit one, not a plug.        |
 #   | 1.5.2   | 2026-12-20 | Joshua Miller | A named device's main entity   |
 #   |         |            |               | gets an icon from its name (fan,|
 #   |         |            |               | lamp, light...), kept on reset. |
@@ -812,6 +815,7 @@ def find_meross_lan(devices, entry_ids, suffix, saved_id=None):
 #   - renames entities from the plugin's model name to meross_<name>, so they
 #     cannot clash with the HomeKit entities or a second device of the model,
 #   - labels every entity,
+#   - gives the switch or light the same icon as the HomeKit one (see pick_icon),
 #   - hides everything except the firmware entity (an update entity, or the
 #     Update button a device with no cloud binding gets), which is made visible. Nothing
 #     is disabled, so a hidden sensor still works.
@@ -846,6 +850,8 @@ def meross_steps(entry, device, entities, name, label_id, area_id, visible):
             upd["hidden_by"] = "user"
         if label_id and label_id not in (e.get("labels") or []):
             upd["labels"] = sorted(set(e.get("labels") or []) | {label_id})
+        if kind in PRIMARY and pick_icon(name) and e.get("icon") != pick_icon(name):
+            upd["icon"] = pick_icon(name)
         if upd:
             steps.append({"type": "config/entity_registry/update", "entity_id": e["entity_id"], **upd})
     return steps
@@ -1420,7 +1426,7 @@ def selftest():
          "name_by_user": "Josh's Office Lights (Meross LAN)", "area_id": "basement"},
         {"type": "config_entries/update", "entry_id": "e1", "title": "Meross LAN: Josh's Office Lights"},
         {"type": u, "entity_id": "switch.dimmer_switch", "new_entity_id": "switch.meross_joshs_office_lights",
-         "hidden_by": "user", "labels": ["L1"]},
+         "hidden_by": "user", "labels": ["L1"], "icon": "mdi:lightbulb-group"},
         {"type": u, "entity_id": "select.dimmer_switch_led_mode",
          "new_entity_id": "select.meross_joshs_office_lights_led_mode", "hidden_by": "user", "labels": ["L1", "old"]},
         {"type": u, "entity_id": "update.dimmer_switch_update",
@@ -1429,7 +1435,7 @@ def selftest():
          "new_entity_id": "sensor.meross_joshs_office_lights_signal_strength", "labels": ["L1"]}]   # HomeKit and other devices untouched
     done_dev = {**dev, "name_by_user": "Josh's Office Lights (Meross LAN)", "area_id": "basement"}
     done_entry = {**entry, "title": "Meross LAN: Josh's Office Lights"}
-    done = [{**e, "entity_id": e["entity_id"].replace("dimmer_switch", "meross_joshs_office_lights"), "labels": ["L1", "old"],
+    done = [{**e, "entity_id": e["entity_id"].replace("dimmer_switch", "meross_joshs_office_lights"), "labels": ["L1", "old"], "icon": "mdi:lightbulb-group",
              "hidden_by": None if e["entity_id"].startswith("update") else "user"} for e in ents[:4]]
     assert meross_steps(done_entry, done_dev, done, "Josh's Office Lights", "L1", "basement", False) == []   # second run does nothing
     btn = [{"entity_id": "button.meross_x_update", "device_id": "m1", "platform": "meross_lan", "hidden_by": "user", "labels": ["L1"]},
