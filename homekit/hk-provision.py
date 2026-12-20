@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.6.0
+#   Version:   1.6.1
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -81,6 +81,10 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.6.1   | 2026-12-20 | Joshua Miller | Newer firmware wants an         |
+#   |         |            |               | encrypted setup channel, not    |
+#   |         |            |               | only an encrypted password. The |
+#   |         |            |               | fallback now uses that channel. |
 #   | 1.6.0   | 2026-12-20 | Joshua Miller | Newer Meross firmware (7.x,     |
 #   |         |            |               | such as the MSS110 plug) closes |
 #   |         |            |               | the plain Wi-Fi request. Now    |
@@ -362,7 +366,7 @@ def device_gone(err, timed_out_before, link_text):
 ### ------------------ ###
 # Sends one signed request to a device in setup mode. In setup mode the
 # device key is empty, so sign = md5(messageId + timestamp).
-def meross_request(namespace, method, payload):
+def meross_request(namespace, method, payload, channel_key=None):
     mid, ts = uuid.uuid4().hex, int(time.time())
     body = {"header": {"messageId": mid, "namespace": namespace,
                        "method": method, "payloadVersion": 1,
@@ -370,31 +374,52 @@ def meross_request(namespace, method, payload):
                        "timestampMs": 0,
                        "sign": hashlib.md5(f"{mid}{ts}".encode()).hexdigest()},
             "payload": payload}
-    req = urllib.request.Request(f"http://{AP_IP}/config",
-                                 json.dumps(body).encode(),
-                                 {"Content-Type": "application/json"})
+    data, kind = json.dumps(body).encode(), "application/json"
+    if channel_key:
+        data, kind = base64.b64encode(aes_cbc(data, channel_key)), "application/octet-stream"
+    req = urllib.request.Request(f"http://{AP_IP}/config", data, {"Content-Type": kind})
     with urllib.request.urlopen(req, timeout=20) as resp:
+        if channel_key:
+            return json.loads(aes_cbc(base64.b64decode(resp.read()), channel_key, decrypt=True).rstrip(b"\0"))
         return json.load(resp)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | aes_cbc | ###
+### ----------- ###
+# AES-256-CBC the way Meross does it: the key is a 32-character text, the IV is
+# sixteen "0" characters and the data is padded with NUL bytes (on the way in).
+# Done by openssl, so there is nothing to install but openssl itself.
+def aes_cbc(raw, key_text, decrypt=False):
+    if not shutil.which("openssl"):
+        raise RuntimeError("openssl is needed for this device: apt install openssl")
+    if not decrypt:
+        raw += b"\0" * (-len(raw) % 16)
+    return subprocess.run(["openssl", "enc", "-aes-256-cbc", "-nopad"] + (["-d"] if decrypt else [])
+                          + ["-K", key_text.encode().hex(), "-iv", (b"0" * 16).hex()],
+                          input=raw, capture_output=True, check=True).stdout
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------------ ###
 ### | wifix_password | ###
 ### ------------------ ###
-# The Wi-Fi password as Appliance.Config.WifiX wants it: AES-256-CBC, the key
-# being the hex of md5(type + uuid + MAC) used as text, an IV of sixteen "0"
-# characters, NUL padding, then base64. `hw` is the "hardware" part of the
-# device's System.All answer. The password goes to openssl on stdin. This is
-# the scheme the open-source bytespider/Meross tool uses.
+# The Wi-Fi password as Appliance.Config.WifiX wants it: aes_cbc with the key
+# md5(type + uuid + MAC) as hex text, then base64. `hw` is the "hardware" part
+# of the device's System.All answer.
 def wifix_password(password, hw):
-    if not shutil.which("openssl"):
-        raise RuntimeError("openssl is needed for this device: apt install openssl")
     key = hashlib.md5(f"{hw['type']}{hw['uuid']}{hw['macAddress']}".encode()).hexdigest()
-    raw = password.encode()
-    raw += b"\0" * (-len(raw) % 16)
-    out = subprocess.run(["openssl", "enc", "-aes-256-cbc", "-nopad", "-K", key.encode().hex(),
-                          "-iv", (b"0" * 16).hex()],
-                         input=raw, capture_output=True, check=True).stdout
-    return base64.b64encode(out).decode()
+    return base64.b64encode(aes_cbc(password.encode(), key)).decode()
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------------- ###
+### | channel_key | ###
+### --------------- ###
+# The key for the encrypted setup channel that newer firmware (it lists
+# Appliance.Encrypt.ECDHE) insists on: md5 of part of the UUID and the MAC. A
+# device in setup mode has no key of its own, so that part is empty. Meross
+# LAN uses the same scheme for devices that have a key.
+def channel_key(hw):
+    return hashlib.md5(f"{hw['uuid'][3:22]}{hw['macAddress']}".encode()).hexdigest()
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------- ###
@@ -428,18 +453,26 @@ def give_wifi(hotspot, ssid, password):
                     return
                 timed_out = timed_out or "timed out" in str(e)
             time.sleep(2)
-        log("  trying Appliance.Config.WifiX (newer firmware)")
+        log("  trying the encrypted setup channel (newer firmware)")
         try:
             hw = meross_request("Appliance.System.All", "GET", {})["payload"]["all"]["system"]["hardware"]
-            payload["wifi"]["password"] = wifix_password(password, hw)
-            reply = meross_request("Appliance.Config.WifiX", "SET", payload)
-            if reply["header"]["method"] == "SETACK":
-                return
-        except (OSError, ValueError, KeyError, http.client.HTTPException, subprocess.CalledProcessError) as e:
-            log(f"  WifiX request failed: {e}")
-            if device_gone(e, timed_out, sh("iw", "dev", IFACE, "link").stdout):
-                log("  the device left its setup hotspot, so it probably took the Wi-Fi settings")
-                return
+        except (OSError, ValueError, KeyError, http.client.HTTPException) as e:
+            log(f"  could not read the device's details: {e}")
+            hw = None
+        for ns, pw in (("Appliance.Config.WifiX", wifix_password(password, hw) if hw else None),
+                       ("Appliance.Config.Wifi", b64(password))):
+            if not hw:
+                break
+            try:
+                reply = meross_request(ns, "SET", {"wifi": {**payload["wifi"], "password": pw}}, channel_key(hw))
+                if reply["header"]["method"] == "SETACK":
+                    return
+                log(f"  {ns} answered {reply['header']['method']}")
+            except (OSError, ValueError, KeyError, http.client.HTTPException, subprocess.CalledProcessError) as e:
+                log(f"  {ns} (encrypted) failed: {e}")
+                if device_gone(e, timed_out, sh("iw", "dev", IFACE, "link").stdout):
+                    log("  the device left its setup hotspot, so it probably took the Wi-Fi settings")
+                    return
         raise RuntimeError("the device never acknowledged the Wi-Fi settings")
     finally:
         sh("iw", "dev", IFACE, "disconnect")
@@ -1106,6 +1139,12 @@ def cmd_hotspot_probe(hotspot):
                 print(ns, json.dumps(quiet(meross_request(ns, "GET", {}).get("payload")), indent=1))
             except (OSError, ValueError, http.client.HTTPException) as e:
                 print(ns, "failed:", e)
+        try:   # the same question over the encrypted channel newer firmware wants
+            hw = meross_request("Appliance.System.All", "GET", {})["payload"]["all"]["system"]["hardware"]
+            reply = meross_request("Appliance.Config.WifiList", "GET", {}, channel_key(hw))
+            print("encrypted Appliance.Config.WifiList", json.dumps(quiet(reply.get("payload")))[:300])
+        except (OSError, ValueError, KeyError, http.client.HTTPException, subprocess.CalledProcessError) as e:
+            print("encrypted Appliance.Config.WifiList failed:", e)
     finally:
         sh("iw", "dev", IFACE, "disconnect")
         sh("ip", "addr", "flush", "dev", IFACE)
@@ -1472,11 +1511,12 @@ def selftest():
     assert meross_host({"dns_zone": "iot.example.net"}, {"label": "Basement | Fan"}) == "fan.basement.iot.example.net"
     assert meross_host({"dns_zone": "iot.example.net"}, {"label": "Basement | Fan", "host": "10.1.1.9"}) == "10.1.1.9"
     hw = {"type": "mss110", "uuid": "U" * 32, "macAddress": "aa:bb:cc:dd:ee:ff"}
-    enc = wifix_password("hunter2", hw)
     key = hashlib.md5(b"mss110" + b"U" * 32 + b"aa:bb:cc:dd:ee:ff").hexdigest()
-    back = subprocess.run(["openssl", "enc", "-d", "-aes-256-cbc", "-nopad", "-K", key.encode().hex(),
-                           "-iv", (b"0" * 16).hex()], input=base64.b64decode(enc), capture_output=True).stdout
-    assert back == b"hunter2" + b"\0" * 9 and len(base64.b64decode(enc)) == 16   # round trip, NUL padded
+    assert aes_cbc(base64.b64decode(wifix_password("hunter2", hw)), key, decrypt=True) == b"hunter2" + b"\0" * 9
+    ck = channel_key(hw)
+    assert ck == hashlib.md5(b"U" * 19 + b"aa:bb:cc:dd:ee:ff").hexdigest()
+    msg = json.dumps({"a": 1}).encode()
+    assert aes_cbc(aes_cbc(msg, ck), ck, decrypt=True).rstrip(b"\0") == msg   # the channel round trip
     mer, other = {"manufacturer": "Meross"}, {"manufacturer": "Acme", "macs": ["aa:bb:cc:00:00:01"]}
     assert wants_meross({}, {}, mer) and wants_meross({}, {}, {"macs": ["48:E1:E9:00:00:01"]})
     assert not wants_meross({}, {}, other) and not wants_meross({}, {}, None)
