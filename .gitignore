@@ -1,0 +1,17 @@
+# Real configs and secrets never go in this repo. Only the *.example files do.
+config.ini
+names.ini
+omada.json
+vault.json
+*.key
+*.env
+.ha-token
+wifi-password
+
+# Runtime state and backups
+state.json
+names.json
+*.bak
+*.bak[0-9]
+*.v1
+__pycache__/

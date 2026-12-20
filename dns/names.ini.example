@@ -1,0 +1,15 @@
+# names.ini: one device per line. Copy to /etc/dns-sync/names.ini
+#
+#   mac = Area | Device [; optional.dns.name]
+#
+# MAC       lowercase, colons.
+# Name      shown in Omada exactly as typed. The DNS name is worked out from it as device.area
+#           (letters and digits only), so "Basement | Office Lights" becomes
+#           officelights.basement.<your zone>.
+# ; dns     optional. Use this DNS name instead, for example "; lights.office.basement".
+# Do not use # or ; inside a name.
+#
+# If two devices work out to the same DNS name, both are skipped and a note is printed. Rename one.
+02:00:00:00:00:01 = Basement | Office Lights
+02:00:00:00:00:02 = Basement Bathroom | Fan
+02:00:00:00:00:03 = Kitchen | Island Light ; island.kitchen

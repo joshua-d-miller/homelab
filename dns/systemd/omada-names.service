@@ -1,0 +1,6 @@
+[Unit]
+Description=Sync names.ini names to Omada client names
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/dns-sync.py --omada

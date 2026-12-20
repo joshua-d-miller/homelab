@@ -1,0 +1,7 @@
+[Unit]
+Description=Sync Kea leases to BIND
+After=named.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/dns-sync.py

@@ -1,0 +1,35 @@
+# dns-sync config. Copy to /etc/dns-sync/config.ini, fill in your values, then: chmod 600
+# This file holds API keys. Never commit the real one.
+
+[opnsense]
+# OPNsense API user: needs to read Kea leases and the FreeRADIUS user list.
+url = https://firewall.example.com
+key = YOUR_OPNSENSE_API_KEY
+secret = YOUR_OPNSENSE_API_SECRET
+
+# One [zone:<name>] section per DHCP network. <name> must match the interface
+# description OPNsense gives that network in the Kea lease list.
+[zone:IoT]
+zone = iot.example.com
+tsig_key = /etc/bind/kea-ddns-iot.key
+
+[zone:LAN]
+zone = lan.example.com
+tsig_key = /etc/bind/kea-ddns.key
+# Also name devices that are in neither names.ini nor FreeRADIUS, from their own hostname.
+auto_names = yes
+
+[names]
+# Hostnames too generic to use as a DNS name. Matching devices get <hostname>-<last 4 of MAC>.
+generic = iphone, ipad, android, localhost
+
+# Optional: only needed for `dns-sync.py --omada`.
+[omada]
+url = https://omada.example.com:8043
+omada_id = YOUR_OMADA_ID
+client_id = YOUR_OPEN_API_CLIENT_ID
+client_secret = YOUR_OPEN_API_CLIENT_SECRET
+# Name of the site to rename clients in. Optional if the controller has only one site.
+site = My Site
+# no = accept the controller's self-signed certificate. Set to yes once it has a real one.
+verify_tls = no
