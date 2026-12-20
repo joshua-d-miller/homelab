@@ -7,7 +7,7 @@
  "hotspots": ["Meross_SW_"],
  "meross_lan": false,
  "dns_zone": "iot.example.net",
- "firmware_label": "Meross firmware",
+ "meross_label": "Meross LAN",
  "devices": {
   "00aa": {
    "code": "00000000",

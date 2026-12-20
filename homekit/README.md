@@ -102,19 +102,24 @@ for firmware.
    `hk-provision host 00aa` shows the address in use and whether it resolves.
 3. The first time, look at what Meross LAN's setup asks for. This adds nothing:
    `hk-provision meross-probe`
-4. Add one device and hide its everyday entities (the update entity stays visible):
+4. Add one device and tidy it as described below (the update entity stays visible):
    `hk-provision meross-link 00aa`
 5. Once that works, set `"meross_lan": true` in `vault.json` and recovered devices are
    linked automatically. Add `"meross_visible": true` to a device that should keep its
    Meross LAN entities shown, for example one a family member controls from HA.
 
-Hidden entities are not disabled, so a hidden signal-strength sensor still works and
-can be shown again.
+Linking tidies the device so it is easy to tell from the HomeKit one:
 
-Each device's update entity also gets a Home Assistant label, "Meross firmware" (change it
-with `firmware_label` in `vault.json`, or set it to an empty string for none). Filter
-Settings, Devices & services, Entities by that label to see every Meross device's
-firmware at once.
+- Its name is the label's device part plus "(Meross LAN)", it goes in the label's area
+  (the area is created if missing), and its entry is titled `Meross LAN: <device>`.
+- Its entities are renamed `meross_<device>...` (for example
+  `switch.meross_office_lights`), so they cannot clash with the HomeKit entities or with
+  a second device of the same model.
+- Every entity gets the Home Assistant label "Meross LAN" (change it with `meross_label`
+  in `vault.json`, or set it to an empty string for none). Use it to filter the entity
+  list, or to build a dashboard card for the devices a family member controls.
+- Everything is hidden except the update entity, which is made visible. Hidden entities
+  are not disabled, so a hidden signal-strength sensor still works and can be shown again.
 
 To update: when Home Assistant shows an update (Settings, Updates), install it from
 there. The **device downloads the file itself**, so it needs outbound access to Meross's

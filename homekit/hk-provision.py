@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.4.2
+#   Version:   1.4.3
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -41,8 +41,9 @@
 #                            name, or "auto" to use the DNS name worked out from
 #                            the label (same rule as the dns-sync tool)
 #                meross-probe  show what Meross LAN's setup asks for, adds nothing
-#                meross-link add a device to Meross LAN (firmware visibility) and
-#                            hide its everyday entities, leaving the update entity
+#                meross-link add a device to Meross LAN (firmware visibility),
+#                            name and label it, put it in its area, and hide
+#                            its everyday entities, leaving the update entity
 #                selftest    check the helpers, needs no network or radio
 #              <last4> is the last four hex digits of the device's MAC.
 #
@@ -73,6 +74,15 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.4.3   | 2026-12-20 | Joshua Miller | A device added to Meross LAN is |
+#   |         |            |               | now named from its label, put   |
+#   |         |            |               | in the label's area, given the  |
+#   |         |            |               | label "Meross LAN" on every    |
+#   |         |            |               | entity, and its entities are    |
+#   |         |            |               | renamed meross_<name>. The      |
+#   |         |            |               | update entity is made visible.  |
+#   |         |            |               | The vault key firmware_label    |
+#   |         |            |               | is now meross_label.            |
 #   | 1.4.2   | 2026-12-20 | Joshua Miller | meross-probe follows menus and  |
 #   |         |            |               | shows the first form's fields.  |
 #   | 1.4.1   | 2026-12-20 | Joshua Miller | The start-up log line gives the |
@@ -123,7 +133,7 @@ AP_IP, MY_IP = "10.10.10.1", "10.10.10.2"   # a Meross setup hotspot's addresses
 SCAN_EVERY = 15                     # seconds between hotspot scans
 MEROSS_OUIS = ("48:e1:e9", "c4:e7:ae")      # default Meross MAC prefixes; the vault can override
 HOTSPOT_NAMES = ("Meross_SW_",)               # default setup hotspot name starts; the vault can override
-FIRMWARE_LABEL = "Meross firmware"                # HA label put on each update entity (vault "firmware_label")
+MEROSS_LABEL = "Meross LAN"                       # HA label put on every Meross LAN entity (vault "meross_label")
 MEROSS_DOMAIN = "meross_lan"                     # Home Assistant integration used for firmware visibility
 PRIMARY = ("switch", "light", "fan", "cover")   # entity types that get a new entity ID
 DEFAULTS = {"ha_url": "http://homeassistant.local:8123",
@@ -697,23 +707,6 @@ def valid_host(host):
 
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-### --------------- ###
-### | label_steps | ###
-### --------------- ###
-# The registry updates that put a label on a Meross LAN device's update entity,
-# keeping any labels it already has. `entities` is HA's entity registry.
-def label_steps(entities, device_id, label_id):
-    steps = []
-    for e in entities:
-        if (e["device_id"] == device_id and e["platform"] == MEROSS_DOMAIN
-                and e["entity_id"].split(".")[0] == "update"
-                and label_id not in (e.get("labels") or [])):
-            steps.append({"type": "config/entity_registry/update", "entity_id": e["entity_id"],
-                          "labels": sorted(set(e.get("labels") or []) | {label_id})})
-    return steps
-
-
-# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------------- ###
 ### | ensure_label | ###
 ### ---------------- ###
@@ -746,20 +739,54 @@ def find_meross_lan(devices, entry_ids, suffix, saved_id=None):
 
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-### -------------- ###
-### | hide_steps | ###
-### -------------- ###
-# The registry updates that hide a Meross LAN device's entities from everyday
-# views. The update entity stays visible (that is the point of the link), and
-# nothing is disabled, so a hidden entity such as the signal-strength sensor
-# still works and can be shown again.
-def hide_steps(entities, device_id):
-    return [{"type": "config/entity_registry/update", "entity_id": e["entity_id"],
-             "hidden_by": "user"}
-            for e in entities
-            if e["device_id"] == device_id and e["platform"] == MEROSS_DOMAIN
-            and e["entity_id"].split(".")[0] != "update" and not e.get("hidden_by")]
-
+### ---------------- ###
+### | meross_steps | ###
+### ---------------- ###
+# The registry changes that tidy a Meross LAN device after it is added. `entry`
+# is its config entry, `device` its device record, `entities` HA's entity
+# registry, `name` the device part of the vault label, `label_id` the label to
+# put on each entity and `area_id` the area (None for no area change). It:
+#   - names the device "<name> (Meross LAN)" and retitles the entry,
+#   - puts the device in the area,
+#   - renames entities from the plugin's model name to meross_<name>, so they
+#     cannot clash with the HomeKit entities or a second device of the model,
+#   - labels every entity,
+#   - hides everything except the update entity, which is made visible. Nothing
+#     is disabled, so a hidden sensor still works.
+# Applying it twice changes nothing the second time.
+def meross_steps(entry, device, entities, name, label_id, area_id, visible):
+    steps = []
+    full = f"{name} (Meross LAN)"
+    change = {k: v for k, v in (("name_by_user", full if device.get("name_by_user") != full else None),
+                                ("area_id", area_id if area_id and device.get("area_id") != area_id else None))
+              if v}
+    if change:
+        steps.append({"type": "config/device_registry/update", "device_id": device["id"], **change})
+    title = f"Meross LAN: {name}"
+    if entry and entry.get("title") != title:
+        steps.append({"type": "config_entries/update", "entry_id": entry["entry_id"], "title": title})
+    old, base = slug(device.get("name") or ""), "meross_" + slug(name)
+    taken = {e["entity_id"] for e in entities}
+    for e in entities:
+        if e["device_id"] != device["id"] or e["platform"] != MEROSS_DOMAIN:
+            continue
+        kind, _, obj = e["entity_id"].partition(".")
+        upd = {}
+        if old and (obj == old or obj.startswith(old + "_")):
+            new_id = f"{kind}.{base}{obj[len(old):]}"
+            if new_id not in taken:
+                upd["new_entity_id"] = new_id
+                taken.add(new_id)
+        if kind == "update":
+            if e.get("hidden_by"):
+                upd["hidden_by"] = None
+        elif not visible and not e.get("hidden_by"):
+            upd["hidden_by"] = "user"
+        if label_id and label_id not in (e.get("labels") or []):
+            upd["labels"] = sorted(set(e.get("labels") or []) | {label_id})
+        if upd:
+            steps.append({"type": "config/entity_registry/update", "entity_id": e["entity_id"], **upd})
+    return steps
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------- ###
@@ -843,9 +870,11 @@ def run_flow(ha, host, probe=False):
 ### ------------------- ###
 ### | link_meross_lan | ###
 ### ------------------- ###
-# Makes sure the switch is in Meross LAN and its everyday entities are hidden.
-# Needs "host" in the vault for the device. Returns a list of notes. A device
-# with "meross_visible": true in the vault is added but its entities stay shown.
+# Makes sure the switch is in Meross LAN and tidied (see meross_steps): named,
+# placed in the label's area, labelled, and its everyday entities hidden.
+# Needs an address (DNS name from the label, or "host" in the vault). Returns a
+# list of notes. A device with "meross_visible": true in the vault is added
+# but its entities stay shown.
 def link_meross_lan(ha, state, cfg, suffix):
     dev_cfg = cfg["devices"][suffix]
     host = meross_host(cfg, dev_cfg)
@@ -858,10 +887,10 @@ def link_meross_lan(ha, state, cfg, suffix):
         entries = ha.ws({"type": "config_entries/get", "domain": MEROSS_DOMAIN})[0]
         devices, entities = ha.ws({"type": "config/device_registry/list"},
                                   {"type": "config/entity_registry/list"})
-        return [e["entry_id"] for e in entries], devices, entities
+        return entries, devices, entities
 
-    ids, devices, entities = registry()
-    found = find_meross_lan(devices, ids, suffix, saved)
+    entries, devices, entities = registry()
+    found = find_meross_lan(devices, [e["entry_id"] for e in entries], suffix, saved)
     notes = []
     if not found:
         before = {d["id"] for d in devices}
@@ -871,26 +900,38 @@ def link_meross_lan(ha, state, cfg, suffix):
         end = time.time() + 60
         while time.time() < end and not found:
             time.sleep(3)
-            ids, devices, entities = registry()
+            entries, devices, entities = registry()
+            ids = [e["entry_id"] for e in entries]
             found = (find_meross_lan(devices, ids, suffix)
                      or next((d for d in devices if d["id"] not in before
                               and set(d["config_entries"]) & set(ids)), None))
         if not found:
             raise RuntimeError("Meross LAN accepted the host but no device appeared")
         notes.append("added to Meross LAN")
+        count = -1      # the device shows up before all of its entities do
+        for _ in range(10):
+            entries, devices, entities = registry()
+            now = sum(1 for e in entities if e["device_id"] == found["id"])
+            if now == count:
+                break
+            count = now
+            time.sleep(3)
     state.setdefault("_meross", {})[suffix] = found["id"]
     save_json(STATE, state)
+    area, name = parse_label(dev_cfg.get("label") or suffix)
+    device = next(d for d in devices if d["id"] == found["id"])
+    entry = next((e for e in entries if e["entry_id"] in device["config_entries"]), None)
+    label_name = cfg.get("meross_label", MEROSS_LABEL)
+    label_id = ensure_label(ha, label_name) if label_name else None
+    steps = meross_steps(entry, device, entities, name, label_id,
+                         ensure_area(ha, area) if area else None, bool(dev_cfg.get("meross_visible")))
+    for step in steps:
+        ha.ws(step)
     if dev_cfg.get("meross_visible"):
         notes.append("entities left visible")
-    else:
-        for step in hide_steps(entities, found["id"]):
-            ha.ws(step)
-    name = cfg.get("firmware_label", FIRMWARE_LABEL)
-    if name:
-        for step in label_steps(entities, found["id"], ensure_label(ha, name)):
-            ha.ws(step)
+    if steps and "added to Meross LAN" not in notes:
+        notes.append("tidied")
     return notes or ["already in Meross LAN"]
-
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------ ###
@@ -939,7 +980,7 @@ def cmd_meross_probe():
 ### ------------------- ###
 ### | cmd_meross_link | ###
 ### ------------------- ###
-# Adds one vault device to Meross LAN and hides its everyday entities.
+# Adds one vault device to Meross LAN and tidies it (see link_meross_lan).
 def cmd_meross_link(suffix):
     suffix = suffix.lower()
     cfg = load_json(VAULT)
@@ -1235,16 +1276,38 @@ def selftest():
     assert find_meross_lan(devs, ["e1"], "00aa")["id"] == "m1"          # by MAC, not the HomeKit device
     assert find_meross_lan(devs, ["e1"], "ffff", saved_id="m2")["id"] == "m2"   # by saved ID
     assert find_meross_lan(devs, ["e1"], "ffff") is None
-    ents = [{"entity_id": "switch.a", "device_id": "m1", "platform": "meross_lan"},
-            {"entity_id": "update.a", "device_id": "m1", "platform": "meross_lan"},
-            {"entity_id": "sensor.a", "device_id": "m1", "platform": "meross_lan", "hidden_by": "user"},
+    dev = {"id": "m1", "name": "Dimmer Switch", "config_entries": ["e1"]}
+    entry = {"entry_id": "e1", "title": "mss550x - 2112dd3e"}
+    ents = [{"entity_id": "switch.dimmer_switch", "device_id": "m1", "platform": "meross_lan"},
+            {"entity_id": "select.dimmer_switch_led_mode", "device_id": "m1", "platform": "meross_lan", "labels": ["old"]},
+            {"entity_id": "update.dimmer_switch_update", "device_id": "m1", "platform": "meross_lan", "hidden_by": "integration"},
+            {"entity_id": "sensor.dimmer_switch_signal_strength", "device_id": "m1", "platform": "meross_lan", "hidden_by": "user"},
+            {"entity_id": "switch.dimmer_switch_2", "device_id": "other", "platform": "meross_lan"},
             {"entity_id": "switch.hk", "device_id": "h1", "platform": "homekit_controller"}]
-    assert [s["entity_id"] for s in hide_steps(ents, "m1")] == ["switch.a"]   # keeps update, skips hidden and HomeKit
-    ents2 = ents + [{"entity_id": "update.b", "device_id": "m1", "platform": "meross_lan", "labels": ["old"]}]
-    assert label_steps(ents2, "m1", "L1") == [
-        {"type": "config/entity_registry/update", "entity_id": "update.a", "labels": ["L1"]},
-        {"type": "config/entity_registry/update", "entity_id": "update.b", "labels": ["L1", "old"]}]
-    assert label_steps([{**ents2[1], "labels": ["L1"]}], "m1", "L1") == []     # already labelled
+    st = meross_steps(entry, dev, ents, "Josh's Office Lights", "L1", "basement", False)
+    u = "config/entity_registry/update"
+    assert st == [
+        {"type": "config/device_registry/update", "device_id": "m1",
+         "name_by_user": "Josh's Office Lights (Meross LAN)", "area_id": "basement"},
+        {"type": "config_entries/update", "entry_id": "e1", "title": "Meross LAN: Josh's Office Lights"},
+        {"type": u, "entity_id": "switch.dimmer_switch", "new_entity_id": "switch.meross_joshs_office_lights",
+         "hidden_by": "user", "labels": ["L1"]},
+        {"type": u, "entity_id": "select.dimmer_switch_led_mode",
+         "new_entity_id": "select.meross_joshs_office_lights_led_mode", "hidden_by": "user", "labels": ["L1", "old"]},
+        {"type": u, "entity_id": "update.dimmer_switch_update",
+         "new_entity_id": "update.meross_joshs_office_lights_update", "hidden_by": None, "labels": ["L1"]},
+        {"type": u, "entity_id": "sensor.dimmer_switch_signal_strength",
+         "new_entity_id": "sensor.meross_joshs_office_lights_signal_strength", "labels": ["L1"]}]   # HomeKit and other devices untouched
+    done_dev = {**dev, "name_by_user": "Josh's Office Lights (Meross LAN)", "area_id": "basement"}
+    done_entry = {**entry, "title": "Meross LAN: Josh's Office Lights"}
+    done = [{**e, "entity_id": e["entity_id"].replace("dimmer_switch", "meross_joshs_office_lights"), "labels": ["L1", "old"],
+             "hidden_by": None if e["entity_id"].startswith("update") else "user"} for e in ents[:4]]
+    assert meross_steps(done_entry, done_dev, done, "Josh's Office Lights", "L1", "basement", False) == []   # second run does nothing
+    shown = meross_steps(done_entry, done_dev, [{**done[0], "hidden_by": None}], "Josh's Office Lights", "L1", "basement", True)
+    assert shown == []                                                      # meross_visible keeps entities shown
+    clash = ents[:1] + [{"entity_id": "switch.meross_joshs_office_lights", "device_id": "x", "platform": "other"}]
+    assert "new_entity_id" not in meross_steps(entry, dev, clash, "Josh's Office Lights", "L1", None, True)[-1]   # never takes an ID in use
+    assert [s["type"] for s in meross_steps(entry, dev, [], "X", None, None, True)] == ["config/device_registry/update", "config_entries/update"]
     assert flow_next({"type": "create_entry"}, "h")["do"] == "done"
     assert flow_next({"type": "menu", "menu_options": ["profile", "device"]}, "h") == {"do": "menu", "option": "device"}
     assert flow_next({"type": "menu", "menu_options": ["cloud_account", "profile"]}, "h")["do"] == "stop"
