@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.1.0
+#   Version:   1.2.0
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -43,7 +43,8 @@
 #
 #   Known limitations
 #     - Only recovers devices whose setup hotspot is named Meross_SW_xxxx, and
-#       whose MAC starts with a prefix in MEROSS_OUIS.
+#       whose MAC starts with an allowed prefix (MEROSS_OUIS by default, or
+#       "prefixes" in the vault).
 #     - Matches devices by the last four hex digits of their MAC, never by
 #       pairing ID (the pairing ID changes on every reset).
 #     - A new device is named and given an entity ID, but it still has to be
@@ -56,6 +57,9 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.2.0   | 2026-12-20 | Joshua Miller | The Meross MAC prefixes can be  |
+#   |         |            |               | set in the vault ("prefixes"),  |
+#   |         |            |               | for when Meross adds new ones.  |
 #   | 1.1.0   | 2026-12-20 | Joshua Miller | Hotspots with the c4:e7:ae      |
 #   |         |            |               | prefix were never matched: both |
 #   |         |            |               | Meross prefixes are allowed now.|
@@ -83,7 +87,7 @@ STATE = "/var/lib/homekit-provisioner/state.json"
 IFACE = os.environ.get("HK_IFACE", "wlo1")
 AP_IP, MY_IP = "10.10.10.1", "10.10.10.2"   # a Meross setup hotspot's addresses
 SCAN_EVERY = 15                     # seconds between hotspot scans
-MEROSS_OUIS = ("48:e1:e9", "c4:e7:ae")      # Meross MAC prefixes, used as an allowlist
+MEROSS_OUIS = ("48:e1:e9", "c4:e7:ae")      # default Meross MAC prefixes; the vault can override
 PRIMARY = ("switch", "light", "fan", "cover")   # entity types that get a new entity ID
 DEFAULTS = {"ha_url": "http://homeassistant.local:8123",
             "token_file": f"{CONF}/ha-token", "ssid": "",
@@ -201,14 +205,28 @@ def parse_label(label):
 # FINDING AND CONFIGURING THE DEVICE
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 
+### ---------------- ###
+### | get_prefixes | ###
+### ---------------- ###
+# The MAC prefixes a hotspot may have: "prefixes" from the vault if set, else
+# MEROSS_OUIS. Each must look like "aa:bb:cc"; anything else stops the run,
+# since a typo would silently match nothing.
+def get_prefixes(cfg):
+    prefixes = [p.strip().lower() for p in cfg.get("prefixes") or MEROSS_OUIS]
+    for p in prefixes:
+        if not re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){0,5}", p):
+            sys.exit(f'bad MAC prefix "{p}" in the vault, expected something like 48:e1:e9')
+    return tuple(prefixes)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------------- ###
 ### | find_hotspots | ###
 ### ----------------- ###
 # Parses `iw scan` output and returns [(ssid, suffix)] for Meross setup
 # hotspots that are in the vault. A hotspot only counts if its BSSID starts
-# with a Meross prefix AND ends in the same four hex digits as its SSID, so
+# with an allowed prefix AND ends in the same four hex digits as its SSID, so
 # a neighbour's device (or an unlisted one of yours) is never touched.
-def find_hotspots(scan_text, suffixes):
+def find_hotspots(scan_text, suffixes, prefixes=MEROSS_OUIS):
     found = []
     for block in re.split(r"(?m)^BSS ", scan_text)[1:]:
         bssid = block.split("(")[0].strip().lower()
@@ -216,7 +234,7 @@ def find_hotspots(scan_text, suffixes):
         if not m:
             continue
         suffix = m.group(2).lower()
-        if (bssid.startswith(MEROSS_OUIS)
+        if (bssid.startswith(tuple(prefixes))
                 and bssid.replace(":", "")[-4:] == suffix
                 and suffix in suffixes):
             found.append((m.group(1), suffix))
@@ -621,6 +639,7 @@ def run():
     if not cfg["ssid"]:
         sys.exit("no IoT Wi-Fi set: run hk-provision set-wifi")
     ha = HA(cfg["ha_url"], read_secret(cfg["token_file"]))
+    prefixes = get_prefixes(cfg)
     state = load_json(STATE, {})
     cooldown, retry, told, last_refresh = {}, {}, set(), 0
     log("watching for reset devices: " + ", ".join(cfg["devices"]))
@@ -639,7 +658,7 @@ def run():
 
             sh("ip", "link", "set", IFACE, "up")
             scan = sh("iw", "dev", IFACE, "scan", timeout=30).stdout
-            for hotspot, suffix in find_hotspots(scan, set(cfg["devices"])):
+            for hotspot, suffix in find_hotspots(scan, set(cfg["devices"]), prefixes):
                 if time.time() < cooldown.get(suffix, 0):
                     continue
                 cooldown[suffix] = time.time() + 300
@@ -784,6 +803,14 @@ def selftest():
     assert find_hotspots(scan, {"00aa", "00bb", "00cc"}) == [
         ("Meross_SW_00AA", "00aa"), ("Meross_SW_00BB", "00bb")]  # both prefixes; a stranger's OUI is ignored
     assert find_hotspots(scan, set()) == []
+    assert find_hotspots(scan, {"00aa", "00bb"}, ("c4:e7:ae",)) == [("Meross_SW_00BB", "00bb")]  # vault override
+    assert get_prefixes({}) == MEROSS_OUIS
+    assert get_prefixes({"prefixes": ["AA:BB:CC"]}) == ("aa:bb:cc",)
+    try:
+        get_prefixes({"prefixes": ["nonsense"]})
+        raise AssertionError("a bad prefix was accepted")
+    except SystemExit:
+        pass
 
     link_up = "Connected to 48:e1:e9:00:00:aa (on wlo1)"
     unreachable = OSError(errno.EHOSTUNREACH, "No route to host")

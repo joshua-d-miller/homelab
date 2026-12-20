@@ -59,6 +59,9 @@ script refuses to start if they are not `chmod 600`.
 
 Only devices in the vault are touched, and a hotspot only counts if its MAC prefix is
 Meross's and its last four digits match its name.
+The prefixes it accepts are `prefixes` in the vault (see `vault.json.example`); leave it
+out and the two Meross prefixes known today are used. Add one there if Meross ships
+devices with a new prefix.
 
 ## Update
 

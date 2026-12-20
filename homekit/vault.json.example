@@ -3,6 +3,7 @@
  "token_file": "/etc/homekit-provisioner/ha-token",
  "ssid": "YOUR_IOT_WIFI_NAME",
  "notify": null,
+ "prefixes": ["48:e1:e9", "c4:e7:ae"],
  "devices": {
   "00aa": {
    "code": "00000000",
