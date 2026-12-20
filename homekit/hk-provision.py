@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.6.2
+#   Version:   1.6.3
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -81,6 +81,10 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.6.3   | 2026-12-20 | Joshua Miller | sync no longer fails on every  |
+#   |         |            |               | device when one entry in HA's   |
+#   |         |            |               | device registry has no          |
+#   |         |            |               | config_entries key.             |
 #   | 1.6.2   | 2026-12-20 | Joshua Miller | The encrypted setup channel now |
 #   |         |            |               | starts with the Appliance.      |
 #   |         |            |               | Encrypt.ECDHE key exchange, as  |
@@ -897,7 +901,7 @@ def ensure_label(ha, name):
 # the device ID saved the last time, then by a MAC address ending in the suffix.
 # `devices` is HA's device registry, `entry_ids` the Meross LAN config entries.
 def find_meross_lan(devices, entry_ids, suffix, saved_id=None):
-    mine = [d for d in devices if set(d["config_entries"]) & set(entry_ids)]
+    mine = [d for d in devices if set(d.get("config_entries", [])) & set(entry_ids)]
     for d in mine:
         if saved_id and d["id"] == saved_id:
             return d
@@ -1085,7 +1089,7 @@ def link_meross_lan(ha, state, cfg, suffix):
             ids = [e["entry_id"] for e in entries]
             found = (find_meross_lan(devices, ids, suffix)
                      or next((d for d in devices if d["id"] not in before
-                              and set(d["config_entries"]) & set(ids)), None))
+                              and set(d.get("config_entries", [])) & set(ids)), None))
         if not found:
             raise RuntimeError("Meross LAN accepted the host but no device appeared")
         notes.append("added to Meross LAN")
