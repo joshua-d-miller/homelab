@@ -133,6 +133,7 @@ first_run_files() {
 # Points /usr/local/bin at the script in the clone, so a pull is all an update
 # needs. Will not overwrite a real file that was put there by hand.
 link_script() {
+    chmod 755 "$SRC/dns-sync.py"  # systemd can't start it otherwise, whatever the clone's file-mode settings
     if [ -L "$BIN" ] && [ "$(readlink -f "$BIN")" = "$(readlink -f "$SRC/dns-sync.py")" ]; then
         return
     fi
