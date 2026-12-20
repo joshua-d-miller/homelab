@@ -6,8 +6,9 @@ A reset Meross device loses its Wi-Fi and its HomeKit pairing, and its pairing I
 changes, so Home Assistant sees a brand-new device. `hk-provision` watches for a
 reset device's setup hotspot (`Meross_SW_xxxx`), gives it your IoT Wi-Fi, removes
 the dead Home Assistant entry, pairs the device again with its setup code, and puts
-the old entity IDs, name and area back. The HA HomeKit Bridge and Apple Home never
-notice.
+the old entity IDs, name and area back. With [pin](#keep-apple-home-the-same-after-a-reset-pin)
+set up, the HA HomeKit Bridge and Apple Home never notice: names, rooms and
+automations stay.
 
 It also names a **new** device. Give it a label of the form `Area | Device` and it
 sets the Home Assistant device name to `Device`, puts it in the HA area `Area`
@@ -75,6 +76,35 @@ hotspot names to look for (the name plus the last four hex digits of the MAC, de
 config edit. The four digits must still match the hotspot's MAC, so a stranger's
 hotspot is never touched. Other models may also use a different setup address or
 Wi-Fi request than the `Meross_SW_` switches, so test one before trusting it.
+
+## Keep Apple Home the same after a reset (pin)
+
+If you show these devices in Apple Home through the HA **HomeKit Bridge**, set this up,
+or a reset device comes back in Apple Home as a new accessory, with its name, room and
+automations lost.
+
+Why: the bridge gives each accessory an ID and stores it under the entity's unique ID.
+A reset changes the unique ID (it includes the device's pairing ID), so the bridge would
+hand out a new ID. When the unique ID is not found, the bridge looks the ID up by
+**entity ID**, which `hk-provision` restores, and leaves it there. `hk-provision pin`
+moves each device's stored ID to its entity ID. The ID itself does not change, so Apple
+Home sees nothing different.
+
+The bridge's storage file is inside Home Assistant, so HA edits it with a small script
+that `hk-provision` calls through HA's API. Set that up once:
+
+1. Copy `ha/hk_pin.py` to `/config/hk_pin.py` in Home Assistant, and `ha/hk_pin.yaml`
+   to `/config/packages/hk_pin.yaml` (packages must be turned on, see
+   [Packages](https://www.home-assistant.io/docs/configuration/packages/)). The File
+   editor add-on is enough for this.
+2. Restart Home Assistant.
+3. `hk-provision pin` shows what it would change, and changes nothing.
+4. `hk-provision pin --apply` makes the change. Each bridge that needs it is stopped for a
+   few seconds (Apple Home shows "No Response"), and its file is copied to
+   `<file>.bak-hkpin` first.
+
+`sync` runs `pin` at the end, so a device you add to the bridge later is pinned the next
+time you run `sync`. Do that before the device's first reset.
 
 ## Firmware updates
 

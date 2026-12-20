@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.6.3
+#   Version:   1.7.0
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -17,8 +17,8 @@
 #                2. joins it and sends the IoT Wi-Fi settings
 #                3. removes the dead Home Assistant entry and pairs the device
 #                   again with the setup code from the vault
-#                4. puts the saved entity IDs, name and area back, so the HA
-#                   HomeKit Bridge and Apple Home never notice. A device with
+#                4. puts the saved entity IDs, name and area back. With pin
+#                   set up, the HA HomeKit Bridge and Apple Home never notice. A device with
 #                   nothing saved is named from its vault label instead:
 #                   "Area | Device" gives it that name and puts it in that
 #                   HA area.
@@ -29,8 +29,9 @@
 #
 #   Usage:     hk-provision run | learn | name <last4> [label] | add <last4>
 #                            | host <last4> [address|auto] | meross-probe
-#                            | meross-link <last4> | sync [--check] | set-wifi
-#                            | set-token | hotspot-probe <hotspot> | selftest
+#                            | meross-link <last4> | sync [--check]
+#                            | pin [--apply] | set-wifi | set-token
+#                            | hotspot-probe <hotspot> | selftest
 #                run         the service loop; scans for hotspots forever
 #                learn       save how every vault device looks in HA right now
 #                name        name a paired device from its vault label (give
@@ -50,7 +51,13 @@
 #                            says about itself (pause the service first)
 #                sync        for every vault device: name it if nothing is saved,
 #                            then add it to Meross LAN or tidy it. --check only
-#                            reports. One line each; exits 1 if any failed
+#                            reports. One line each, then pin (below);
+#                            exits 1 if any failed
+#                pin         keep Apple Home's accessories the same after a
+#                            reset: moves each device's HomeKit Bridge
+#                            accessory ID to its entity ID. Needs homekit/ha/
+#                            set up in HA. --apply makes the change (the
+#                            bridge stops for a few seconds)
 #                selftest    check the helpers, needs no network or radio
 #              <last4> is the last four hex digits of the device's MAC.
 #
@@ -65,7 +72,12 @@
 #       pairing ID (the pairing ID changes on every reset).
 #     - A new device is named and given an entity ID, but it still has to be
 #       added to the HA HomeKit Bridge's entity list once, and given a room in
-#       Apple Home.
+#       Apple Home. Run sync (or pin --apply) after that, before its first
+#       reset, or Apple Home sees it as new after the reset.
+#     - pin relies on how HA's HomeKit Bridge looks up accessory IDs (unique ID
+#       first, then entity ID) and edits the bridge's storage file through a
+#       shell_command; a change to either in HA could undo it. pin shows the
+#       state each time it runs.
 #     - Devices are handled one at a time.
 #     - The Meross LAN link drives that integration's setup flow without having
 #       its source: it follows whatever steps Home Assistant returns and stops
@@ -81,6 +93,14 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.7.0   | 2026-12-20 | Joshua Miller | New: pin. A reset gave the      |
+#   |         |            |               | device a new unique ID, so the  |
+#   |         |            |               | HomeKit Bridge gave Apple Home  |
+#   |         |            |               | a new accessory (name, room and |
+#   |         |            |               | automations lost). pin keys the |
+#   |         |            |               | accessory ID to the entity ID,  |
+#   |         |            |               | which restore keeps. sync runs  |
+#   |         |            |               | it. Needs homekit/ha/ in HA.    |
 #   | 1.6.3   | 2026-12-20 | Joshua Miller | sync no longer fails on every  |
 #   |         |            |               | device when one entry in HA's   |
 #   |         |            |               | device registry has no          |
@@ -1256,7 +1276,103 @@ def cmd_sync(check=False):
             failed += 1
             notes.append(f"FAILED: {e}")
         print(f"{suffix}: " + "; ".join(notes))
+    try:   # keep Apple Home's accessories the same across resets
+        for line in pin(ha, cfg, apply=not check):
+            print("bridge pin: " + line)
+    except Exception as e:
+        failed += 1
+        print(f"bridge pin: FAILED: {e}")
     sys.exit(1 if failed else 0)
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------------- ###
+### | pin_targets | ###
+### --------------- ###
+# The HA HomeKit Bridge gives each accessory an ID (aid) and stores it under
+# the entity's unique ID, which a reset changes (it holds the pairing ID). It
+# falls back to the entity ID, which restore puts back. So every vault
+# device's switch, light, fan or cover is pinned: {entity_id: the bridge's key
+# for its current unique ID}. `devices`/`entities` are HA's registries.
+def pin_targets(devices, entities, suffixes):
+    mine = {d["id"] for d in devices
+            if any("homekit_controller" in i[0] for i in d.get("identifiers", []))
+            and any((d.get("name") or "").lower().endswith("-" + s) for s in suffixes)}
+    return {e["entity_id"]: f"homekit_controller.{e['entity_id'].split('.')[0]}.{e['unique_id']}"
+            for e in entities
+            if e.get("device_id") in mine and e["platform"] == "homekit_controller"
+            and e["entity_id"].split(".")[0] in PRIMARY and e.get("unique_id")}
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | ha_pin | ###
+### ---------- ###
+# Runs hk_pin.py inside HA through its hk_pin shell_command (see homekit/ha/).
+# Returns its report {entry_id: {pinned, moved, absent, written}}, or raises
+# with a message saying what to set up.
+def ha_pin(ha, entries, pins, apply):
+    payload = base64.b64encode(json.dumps({"entries": entries, "pins": pins, "apply": apply}).encode()).decode()
+    r = ha.rest("POST", "/api/services/shell_command/hk_pin?return_response", {"payload": payload})
+    if r.get("http_error"):
+        raise RuntimeError("HA has no hk_pin shell_command yet: copy homekit/ha/ into HA (see the README)"
+                           if r["http_error"] in (400, 404) else f"HA said {r}")
+    out = (r.get("service_response") or {})
+    try:
+        report = json.loads(out.get("stdout") or "")
+    except ValueError:
+        raise RuntimeError(f"hk_pin.py failed: {(out.get('stderr') or out.get('stdout') or out)!s:.300}")
+    if "error" in report:
+        raise RuntimeError(f"hk_pin.py: {report['error']}")
+    return report
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------- ###
+### | pin | ###
+### ------- ###
+# Pins every vault device in every HomeKit Bridge entry (see pin_targets).
+# Dry run unless apply. A file that needs a change is edited with its entry
+# disabled, since a running bridge writes its own copy back; Apple Home shows
+# "No Response" for a few seconds. Returns one line per entry that holds any.
+def pin(ha, cfg, apply):
+    devices, entities = ha.ws({"type": "config/device_registry/list"},
+                              {"type": "config/entity_registry/list"})
+    pins = pin_targets(devices, entities, cfg["devices"])
+    entries = {e["entry_id"]: e["title"] for e in ha.ws({"type": "config_entries/get", "domain": "homekit"})[0]
+               if not e.get("disabled_by")}
+    if not pins or not entries:
+        return ["nothing to pin"]
+    report = ha_pin(ha, list(entries), pins, False)
+    lines = []
+    for entry, r in report.items():
+        if r.get("error") or not (r["pinned"] or r["moved"]):
+            continue
+        if r["moved"] and apply:
+            ha.ws({"type": "config_entries/disable", "entry_id": entry, "disabled_by": "user"})
+            try:
+                time.sleep(5)      # let the stopped bridge finish its own last save
+                r = ha_pin(ha, [entry], pins, True)[entry]
+            finally:
+                ha.ws({"type": "config_entries/disable", "entry_id": entry, "disabled_by": None})
+            lines.append(f"{entries[entry]}: pinned {len(r['moved'])} more; {len(r['pinned']) + len(r['moved'])} pinned")
+        elif r["moved"]:
+            lines.append(f"{entries[entry]}: {len(r['pinned'])} pinned, would pin "
+                         + ", ".join(r["moved"]))
+        else:
+            lines.append(f"{entries[entry]}: all {len(r['pinned'])} pinned")
+    return lines or ["no bridge holds these devices yet"]
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | cmd_pin | ###
+### ----------- ###
+def cmd_pin(apply=False):
+    cfg = load_json(VAULT)
+    check_private(VAULT, cfg["token_file"])
+    for line in pin(HA(cfg["ha_url"], read_secret(cfg["token_file"])), cfg, apply):
+        print(line)
+    if not apply:
+        print("nothing changed (add --apply to pin)")
 
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -1614,6 +1730,7 @@ def selftest():
                  "device_snapshot": lambda ha, sfx: None if sfx == "gone" else {"entities": {}, "manufacturer": "Acme" if sfx == "zz" else "Meross"},
                  "name_from_label": lambda ha, st, sfx, lab: calls.append(("name", sfx)) or [],
                  "link_meross_lan": fake_link,
+                 "pin": lambda ha, cfg, apply: [f"pin apply={apply}"],
                  "meross_registry": lambda ha: ([{"entry_id": "e1"}], [{"id": "m1", "config_entries": ["e1"],
                                                                       "connections": [["mac", "48:e1:e9:00:aa:aa"]]}], [])}
         keep, out, code = {k: globals()[k] for k in stubs}, io.StringIO(), None
@@ -1636,13 +1753,15 @@ def selftest():
     assert lines == ["aa: added to Meross LAN", "bad: FAILED: boom", "bb: named from its label; added to Meross LAN",
                      "cc: added to Meross LAN", "dd: not named: no label in the vault; added to Meross LAN",
                      "gone: not found in HA, skipped",
-                     'zz: not a Meross device, skipped (set "meross_lan": true on it to force)']
+                     'zz: not a Meross device, skipped (set "meross_lan": true on it to force)',
+                     "bridge pin: pin apply=True"]
     calls.clear()
     code, lines = run_sync({"aaaa": {"label": "A | One"}, "bbbb": {"label": "B | Two", "host": "127.0.0.1"}, "cccc": {"label": "C | Three"}},
                            {"aaaa": {}, "bbbb": {}}, check=True)
     assert code == 0 and not calls and lines == [
         "aaaa: in Meross LAN", "bbbb: would be added to Meross LAN at 127.0.0.1",
-        "cccc: would be named from its label; no address for Meross LAN: set dns_zone, or hk-provision host cccc <ip-or-name>"]   # --check changes nothing
+        "cccc: would be named from its label; no address for Meross LAN: set dns_zone, or hk-provision host cccc <ip-or-name>",
+        "bridge pin: pin apply=False"]   # --check changes nothing
     assert flow_next({"type": "create_entry"}, "h")["do"] == "done"
     assert flow_next({"type": "menu", "menu_options": ["profile", "device"]}, "h") == {"do": "menu", "option": "device"}
     assert flow_next({"type": "menu", "menu_options": ["cloud_account", "profile"]}, "h")["do"] == "stop"
@@ -1661,6 +1780,52 @@ def selftest():
             raise AssertionError("a world-readable secret file was accepted")
         except SystemExit:
             pass
+    # pin: which entities are pinned, and the bridge is always started again
+    devs = [{"id": "h1", "name": "MSS550-00aa", "identifiers": [["homekit_controller:accessory-id", "x"]]},
+            {"id": "h2", "name": "MSS550-00bb", "identifiers": [["homekit_controller:accessory-id", "y"]]},
+            {"id": "m1", "name": "Office", "identifiers": [["meross_lan", "z"]]}]
+    ents = [{"entity_id": "switch.a_lights", "platform": "homekit_controller", "device_id": "h1", "unique_id": "AA:01_1_9"},
+            {"entity_id": "button.a_identify", "platform": "homekit_controller", "device_id": "h1", "unique_id": "AA:01_1_2"},
+            {"entity_id": "switch.b", "platform": "homekit_controller", "device_id": "h2", "unique_id": "BB:02_1_9"},
+            {"entity_id": "switch.meross_a", "platform": "meross_lan", "device_id": "m1", "unique_id": "q"}]
+    assert pin_targets(devs, ents, ["00aa"]) == {"switch.a_lights": "homekit_controller.switch.AA:01_1_9"}
+
+    class FakeHA:
+        def __init__(self, moved, fail=False):
+            self.calls, self.moved, self.fail = [], moved, fail
+
+        def ws(self, *msgs):
+            self.calls += [m for m in msgs if m["type"] == "config_entries/disable"]
+            return [devs if m["type"].startswith("config/device") else ents if m["type"].startswith("config/entity")
+                    else [{"entry_id": "E1", "title": "HASS Bridge"}, {"entry_id": "E2", "title": "TV"}]
+                    if m["type"] == "config_entries/get" else None for m in msgs]
+
+        def rest(self, method, path, body):
+            job = json.loads(base64.b64decode(body["payload"]))
+            if job["apply"] and self.fail:
+                return {"http_error": 500, "body": "boom"}
+            hit = {"pinned": [], "moved": self.moved, "absent": 0, "written": job["apply"]}
+            rep = {e: (hit if e == "E1" else {"pinned": [], "moved": [], "absent": 1, "written": False}) for e in job["entries"]}
+            return {"service_response": {"stdout": json.dumps(rep), "stderr": "", "returncode": 0}}
+    cfg = {"devices": {"00aa": {}}}
+    fake = FakeHA(["switch.a_lights"])
+    assert pin(fake, cfg, False) == ["HASS Bridge: 0 pinned, would pin switch.a_lights"] and fake.calls == []
+    real_sleep, time.sleep = time.sleep, lambda s: None
+    try:
+        fake = FakeHA(["switch.a_lights"])
+        assert pin(fake, cfg, True) == ["HASS Bridge: pinned 1 more; 1 pinned"]
+        assert [c["disabled_by"] for c in fake.calls] == ["user", None]
+        fake = FakeHA(["switch.a_lights"], fail=True)
+        try:
+            pin(fake, cfg, True)
+            raise AssertionError("a failed pin was not reported")
+        except RuntimeError:
+            pass
+        assert [c["disabled_by"] for c in fake.calls] == ["user", None]   # started again after a failure
+    finally:
+        time.sleep = real_sleep
+    assert pin(FakeHA([]), cfg, False) == ["no bridge holds these devices yet"]
+
     print("selftest ok")
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -1687,6 +1852,8 @@ def main():
         cmd_hotspot_probe(*args)
     elif cmd == "sync" and args in ([], ["--check"]):
         cmd_sync(bool(args))
+    elif cmd == "pin" and args in ([], ["--apply"]):
+        cmd_pin(bool(args))
     elif cmd == "set-wifi":
         cmd_set_wifi()
     elif cmd == "set-token":
@@ -1696,7 +1863,7 @@ def main():
     else:
         print("usage: hk-provision run | learn | name <last4> [label] | add <last4>"
               " | host <last4> <address> | meross-probe | meross-link <last4>"
-              " | sync [--check] | set-wifi | set-token | hotspot-probe <hotspot> | selftest")
+              " | sync [--check] | pin [--apply] | set-wifi | set-token | hotspot-probe <hotspot> | selftest")
         sys.exit(1)
 
 

@@ -1,0 +1,6 @@
+# hk-provision: lets the provisioner keep Apple Home accessories the same after a
+# reset (hk-provision pin). Put this file in /config/packages/ and hk_pin.py in
+# /config/, then restart Home Assistant once.
+# The payload is base64 of JSON, so it is one plain word on the command line.
+shell_command:
+  hk_pin: "python3 /config/hk_pin.py {{ payload }}"
