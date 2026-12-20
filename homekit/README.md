@@ -68,6 +68,63 @@ config edit. The four digits must still match the hotspot's MAC, so a stranger's
 hotspot is never touched. Other models may also use a different setup address or
 Wi-Fi request than the `Meross_SW_` switches, so test one before trusting it.
 
+## Firmware updates
+
+`hk-provision` gives a device your Wi-Fi directly and pairs it to Home Assistant over
+HomeKit. The device is never added to the Meross cloud or app, so nothing updates its
+firmware by itself. Two ways to deal with that:
+
+### Meross LAN (recommended): see and install updates from Home Assistant
+
+The [Meross LAN](https://github.com/krahabb/meross_lan) integration (HACS) talks to the
+device over your network and, in recent versions, shows an **update entity** with the
+installed and latest firmware versions. In testing it worked on a HomeKit switch with
+no Meross account and no cloud binding. The provisioner can add each device to it and
+hide the duplicate entities, so HomeKit stays the main path and Meross LAN is only there
+for firmware.
+
+1. Install Meross LAN through HACS (version 6.0 or newer).
+2. Tell it where to find each device. By default the address is the DNS name your network
+   publishes for the device, worked out from its label the same way the `dns-sync` tool
+   does it (`Basement | Office Lights` becomes `officelights.basement`): put your zone in
+   `vault.json` as `"dns_zone": "iot.example.net"`. A name keeps working when the device's
+   IP changes. To pin a device to a fixed IP or a custom name instead:
+   `hk-provision host 00aa 10.0.20.5` (and `hk-provision host 00aa auto` to go back).
+   `hk-provision host 00aa` shows the address in use and whether it resolves.
+3. The first time, look at what Meross LAN's setup asks for. This adds nothing:
+   `hk-provision meross-probe`
+4. Add one device and hide its everyday entities (the update entity stays visible):
+   `hk-provision meross-link 00aa`
+5. Once that works, set `"meross_lan": true` in `vault.json` and recovered devices are
+   linked automatically. Add `"meross_visible": true` to a device that should keep its
+   Meross LAN entities shown, for example one a family member controls from HA.
+
+Hidden entities are not disabled, so a hidden signal-strength sensor still works and
+can be shown again.
+
+Each device's update entity also gets a Home Assistant label, "Meross firmware" (change it
+with `firmware_label` in `vault.json`, or set it to an empty string for none). Filter
+Settings, Devices & services, Entities by that label to see every Meross device's
+firmware at once.
+
+To update: when Home Assistant shows an update (Settings, Updates), install it from
+there. The **device downloads the file itself**, so it needs outbound access to Meross's
+file server for the length of the update. The download is plain HTTP with an MD5
+checksum, which is Meross's design, so only allow it in a window you choose. Do not cut
+the device's power until it finishes.
+
+Not yet confirmed in the field: an actual install. The switch tested had no newer
+firmware to install, so try your first update on a device you can afford to reset. If it
+resets, the provisioner recovers it like any other reset.
+
+### Apple Home (fallback)
+
+The Meross app finds HomeKit devices through your Apple Home, not by scanning the network.
+If you would rather use the app: pause the service (`touch /etc/homekit-provisioner/PAUSE`),
+reset the device, add it in Apple Home, update it in the Meross app with your phone on the
+same Wi-Fi, remove it from Apple Home, reset it again and remove the pause. The service
+then recovers it as usual. It is more steps and Meross LAN avoids all of them.
+
 ## Update
 
 ```

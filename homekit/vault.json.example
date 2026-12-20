@@ -5,6 +5,9 @@
  "notify": null,
  "prefixes": ["48:e1:e9", "c4:e7:ae"],
  "hotspots": ["Meross_SW_"],
+ "meross_lan": false,
+ "dns_zone": "iot.example.net",
+ "firmware_label": "Meross firmware",
  "devices": {
   "00aa": {
    "code": "00000000",

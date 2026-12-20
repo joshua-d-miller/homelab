@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.3.0
+#   Version:   1.4.0
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -28,7 +28,8 @@
 #              the radio is handed to it). Needs iw, ip and python3-aiohttp.
 #
 #   Usage:     hk-provision run | learn | name <last4> [label] | add <last4>
-#                            | set-wifi | set-token | selftest
+#                            | host <last4> [address|auto] | meross-probe
+#                            | meross-link <last4> | set-wifi | set-token | selftest
 #                run         the service loop; scans for hotspots forever
 #                learn       save how every vault device looks in HA right now
 #                name        name a paired device from its vault label (give
@@ -36,6 +37,12 @@
 #                add         put a device in the vault (code typed hidden)
 #                set-wifi    store the IoT Wi-Fi name and password
 #                set-token   store the Home Assistant access token
+#                host        show or set the address Meross LAN uses: a static IP or
+#                            name, or "auto" to use the DNS name worked out from
+#                            the label (same rule as the dns-sync tool)
+#                meross-probe  show what Meross LAN's setup asks for, adds nothing
+#                meross-link add a device to Meross LAN (firmware visibility) and
+#                            hide its everyday entities, leaving the update entity
 #                selftest    check the helpers, needs no network or radio
 #              <last4> is the last four hex digits of the device's MAC.
 #
@@ -52,12 +59,29 @@
 #       added to the HA HomeKit Bridge's entity list once, and given a room in
 #       Apple Home.
 #     - Devices are handled one at a time.
+#     - The Meross LAN link drives that integration's setup flow without having
+#       its source: it follows whatever steps Home Assistant returns and stops
+#       with a message if they are not what it expects. Run meross-probe first.
+#     - Meross LAN is told the device's address once; a DNS name keeps working
+#       when the IP changes, a bare IP may not. The automatic name follows the
+#       dns-sync rule (device first, then area, letters and digits only), so it
+#       does not know about a custom name set after ";" in names.ini; set a
+#       static host for those.
 #     - learn and name take full effect within ten minutes, when the running
 #       service next refreshes its own copy.
 #
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.4.0   | 2026-12-20 | Joshua Miller | Devices can also be added to    |
+#   |         |            |               | Meross LAN for firmware         |
+#   |         |            |               | visibility, with their everyday |
+#   |         |            |               | entities hidden. New: host,     |
+#   |         |            |               | meross-probe, meross-link. The  |
+#   |         |            |               | address defaults to the DNS     |
+#   |         |            |               | name from the label and the     |
+#   |         |            |               | vault's "dns_zone". Update      |
+#   |         |            |               | entities get an HA label.       |
 #   | 1.3.0   | 2026-12-20 | Joshua Miller | The setup hotspot names to look |
 #   |         |            |               | for can be set in the vault     |
 #   |         |            |               | ("hotspots"), for models that   |
@@ -80,7 +104,7 @@
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import asyncio, base64, errno, getpass, hashlib, http.client, json, os, re
-import subprocess, sys, tempfile, time, urllib.error, urllib.request, uuid
+import socket, subprocess, sys, tempfile, time, urllib.error, urllib.request, uuid
 from collections import Counter
 import aiohttp
 
@@ -94,6 +118,8 @@ AP_IP, MY_IP = "10.10.10.1", "10.10.10.2"   # a Meross setup hotspot's addresses
 SCAN_EVERY = 15                     # seconds between hotspot scans
 MEROSS_OUIS = ("48:e1:e9", "c4:e7:ae")      # default Meross MAC prefixes; the vault can override
 HOTSPOT_NAMES = ("Meross_SW_",)               # default setup hotspot name starts; the vault can override
+FIRMWARE_LABEL = "Meross firmware"                # HA label put on each update entity (vault "firmware_label")
+MEROSS_DOMAIN = "meross_lan"                     # Home Assistant integration used for firmware visibility
 PRIMARY = ("switch", "light", "fan", "cover")   # entity types that get a new entity ID
 DEFAULTS = {"ha_url": "http://homeassistant.local:8123",
             "token_file": f"{CONF}/ha-token", "ssid": "",
@@ -608,6 +634,316 @@ def notify(ha, cfg, title, message):
         log(f"could not notify: {e}")
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# MEROSS LAN (FIRMWARE VISIBILITY)
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------------- ###
+### | derive_dns | ###
+### -------------- ###
+# 'Basement | Pat's Office Lights' -> 'patsofficelights.basement' (device first,
+# then area, letters and digits only). Must stay identical to derive_dns in the
+# dns-sync tool, so both name a device the same way. Returns '' if a part is
+# not a valid DNS label.
+def derive_dns(text):
+    parts = [re.sub(r"[^a-z0-9]", "", p.lower()) for p in text.split("|")]
+    name = ".".join(reversed(parts)) if len(parts) == 2 else "".join(parts)
+    ok = all(re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", p) for p in name.split("."))
+    return name if ok else ""
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------------- ###
+### | meross_host | ###
+### --------------- ###
+# The address Meross LAN should use for a device. A "host" in the vault (an IP
+# or a name) wins, as a static choice. Otherwise, if the vault has "dns_zone",
+# it is the DNS name worked out from the label, which follows the device when
+# its IP changes. Returns None if neither is available.
+def meross_host(cfg, dev_cfg):
+    if dev_cfg.get("host"):
+        return dev_cfg["host"]
+    name = derive_dns(dev_cfg.get("label", ""))
+    zone = (cfg.get("dns_zone") or "").strip(".")
+    return f"{name}.{zone}" if name and zone else None
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | resolves | ###
+### ------------ ###
+# True if this machine can turn the name into an address (an IP always can).
+# Home Assistant may use a different resolver, so a False is a warning.
+def resolves(host):
+    try:
+        socket.getaddrinfo(host, None)
+        return True
+    except OSError:
+        return False
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------------- ###
+### | valid_host | ###
+### -------------- ###
+# True for an IPv4 address or a plain DNS name (letters, digits, dots, dashes).
+def valid_host(host):
+    return bool(re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?", host or ""))
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------------- ###
+### | label_steps | ###
+### --------------- ###
+# The registry updates that put a label on a Meross LAN device's update entity,
+# keeping any labels it already has. `entities` is HA's entity registry.
+def label_steps(entities, device_id, label_id):
+    steps = []
+    for e in entities:
+        if (e["device_id"] == device_id and e["platform"] == MEROSS_DOMAIN
+                and e["entity_id"].split(".")[0] == "update"
+                and label_id not in (e.get("labels") or [])):
+            steps.append({"type": "config/entity_registry/update", "entity_id": e["entity_id"],
+                          "labels": sorted(set(e.get("labels") or []) | {label_id})})
+    return steps
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | ensure_label | ###
+### ---------------- ###
+# Returns the ID of the HA label with this name, creating it if needed.
+def ensure_label(ha, name):
+    for lab in ha.ws({"type": "config/label_registry/list"})[0]:
+        if lab["name"].lower() == name.lower():
+            return lab["label_id"]
+    return ha.ws({"type": "config/label_registry/create", "name": name})[0]["label_id"]
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------------- ###
+### | find_meross_lan | ###
+### ------------------- ###
+# Finds the device Meross LAN made for the switch ending in `suffix`: first by
+# the device ID saved the last time, then by a MAC address ending in the suffix.
+# `devices` is HA's device registry, `entry_ids` the Meross LAN config entries.
+def find_meross_lan(devices, entry_ids, suffix, saved_id=None):
+    mine = [d for d in devices if set(d["config_entries"]) & set(entry_ids)]
+    for d in mine:
+        if saved_id and d["id"] == saved_id:
+            return d
+    for d in mine:
+        macs = [c[1].replace(":", "").lower() for c in d.get("connections", [])
+                if len(c) == 2 and c[0] == "mac"]
+        if any(m.endswith(suffix) for m in macs):
+            return d
+    return None
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------------- ###
+### | hide_steps | ###
+### -------------- ###
+# The registry updates that hide a Meross LAN device's entities from everyday
+# views. The update entity stays visible (that is the point of the link), and
+# nothing is disabled, so a hidden entity such as the signal-strength sensor
+# still works and can be shown again.
+def hide_steps(entities, device_id):
+    return [{"type": "config/entity_registry/update", "entity_id": e["entity_id"],
+             "hidden_by": "user"}
+            for e in entities
+            if e["device_id"] == device_id and e["platform"] == MEROSS_DOMAIN
+            and e["entity_id"].split(".")[0] != "update" and not e.get("hidden_by")]
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | flow_next | ###
+### ------------- ###
+# Decides what to send to the next step of Meross LAN's setup flow. Returns
+# {"do": "done"}, {"do": "stop", "why": ...}, {"do": "menu", "option": ...} or
+# {"do": "submit", "data": {...}}. The host goes in any field with "host" in its
+# name and the key stays empty (the integration then talks to the device
+# without one). It never picks anything that mentions the cloud or an account.
+def flow_next(step, host):
+    kind = step.get("type")
+    if kind == "create_entry":
+        return {"do": "done"}
+    if kind == "abort":
+        return {"do": "stop", "why": step.get("reason", "aborted")}
+    if step.get("errors"):
+        return {"do": "stop", "why": f"HA reported {step['errors']}"}
+    if kind == "menu":
+        options = step.get("menu_options") or []
+        names = list(options.keys()) if isinstance(options, dict) else list(options)
+        for n in names:
+            low = n.lower()
+            if any(w in low for w in ("cloud", "profile", "account", "key", "hub", "mqtt")):
+                continue
+            if any(w in low for w in ("device", "manual", "host")):
+                return {"do": "menu", "option": n}
+        return {"do": "stop", "why": f"menu options not recognised: {names}"}
+    if kind == "form":
+        data = {}
+        for f in step.get("data_schema") or []:
+            n = f["name"]
+            if "host" in n.lower():
+                data[n] = host
+            elif "key" in n.lower():
+                data[n] = ""
+            elif "default" in f:
+                data[n] = f["default"]
+            elif not f.get("optional"):
+                return {"do": "stop", "why": f'required field "{n}" is not one I can fill'}
+        return {"do": "submit", "data": data}
+    return {"do": "stop", "why": f"unexpected step type {kind}"}
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | run_flow | ###
+### ------------ ###
+# Walks Meross LAN's setup flow for one host. With probe=True it only shows the
+# first step and cancels, adding nothing. Always cancels a flow it abandons.
+def run_flow(ha, host, probe=False):
+    step = ha.rest("POST", "/api/config/config_entries/flow",
+                   {"handler": MEROSS_DOMAIN, "show_advanced_options": False})
+    seen = []
+    flow_id = step.get("flow_id")
+    try:
+        for _ in range(6):
+            seen.append({k: step.get(k) for k in ("type", "step_id", "menu_options", "errors", "reason")}
+                        | {"fields": [f["name"] for f in step.get("data_schema") or []]})
+            if probe:
+                return seen
+            act = flow_next(step, host)
+            if act["do"] == "done":
+                return seen
+            if act["do"] == "stop":
+                if "already_configured" in act["why"]:
+                    return seen
+                raise RuntimeError(f"Meross LAN setup stopped: {act['why']}; steps seen: {seen}")
+            body = {"next_step_id": act["option"]} if act["do"] == "menu" else act["data"]
+            step = ha.rest("POST", f"/api/config/config_entries/flow/{flow_id}", body)
+            flow_id = step.get("flow_id", flow_id)
+        raise RuntimeError(f"Meross LAN setup did not finish in 6 steps; steps seen: {seen}")
+    finally:
+        if flow_id and (probe or seen and flow_next(step, host)["do"] != "done"):
+            ha.rest("DELETE", f"/api/config/config_entries/flow/{flow_id}")
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------------- ###
+### | link_meross_lan | ###
+### ------------------- ###
+# Makes sure the switch is in Meross LAN and its everyday entities are hidden.
+# Needs "host" in the vault for the device. Returns a list of notes. A device
+# with "meross_visible": true in the vault is added but its entities stay shown.
+def link_meross_lan(ha, state, cfg, suffix):
+    dev_cfg = cfg["devices"][suffix]
+    host = meross_host(cfg, dev_cfg)
+    if not valid_host(host):
+        raise RuntimeError(f"no usable address for {suffix}: set dns_zone in the vault, "
+                           f"or hk-provision host {suffix} <ip-or-name>")
+    saved = state.get("_meross", {}).get(suffix)
+
+    def registry():
+        entries = ha.ws({"type": "config_entries/get", "domain": MEROSS_DOMAIN})[0]
+        devices, entities = ha.ws({"type": "config/device_registry/list"},
+                                  {"type": "config/entity_registry/list"})
+        return [e["entry_id"] for e in entries], devices, entities
+
+    ids, devices, entities = registry()
+    found = find_meross_lan(devices, ids, suffix, saved)
+    notes = []
+    if not found:
+        before = {d["id"] for d in devices}
+        if not resolves(host):
+            notes.append(f"warning: {host} does not resolve from here")
+        run_flow(ha, host)
+        end = time.time() + 60
+        while time.time() < end and not found:
+            time.sleep(3)
+            ids, devices, entities = registry()
+            found = (find_meross_lan(devices, ids, suffix)
+                     or next((d for d in devices if d["id"] not in before
+                              and set(d["config_entries"]) & set(ids)), None))
+        if not found:
+            raise RuntimeError("Meross LAN accepted the host but no device appeared")
+        notes.append("added to Meross LAN")
+    state.setdefault("_meross", {})[suffix] = found["id"]
+    save_json(STATE, state)
+    if dev_cfg.get("meross_visible"):
+        notes.append("entities left visible")
+    else:
+        for step in hide_steps(entities, found["id"]):
+            ha.ws(step)
+    name = cfg.get("firmware_label", FIRMWARE_LABEL)
+    if name:
+        for step in label_steps(entities, found["id"], ensure_label(ha, name)):
+            ha.ws(step)
+    return notes or ["already in Meross LAN"]
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | cmd_host | ###
+### ------------ ###
+# Shows or sets the address Meross LAN uses for a device. With no address it
+# shows the one in effect and whether it resolves. "auto" clears a static
+# choice, so the DNS name from the label and the vault's dns_zone is used. A
+# DNS name is best: it keeps working when the IP changes.
+def cmd_host(suffix, host=None):
+    suffix = suffix.lower()
+    cfg = load_json(VAULT)
+    if suffix not in cfg["devices"]:
+        sys.exit(f"{suffix} is not in the vault: hk-provision add {suffix}")
+    dev = cfg["devices"][suffix]
+    if host == "auto":
+        dev.pop("host", None)
+        save_json(VAULT, cfg)
+    elif host:
+        if not valid_host(host):
+            sys.exit("expected an IPv4 address, a DNS name, or auto")
+        dev["host"] = host
+        save_json(VAULT, cfg)
+    now = meross_host(cfg, dev)
+    how = "static" if dev.get("host") else "from its label"
+    if not now:
+        sys.exit(f"{suffix}: no address; set dns_zone in the vault or give one here")
+    print(f"{suffix}: Meross LAN will use {now} ({how}); "
+          + ("it resolves" if resolves(now) else "it does not resolve from here"))
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------------------- ###
+### | cmd_meross_probe | ###
+### -------------------- ###
+# Shows what Meross LAN's setup asks for first, then cancels. Adds nothing.
+def cmd_meross_probe():
+    cfg = load_json(VAULT)
+    check_private(VAULT, cfg["token_file"])
+    ha = HA(cfg["ha_url"], read_secret(cfg["token_file"]))
+    for step in run_flow(ha, "probe.invalid", probe=True):
+        print(json.dumps(step, indent=1))
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------------- ###
+### | cmd_meross_link | ###
+### ------------------- ###
+# Adds one vault device to Meross LAN and hides its everyday entities.
+def cmd_meross_link(suffix):
+    suffix = suffix.lower()
+    cfg = load_json(VAULT)
+    check_private(VAULT, cfg["token_file"])
+    if suffix not in cfg["devices"]:
+        sys.exit(f"{suffix} is not in the vault: hk-provision add {suffix}")
+    ha = HA(cfg["ha_url"], read_secret(cfg["token_file"]))
+    print(f"{suffix}: " + "; ".join(link_meross_lan(ha, load_json(STATE, {}), cfg, suffix)))
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 # THE TWO RECOVERY STAGES
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 
@@ -704,6 +1040,11 @@ def run():
                         " Check: " + "; ".join(problems) if problems else "")
                     log(f"{label}: {msg}")
                     notify(ha, cfg, f"{label} recovered", msg)
+                    if cfg.get("meross_lan") and meross_host(cfg, cfg["devices"].get(suffix, {})):
+                        try:
+                            log(f"{label}: Meross LAN: " + "; ".join(link_meross_lan(ha, state, cfg, suffix)))
+                        except Exception as e:
+                            log(f"{label}: Meross LAN link failed (recovery is unaffected): {e}")
                 except Exception as e:
                     retry[suffix] = time.time() + 60
                     log(f"{label}: pairing step failed, will retry: {e}")
@@ -873,6 +1214,39 @@ def selftest():
         "switch.fan_1", "switch.fan_2"]                      # two of a kind get numbers
     assert "area_id" not in naming_steps(two, "Fan", None)[0]
 
+    assert derive_dns("Basement | Pat's Office Lights") == "patsofficelights.basement"   # same vectors as dns-sync
+    assert derive_dns("Basement Bathroom | Fan") == "fan.basementbathroom"
+    assert derive_dns("Office Light") == "officelight" and derive_dns("") == "" and derive_dns("A | ") == ""
+    assert meross_host({"dns_zone": "iot.example.net"}, {"label": "Basement | Fan"}) == "fan.basement.iot.example.net"
+    assert meross_host({"dns_zone": "iot.example.net"}, {"label": "Basement | Fan", "host": "10.1.1.9"}) == "10.1.1.9"
+    assert meross_host({}, {"label": "Basement | Fan"}) is None and resolves("127.0.0.1")
+    assert valid_host("10.0.20.5") and valid_host("office.iot.example.net")
+    assert not valid_host("") and not valid_host("a b") and not valid_host("x;y")
+    devs = [{"id": "m1", "config_entries": ["e1"], "connections": [["mac", "48:E1:E9:00:00:AA"]]},
+            {"id": "m2", "config_entries": ["e1"], "connections": []},
+            {"id": "h1", "config_entries": ["hk"], "connections": [["mac", "48:e1:e9:00:00:aa"]]}]
+    assert find_meross_lan(devs, ["e1"], "00aa")["id"] == "m1"          # by MAC, not the HomeKit device
+    assert find_meross_lan(devs, ["e1"], "ffff", saved_id="m2")["id"] == "m2"   # by saved ID
+    assert find_meross_lan(devs, ["e1"], "ffff") is None
+    ents = [{"entity_id": "switch.a", "device_id": "m1", "platform": "meross_lan"},
+            {"entity_id": "update.a", "device_id": "m1", "platform": "meross_lan"},
+            {"entity_id": "sensor.a", "device_id": "m1", "platform": "meross_lan", "hidden_by": "user"},
+            {"entity_id": "switch.hk", "device_id": "h1", "platform": "homekit_controller"}]
+    assert [s["entity_id"] for s in hide_steps(ents, "m1")] == ["switch.a"]   # keeps update, skips hidden and HomeKit
+    ents2 = ents + [{"entity_id": "update.b", "device_id": "m1", "platform": "meross_lan", "labels": ["old"]}]
+    assert label_steps(ents2, "m1", "L1") == [
+        {"type": "config/entity_registry/update", "entity_id": "update.a", "labels": ["L1"]},
+        {"type": "config/entity_registry/update", "entity_id": "update.b", "labels": ["L1", "old"]}]
+    assert label_steps([{**ents2[1], "labels": ["L1"]}], "m1", "L1") == []     # already labelled
+    assert flow_next({"type": "create_entry"}, "h")["do"] == "done"
+    assert flow_next({"type": "menu", "menu_options": ["profile", "device"]}, "h") == {"do": "menu", "option": "device"}
+    assert flow_next({"type": "menu", "menu_options": ["cloud_account", "profile"]}, "h")["do"] == "stop"
+    form = {"type": "form", "data_schema": [{"name": "host"}, {"name": "key", "optional": True},
+                                            {"name": "protocol", "default": "auto"}]}
+    assert flow_next(form, "10.1.1.1") == {"do": "submit", "data": {"host": "10.1.1.1", "key": "", "protocol": "auto"}}
+    assert flow_next({"type": "form", "data_schema": [{"name": "mystery"}]}, "h")["do"] == "stop"
+    assert flow_next({"type": "form", "errors": {"base": "cannot_connect"}}, "h")["do"] == "stop"
+
     with tempfile.NamedTemporaryFile() as f:
         os.chmod(f.name, 0o600)
         check_private(f.name)
@@ -898,6 +1272,12 @@ def main():
         cmd_name(*args)
     elif cmd == "add" and len(args) == 1:
         cmd_add(args[0])
+    elif cmd == "host" and len(args) in (1, 2):
+        cmd_host(*args)
+    elif cmd == "meross-probe":
+        cmd_meross_probe()
+    elif cmd == "meross-link" and len(args) == 1:
+        cmd_meross_link(args[0])
     elif cmd == "set-wifi":
         cmd_set_wifi()
     elif cmd == "set-token":
@@ -906,6 +1286,7 @@ def main():
         selftest()
     else:
         print("usage: hk-provision run | learn | name <last4> [label] | add <last4>"
+              " | host <last4> <address> | meross-probe | meross-link <last4>"
               " | set-wifi | set-token | selftest")
         sys.exit(1)
 
