@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.7.1
+#   Version:   1.7.2
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -93,6 +93,10 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.7.2   | 2026-12-20 | Joshua Miller | A command (learn, sync) saving  |
+#   |         |            |               | at the same moment as the       |
+#   |         |            |               | service no longer crashes: each |
+#   |         |            |               | process has its own temp file.  |
 #   | 1.7.1   | 2026-12-20 | Joshua Miller | A device with several accessor- |
 #   |         |            |               | ies (garage opener doors, two-  |
 #   |         |            |               | outlet plug) puts them on other |
@@ -257,7 +261,7 @@ def load_json(path, default=None):
 # Writes JSON atomically with mode 600 (these files hold setup codes).
 def save_json(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = f"{path}.{os.getpid()}.tmp"   # the service and a command can save at the same moment
     with open(tmp, "w") as f:
         json.dump(data, f, indent=1)
     os.chmod(tmp, 0o600)
