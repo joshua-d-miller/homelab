@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.4.3
+#   Version:   1.4.4
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -44,6 +44,7 @@
 #                meross-link add a device to Meross LAN (firmware visibility),
 #                            name and label it, put it in its area, and hide
 #                            its everyday entities, leaving the update entity
+#                            (or update button) shown
 #                selftest    check the helpers, needs no network or radio
 #              <last4> is the last four hex digits of the device's MAC.
 #
@@ -74,6 +75,10 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.4.4   | 2026-12-20 | Joshua Miller | A device with no cloud binding  |
+#   |         |            |               | gets an Update button, not an   |
+#   |         |            |               | update entity. Both are now     |
+#   |         |            |               | left visible, not hidden.       |
 #   | 1.4.3   | 2026-12-20 | Joshua Miller | A device added to Meross LAN is |
 #   |         |            |               | now named from its label, put   |
 #   |         |            |               | in the label's area, given the  |
@@ -751,7 +756,8 @@ def find_meross_lan(devices, entry_ids, suffix, saved_id=None):
 #   - renames entities from the plugin's model name to meross_<name>, so they
 #     cannot clash with the HomeKit entities or a second device of the model,
 #   - labels every entity,
-#   - hides everything except the update entity, which is made visible. Nothing
+#   - hides everything except the firmware entity (an update entity, or the
+#     Update button a device with no cloud binding gets), which is made visible. Nothing
 #     is disabled, so a hidden sensor still works.
 # Applying it twice changes nothing the second time.
 def meross_steps(entry, device, entities, name, label_id, area_id, visible):
@@ -777,7 +783,7 @@ def meross_steps(entry, device, entities, name, label_id, area_id, visible):
             if new_id not in taken:
                 upd["new_entity_id"] = new_id
                 taken.add(new_id)
-        if kind == "update":
+        if kind == "update" or (kind == "button" and obj.endswith("_update")):
             if e.get("hidden_by"):
                 upd["hidden_by"] = None
         elif not visible and not e.get("hidden_by"):
@@ -1303,6 +1309,10 @@ def selftest():
     done = [{**e, "entity_id": e["entity_id"].replace("dimmer_switch", "meross_joshs_office_lights"), "labels": ["L1", "old"],
              "hidden_by": None if e["entity_id"].startswith("update") else "user"} for e in ents[:4]]
     assert meross_steps(done_entry, done_dev, done, "Josh's Office Lights", "L1", "basement", False) == []   # second run does nothing
+    btn = [{"entity_id": "button.meross_x_update", "device_id": "m1", "platform": "meross_lan", "hidden_by": "user", "labels": ["L1"]},
+           {"entity_id": "button.meross_x_restart", "device_id": "m1", "platform": "meross_lan", "labels": ["L1"]}]
+    assert [(x["entity_id"], x.get("hidden_by", "-")) for x in meross_steps(done_entry, {**done_dev, "name": "X"}, btn, "X", "L1", "basement", False)
+            if x["type"] == u] == [("button.meross_x_update", None), ("button.meross_x_restart", "user")]   # Update button shown, Restart hidden
     shown = meross_steps(done_entry, done_dev, [{**done[0], "hidden_by": None}], "Josh's Office Lights", "L1", "basement", True)
     assert shown == []                                                      # meross_visible keeps entities shown
     clash = ents[:1] + [{"entity_id": "switch.meross_joshs_office_lights", "device_id": "x", "platform": "other"}]

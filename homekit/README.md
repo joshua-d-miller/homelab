@@ -85,11 +85,14 @@ firmware by itself. Two ways to deal with that:
 ### Meross LAN (recommended): see and install updates from Home Assistant
 
 The [Meross LAN](https://github.com/krahabb/meross_lan) integration (HACS) talks to the
-device over your network and, in recent versions, shows an **update entity** with the
-installed and latest firmware versions. In testing it worked on a HomeKit switch with
-no Meross account and no cloud binding. The provisioner can add each device to it and
-hide the duplicate entities, so HomeKit stays the main path and Meross LAN is only there
-for firmware.
+device over your network. Adding a HomeKit switch by address, with no Meross account and
+no cloud binding, works for control. Its firmware feature is a different matter: Meross
+LAN's own notes say an **update entity** needs a device that is still bound to the Meross
+cloud and a Meross cloud profile in the integration. A device paired only through
+HomeKit is not bound, so it gets an **Update button** instead of an update entity, and
+what that button does is not yet confirmed (see below). The provisioner can add each
+device to Meross LAN and hide the duplicate entities, so HomeKit stays the main path and
+Meross LAN is only there for firmware.
 
 1. Install Meross LAN through HACS (version 6.0 or newer; older versions have no update
    entity). This is required for this section.
@@ -102,7 +105,7 @@ for firmware.
    `hk-provision host 00aa` shows the address in use and whether it resolves.
 3. The first time, look at what Meross LAN's setup asks for. This adds nothing:
    `hk-provision meross-probe`
-4. Add one device and tidy it as described below (the update entity stays visible):
+4. Add one device and tidy it as described below (the firmware entity stays visible):
    `hk-provision meross-link 00aa`
 5. Once that works, set `"meross_lan": true` in `vault.json` and recovered devices are
    linked automatically. Add `"meross_visible": true` to a device that should keep its
@@ -118,18 +121,19 @@ Linking tidies the device so it is easy to tell from the HomeKit one:
 - Every entity gets the Home Assistant label "Meross LAN" (change it with `meross_label`
   in `vault.json`, or set it to an empty string for none). Use it to filter the entity
   list, or to build a dashboard card for the devices a family member controls.
-- Everything is hidden except the update entity, which is made visible. Hidden entities
-  are not disabled, so a hidden signal-strength sensor still works and can be shown again.
+- Everything is hidden except the firmware entity (the update entity, or the Update
+  button), which is made visible. Hidden entities are not disabled, so a hidden signal-strength sensor still works and can be shown again.
 
-To update: when Home Assistant shows an update (Settings, Updates), install it from
-there. The **device downloads the file itself**, so it needs outbound access to Meross's
+To update a cloud-bound device: when Home Assistant shows an update (Settings, Updates),
+install it from there. For a HomeKit-only device, whether the Update button installs
+anything is being tested. The **device downloads the file itself**, so it needs outbound access to Meross's
 file server for the length of the update. The download is plain HTTP with an MD5
 checksum, which is Meross's design, so only allow it in a window you choose. Do not cut
 the device's power until it finishes.
 
-Not yet confirmed in the field: an actual install. The switch tested had no newer
-firmware to install, so try your first update on a device you can afford to reset. If it
-resets, the provisioner recovers it like any other reset.
+Not yet confirmed in the field: an actual install, by button or by update entity. Try
+your first update on a device you can afford to reset. If it resets, the provisioner
+recovers it like any other reset.
 
 ### Apple Home (fallback)
 
