@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.5.1
+#   Version:   1.5.2
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -79,6 +79,9 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.5.2   | 2026-12-20 | Joshua Miller | A named device's main entity   |
+#   |         |            |               | gets an icon from its name (fan,|
+#   |         |            |               | lamp, light...), kept on reset. |
 #   | 1.5.1   | 2026-12-20 | Joshua Miller | Only Meross devices are linked  |
 #   |         |            |               | to Meross LAN: detected from    |
 #   |         |            |               | the maker or MAC prefix. A      |
@@ -154,6 +157,10 @@ HOTSPOT_NAMES = ("Meross_SW_",)               # default setup hotspot name start
 MEROSS_LABEL = "Meross LAN"                       # HA label put on every Meross LAN entity (vault "meross_label")
 MEROSS_DOMAIN = "meross_lan"                     # Home Assistant integration used for firmware visibility
 PRIMARY = ("switch", "light", "fan", "cover")   # entity types that get a new entity ID
+ICONS = (("fan", "mdi:fan"), ("lamp", "mdi:lamp"), ("chandelier", "mdi:chandelier"),
+         ("ceiling", "mdi:ceiling-light"), ("strip", "mdi:led-strip-variant"),
+         ("printer", "mdi:printer"), ("opener", "mdi:garage"), ("plug", "mdi:power-plug"),
+         ("lights", "mdi:lightbulb-group"), ("light", "mdi:lightbulb"))   # first word match wins
 DEFAULTS = {"ha_url": "http://homeassistant.local:8123",
             "token_file": f"{CONF}/ha-token", "ssid": "",
             "notify": None, "devices": {}}
@@ -454,7 +461,7 @@ def device_snapshot(ha, suffix):
                         and "_" in uid):
                     keyed[uid.split("_", 1)[1]] = {
                         "entity_id": e["entity_id"], "name": e.get("name"),
-                        "area_id": e.get("area_id")}
+                        "area_id": e.get("area_id"), "icon": e.get("icon")}
             return {"device_id": d["id"], "config_entries": d["config_entries"],
                     "manufacturer": d.get("manufacturer"),
                     "macs": [c[1].lower() for c in d.get("connections", [])
@@ -540,6 +547,16 @@ def ensure_area(ha, name):
     return ha.ws({"type": "config/area_registry/create", "name": name})[0]["area_id"]
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | pick_icon | ###
+### ------------- ###
+# An icon for a device name: the first ICONS entry whose word is in it, or
+# None if none is.
+def pick_icon(device):
+    words = re.findall(r"[a-z]+", device.lower())
+    return next((icon for word, icon in ICONS if word in words), None)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------------- ###
 ### | naming_steps | ###
 ### ---------------- ###
@@ -547,7 +564,9 @@ def ensure_area(ha, name):
 # The device gets the part after the bar as its name, and the area. Its
 # switch, light, fan or cover entity gets the ID <type>.<area>_<device>, with
 # the area in it so three devices called "Fan" never collide. The other
-# entities (identify buttons and so on) keep HA's defaults.
+# entities (identify buttons and so on) keep HA's defaults. That entity also
+# gets an icon picked from the device name (fan, lamp, light...), for HA only:
+# Apple Home takes its icon from the HomeKit service type, not from this.
 def naming_steps(snap, label, area_id):
     area, device = parse_label(label)
     dev = {"type": "config/device_registry/update", "device_id": snap["device_id"],
@@ -564,9 +583,13 @@ def naming_steps(snap, label, area_id):
         kind = eid.split(".")[0]
         seen[kind] += 1
         new_id = f"{kind}.{base}" + (f"_{seen[kind]}" if per_type[kind] > 1 else "")
+        upd = {"type": "config/entity_registry/update", "entity_id": eid}
         if new_id != eid:
-            steps.append({"type": "config/entity_registry/update", "entity_id": eid,
-                          "new_entity_id": new_id})
+            upd["new_entity_id"] = new_id
+        if pick_icon(device):
+            upd["icon"] = pick_icon(device)
+        if len(upd) > 2:
+            steps.append(upd)
     return steps
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -640,6 +663,8 @@ def restore(ha, state, suffix, label=None):
             upd["name"] = old["name"]
         if old.get("area_id"):
             upd["area_id"] = old["area_id"]
+        if old.get("icon"):
+            upd["icon"] = old["icon"]
         if len(upd) > 2:
             steps.append(upd)
 
@@ -1348,13 +1373,19 @@ def selftest():
                         "name_by_user": "Pat's Office Lights", "area_id": "area1"}
     assert steps[1] == {"type": "config/entity_registry/update",
                         "entity_id": "switch.meross_00aa",
-                        "new_entity_id": "switch.basement_pats_office_lights"}
+                        "new_entity_id": "switch.basement_pats_office_lights",
+                        "icon": "mdi:lightbulb-group"}
     assert len(steps) == 2                                   # the identify button is left alone
     two = {"device_id": "d1", "entities": {"a": {"entity_id": "switch.x_1"},
                                            "b": {"entity_id": "switch.x_2"}}}
     assert [s.get("new_entity_id") for s in naming_steps(two, "Fan", None)[1:]] == [
         "switch.fan_1", "switch.fan_2"]                      # two of a kind get numbers
     assert "area_id" not in naming_steps(two, "Fan", None)[0]
+    assert [pick_icon(n) for n in ("Fan", "Floor Lamp", "Lights and Plug", "Ceiling Lights", "Door Opener",
+                                   "Island Light", "Chandelier Lights", "LED Strip", "Thing")] == [
+        "mdi:fan", "mdi:lamp", "mdi:power-plug", "mdi:ceiling-light", "mdi:garage",
+        "mdi:lightbulb", "mdi:chandelier", "mdi:led-strip-variant", None]
+    assert "icon" not in naming_steps(two, "Thing", None)[1]
 
     assert derive_dns("Basement | Pat's Office Lights") == "patsofficelights.basement"   # same vectors as dns-sync
     assert derive_dns("Basement Bathroom | Fan") == "fan.basementbathroom"
