@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.4.1
+#   Version:   1.4.2
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -73,6 +73,8 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.4.2   | 2026-12-20 | Joshua Miller | meross-probe follows menus and  |
+#   |         |            |               | shows the first form's fields.  |
 #   | 1.4.1   | 2026-12-20 | Joshua Miller | The start-up log line gives the |
 #   |         |            |               | number of devices, not their    |
 #   |         |            |               | IDs.                            |
@@ -807,7 +809,8 @@ def flow_next(step, host):
 ### | run_flow | ###
 ### ------------ ###
 # Walks Meross LAN's setup flow for one host. With probe=True it only shows the
-# first step and cancels, adding nothing. Always cancels a flow it abandons.
+# steps (it follows menus, never submits a form) and cancels, adding nothing.
+# Always cancels a flow it abandons.
 def run_flow(ha, host, probe=False):
     step = ha.rest("POST", "/api/config/config_entries/flow",
                    {"handler": MEROSS_DOMAIN, "show_advanced_options": False})
@@ -816,10 +819,11 @@ def run_flow(ha, host, probe=False):
     try:
         for _ in range(6):
             seen.append({k: step.get(k) for k in ("type", "step_id", "menu_options", "errors", "reason")}
-                        | {"fields": [f["name"] for f in step.get("data_schema") or []]})
-            if probe:
-                return seen
+                        | {"fields": [f["name"] + ("?" if f.get("optional") else "") + (f"={f['default']!r}" if "default" in f else "")
+                                      for f in step.get("data_schema") or []]})
             act = flow_next(step, host)
+            if probe and act["do"] != "menu":
+                return seen
             if act["do"] == "done":
                 return seen
             if act["do"] == "stop":
