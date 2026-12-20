@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.7.0
+#   Version:   1.7.1
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -93,6 +93,11 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.7.1   | 2026-12-20 | Joshua Miller | A device with several accessor- |
+#   |         |            |               | ies (garage opener doors, two-  |
+#   |         |            |               | outlet plug) puts them on other |
+#   |         |            |               | HA devices. learn, restore and  |
+#   |         |            |               | pin now find them by pairing ID.|
 #   | 1.7.0   | 2026-12-20 | Joshua Miller | New: pin. A reset gave the      |
 #   |         |            |               | device a new unique ID, so the  |
 #   |         |            |               | HomeKit Bridge gave Apple Home  |
@@ -576,6 +581,19 @@ class HA:
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------------- ###
+### | pairing_entities | ###
+### ------------------- ###
+# Every HomeKit Device entity that belongs to the pairing of device `dev_id`.
+# A device with several accessories (a garage opener with one per door, a
+# two-outlet plug) puts them on separate HA devices, which may not be linked
+# to it, but all their unique IDs start with the same "<pairing id>_".
+def pairing_entities(entities, dev_id):
+    hk = [e for e in entities if e["platform"] == "homekit_controller" and "_" in (e.get("unique_id") or "")]
+    ids = {e["unique_id"].split("_", 1)[0] for e in hk if e.get("device_id") == dev_id}
+    return [e for e in hk if e["unique_id"].split("_", 1)[0] in ids]
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------------- ###
 ### | device_snapshot | ###
 ### ------------------- ###
 # Looks the device up in HA's registries by its name suffix (e.g. "-00aa")
@@ -589,13 +607,10 @@ def device_snapshot(ha, suffix):
         if (name.endswith("-" + suffix)
                 and any("homekit_controller" in i[0] for i in d["identifiers"])):
             keyed = {}
-            for e in entities:
-                uid = e.get("unique_id") or ""
-                if (e["device_id"] == d["id"] and e["platform"] == "homekit_controller"
-                        and "_" in uid):
-                    keyed[uid.split("_", 1)[1]] = {
-                        "entity_id": e["entity_id"], "name": e.get("name"),
-                        "area_id": e.get("area_id"), "icon": e.get("icon")}
+            for e in pairing_entities(entities, d["id"]):
+                keyed[e["unique_id"].split("_", 1)[1]] = {
+                    "entity_id": e["entity_id"], "name": e.get("name"),
+                    "area_id": e.get("area_id"), "icon": e.get("icon")}
             return {"device_id": d["id"], "config_entries": d["config_entries"],
                     "manufacturer": d.get("manufacturer"),
                     "macs": [c[1].lower() for c in d.get("connections", [])
@@ -1295,13 +1310,12 @@ def cmd_sync(check=False):
 # device's switch, light, fan or cover is pinned: {entity_id: the bridge's key
 # for its current unique ID}. `devices`/`entities` are HA's registries.
 def pin_targets(devices, entities, suffixes):
-    mine = {d["id"] for d in devices
+    mine = [d["id"] for d in devices
             if any("homekit_controller" in i[0] for i in d.get("identifiers", []))
-            and any((d.get("name") or "").lower().endswith("-" + s) for s in suffixes)}
+            and any((d.get("name") or "").lower().endswith("-" + s) for s in suffixes)]
     return {e["entity_id"]: f"homekit_controller.{e['entity_id'].split('.')[0]}.{e['unique_id']}"
-            for e in entities
-            if e.get("device_id") in mine and e["platform"] == "homekit_controller"
-            and e["entity_id"].split(".")[0] in PRIMARY and e.get("unique_id")}
+            for d in mine for e in pairing_entities(entities, d)
+            if e["entity_id"].split(".")[0] in PRIMARY}
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------- ###
@@ -1789,6 +1803,10 @@ def selftest():
             {"entity_id": "switch.b", "platform": "homekit_controller", "device_id": "h2", "unique_id": "BB:02_1_9"},
             {"entity_id": "switch.meross_a", "platform": "meross_lan", "device_id": "m1", "unique_id": "q"}]
     assert pin_targets(devs, ents, ["00aa"]) == {"switch.a_lights": "homekit_controller.switch.AA:01_1_9"}
+    kid = devs + [{"id": "k1", "name": "OutLet1", "identifiers": [["homekit_controller:accessory-id", "x:2"]]}]   # not linked, same pairing
+    door = ents + [{"entity_id": "cover.door", "platform": "homekit_controller", "device_id": "k1", "unique_id": "AA:01_2_9"}]
+    assert pin_targets(kid, door, ["00aa"]) == {"switch.a_lights": "homekit_controller.switch.AA:01_1_9",
+                                                "cover.door": "homekit_controller.cover.AA:01_2_9"}
 
     class FakeHA:
         def __init__(self, moved, fail=False):
