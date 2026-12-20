@@ -1,0 +1,12 @@
+{
+ "ha_url": "http://homeassistant.local:8123",
+ "token_file": "/etc/homekit-provisioner/ha-token",
+ "ssid": "YOUR_IOT_WIFI_NAME",
+ "notify": null,
+ "devices": {
+  "00aa": {
+   "code": "00000000",
+   "label": "Basement | Example Lights"
+  }
+ }
+}

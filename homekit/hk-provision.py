@@ -1,0 +1,852 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+#
+#   hk-provision
+#
+#   Version:   1.1.0
+#   Author:    Joshua Miller
+#   Created:   2026-12-20
+#   Updated:   2026-12-20
+#
+#   Purpose:   Brings a Meross HomeKit device back after a factory reset, and
+#              moves a new one into Home Assistant, with no manual steps.
+#              A reset device loses its Wi-Fi and its pairing, and its
+#              HomeKit pairing ID changes. For each device in the vault this:
+#                1. spots the device's setup hotspot (Meross_SW_xxxx)
+#                2. joins it and sends the IoT Wi-Fi settings
+#                3. removes the dead Home Assistant entry and pairs the device
+#                   again with the setup code from the vault
+#                4. puts the saved entity IDs, name and area back, so the HA
+#                   HomeKit Bridge and Apple Home never notice. A device with
+#                   nothing saved is named from its vault label instead:
+#                   "Area | Device" gives it that name and puts it in that
+#                   HA area.
+#
+#   Runs as:   root, as homekit-provisioner.service, on a host that has a
+#              Wi-Fi radio the Meross hotspots can reach (a container works if
+#              the radio is handed to it). Needs iw, ip and python3-aiohttp.
+#
+#   Usage:     hk-provision run | learn | name <last4> [label] | add <last4>
+#                            | set-wifi | set-token | selftest
+#                run         the service loop; scans for hotspots forever
+#                learn       save how every vault device looks in HA right now
+#                name        name a paired device from its vault label (give
+#                            a label to change it first)
+#                add         put a device in the vault (code typed hidden)
+#                set-wifi    store the IoT Wi-Fi name and password
+#                set-token   store the Home Assistant access token
+#                selftest    check the helpers, needs no network or radio
+#              <last4> is the last four hex digits of the device's MAC.
+#
+#   Returns:   run loops forever. The other commands exit 0 on success.
+#
+#   Known limitations
+#     - Only recovers devices whose setup hotspot is named Meross_SW_xxxx, and
+#       whose MAC starts with a prefix in MEROSS_OUIS.
+#     - Matches devices by the last four hex digits of their MAC, never by
+#       pairing ID (the pairing ID changes on every reset).
+#     - A new device is named and given an entity ID, but it still has to be
+#       added to the HA HomeKit Bridge's entity list once, and given a room in
+#       Apple Home.
+#     - Devices are handled one at a time.
+#     - learn and name take full effect within ten minutes, when the running
+#       service next refreshes its own copy.
+#
+#   CHANGELOG
+#   | Version | Date       | Author        | Description                     |
+#   |---------|------------|---------------|---------------------------------|
+#   | 1.1.0   | 2026-12-20 | Joshua Miller | Hotspots with the c4:e7:ae      |
+#   |         |            |               | prefix were never matched: both |
+#   |         |            |               | Meross prefixes are allowed now.|
+#   |         |            |               | A device that left its hotspot  |
+#   |         |            |               | after taking the Wi-Fi settings |
+#   |         |            |               | was reported as failed; it is   |
+#   |         |            |               | now carried on to pairing. New  |
+#   |         |            |               | devices are named from their    |
+#   |         |            |               | vault label (name and HA area).  |
+#   |         |            |               | New: name, set-token. Secret    |
+#   |         |            |               | files must be chmod 600.        |
+#   | 1.0.0   | 2026-12-20 | Joshua Miller | First version.                  |
+#
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+import asyncio, base64, errno, getpass, hashlib, http.client, json, os, re
+import subprocess, sys, tempfile, time, urllib.error, urllib.request, uuid
+from collections import Counter
+import aiohttp
+
+CONF = "/etc/homekit-provisioner"
+VAULT = f"{CONF}/vault.json"        # setup codes, labels, HA address
+WIFI_PW = f"{CONF}/wifi-password"   # IoT Wi-Fi password (chmod 600)
+PAUSE = f"{CONF}/PAUSE"             # create this file to pause the service
+STATE = "/var/lib/homekit-provisioner/state.json"
+IFACE = os.environ.get("HK_IFACE", "wlo1")
+AP_IP, MY_IP = "10.10.10.1", "10.10.10.2"   # a Meross setup hotspot's addresses
+SCAN_EVERY = 15                     # seconds between hotspot scans
+MEROSS_OUIS = ("48:e1:e9", "c4:e7:ae")      # Meross MAC prefixes, used as an allowlist
+PRIMARY = ("switch", "light", "fan", "cover")   # entity types that get a new entity ID
+DEFAULTS = {"ha_url": "http://homeassistant.local:8123",
+            "token_file": f"{CONF}/ha-token", "ssid": "",
+            "notify": None, "devices": {}}
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# SMALL HELPERS
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+
+### ------ ###
+### | sh | ###
+### ------ ###
+# Runs a command and returns the finished process (never raises on exit code).
+def sh(*cmd, timeout=30):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------- ###
+### | log | ###
+### ------- ###
+# Prints a line that systemd/journald picks up immediately.
+def log(msg):
+    print(msg, flush=True)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | load_json | ###
+### ------------- ###
+# Reads a JSON file, returning `default` if it does not exist.
+def load_json(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | save_json | ###
+### ------------- ###
+# Writes JSON atomically with mode 600 (these files hold setup codes).
+def save_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=1)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------------- ###
+### | read_secret | ###
+### --------------- ###
+# Reads a one-line secret file.
+def read_secret(path):
+    with open(path) as f:
+        return f.read().strip()
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | write_secret | ###
+### ---------------- ###
+# Writes a one-line secret file with mode 600 from the first byte.
+def write_secret(path, value):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(value)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------------- ###
+### | check_private | ###
+### ----------------- ###
+# Stops the run unless every file exists, is owned by whoever is running this,
+# and nobody else can read it (they hold setup codes and tokens).
+def check_private(*paths):
+    for path in paths:
+        try:
+            st = os.stat(path)
+        except OSError as e:
+            sys.exit(f"cannot read {path}: {e}")
+        if st.st_uid != os.geteuid() or st.st_mode & 0o077:
+            sys.exit(f"{path} must be owned by the user running this and be chmod 600")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | pairing_code | ###
+### ---------------- ###
+# Turns "12345678" or "1234-5678" into the "123-45-678" form HA expects.
+def pairing_code(raw):
+    digits = re.sub(r"\D", "", raw)
+    assert len(digits) == 8, "a HomeKit setup code has 8 digits"
+    return f"{digits[:3]}-{digits[3:5]}-{digits[5:]}"
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | slug | ###
+### -------- ###
+# Lower-case letters and digits with single underscores, for entity IDs.
+def slug(text):
+    return re.sub(r"[^a-z0-9]+", "_", text.lower().replace("'", "")).strip("_")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------------- ###
+### | parse_label | ###
+### --------------- ###
+# "Area | Device" -> (area, device). A label with no bar is all device name.
+def parse_label(label):
+    area, bar, device = label.partition("|")
+    if not bar:
+        return None, label.strip()
+    return area.strip() or None, device.strip()
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# FINDING AND CONFIGURING THE DEVICE
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+
+### ----------------- ###
+### | find_hotspots | ###
+### ----------------- ###
+# Parses `iw scan` output and returns [(ssid, suffix)] for Meross setup
+# hotspots that are in the vault. A hotspot only counts if its BSSID starts
+# with a Meross prefix AND ends in the same four hex digits as its SSID, so
+# a neighbour's device (or an unlisted one of yours) is never touched.
+def find_hotspots(scan_text, suffixes):
+    found = []
+    for block in re.split(r"(?m)^BSS ", scan_text)[1:]:
+        bssid = block.split("(")[0].strip().lower()
+        m = re.search(r"SSID: (Meross_SW_([0-9A-Fa-f]{4}))[ \t]*$", block, re.M)
+        if not m:
+            continue
+        suffix = m.group(2).lower()
+        if (bssid.startswith(MEROSS_OUIS)
+                and bssid.replace(":", "")[-4:] == suffix
+                and suffix in suffixes):
+            found.append((m.group(1), suffix))
+    return found
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------------- ###
+### | device_gone | ###
+### --------------- ###
+# True when a failed Wi-Fi request means the device has left its setup hotspot,
+# which a device does once it has taken the settings: either the link to the
+# hotspot is gone, or a request that timed out is now met with "no route".
+def device_gone(err, timed_out_before, link_text):
+    reason = getattr(err, "reason", err)
+    unreachable = getattr(reason, "errno", None) in (errno.EHOSTUNREACH, errno.ENETUNREACH)
+    return "Connected to" not in link_text or (timed_out_before and unreachable)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------------ ###
+### | meross_request | ###
+### ------------------ ###
+# Sends one signed request to a device in setup mode. In setup mode the
+# device key is empty, so sign = md5(messageId + timestamp).
+def meross_request(namespace, method, payload):
+    mid, ts = uuid.uuid4().hex, int(time.time())
+    body = {"header": {"messageId": mid, "namespace": namespace,
+                       "method": method, "payloadVersion": 1,
+                       "from": f"http://{MY_IP}/config", "timestamp": ts,
+                       "timestampMs": 0,
+                       "sign": hashlib.md5(f"{mid}{ts}".encode()).hexdigest()},
+            "payload": payload}
+    req = urllib.request.Request(f"http://{AP_IP}/config",
+                                 json.dumps(body).encode(),
+                                 {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.load(resp)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | give_wifi | ###
+### ------------- ###
+# Joins the device's setup hotspot, sends it the IoT network's name and
+# password (WPA2/AES), and always leaves the hotspot again afterwards. If the
+# device drops its hotspot mid-way it has taken the settings, so that counts as
+# done (see device_gone).
+def give_wifi(hotspot, ssid, password):
+    sh("ip", "link", "set", IFACE, "up")
+    try:
+        joined = sh("iw", "dev", IFACE, "connect", "-w", hotspot, timeout=25)
+        if "Connected to" not in sh("iw", "dev", IFACE, "link").stdout:
+            raise RuntimeError("could not join the hotspot: "
+                               + (joined.stdout + joined.stderr).strip())
+        sh("ip", "addr", "replace", f"{MY_IP}/24", "dev", IFACE)
+        b64 = lambda s: base64.b64encode(s.encode()).decode()
+        payload = {"wifi": {"ssid": b64(ssid), "password": b64(password),
+                            "encryption": 6, "cipher": 3}}
+        timed_out = False
+        for attempt in range(1, 4):
+            try:
+                reply = meross_request("Appliance.Config.Wifi", "SET", payload)
+                if reply["header"]["method"] == "SETACK":
+                    return
+            except (OSError, ValueError, KeyError, http.client.HTTPException) as e:
+                log(f"  wifi request {attempt} failed: {e}")
+                if device_gone(e, timed_out, sh("iw", "dev", IFACE, "link").stdout):
+                    log("  the device left its setup hotspot, so it probably took the Wi-Fi settings")
+                    return
+                timed_out = timed_out or "timed out" in str(e)
+            time.sleep(2)
+        raise RuntimeError("the device never acknowledged the Wi-Fi settings")
+    finally:
+        sh("iw", "dev", IFACE, "disconnect")
+        sh("ip", "addr", "flush", "dev", IFACE)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# TALKING TO HOME ASSISTANT
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+
+### ------ ###
+### | HA | ###
+### ------ ###
+# Minimal Home Assistant client: ws() for the websocket API (registries,
+# flow list, services) and rest() for the config-flow endpoints.
+class HA:
+    def __init__(self, url, token):
+        self.url, self.token = url.rstrip("/"), token
+
+    async def _ws(self, msgs):
+        ws_url = self.url.replace("http", "ws", 1) + "/api/websocket"
+        async with aiohttp.ClientSession() as s, s.ws_connect(ws_url) as ws:
+            await ws.receive_json()
+            await ws.send_json({"type": "auth", "access_token": self.token})
+            assert (await ws.receive_json())["type"] == "auth_ok", "HA rejected the token"
+            results = []
+            for i, m in enumerate(msgs, 1):
+                await ws.send_json({"id": i, **m})
+                r = await ws.receive_json()
+                if not r.get("success", True):
+                    raise RuntimeError(f"{m['type']}: {r.get('error')}")
+                results.append(r.get("result"))
+            return results
+
+    def ws(self, *msgs):
+        return asyncio.run(self._ws(msgs))
+
+    def rest(self, method, path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(
+            self.url + path, data, method=method,
+            headers={"Authorization": f"Bearer {self.token}",
+                     "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as e:
+            return {"http_error": e.code, "body": e.read().decode()[:300]}
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------------- ###
+### | device_snapshot | ###
+### ------------------- ###
+# Looks the device up in HA's registries by its name suffix (e.g. "-00aa")
+# and returns its area, custom name, config entries and entities keyed by
+# the part of unique_id after the pairing ID (stable across resets).
+def device_snapshot(ha, suffix):
+    devices, entities = ha.ws({"type": "config/device_registry/list"},
+                              {"type": "config/entity_registry/list"})
+    for d in devices:
+        name = (d.get("name") or "").lower()
+        if (name.endswith("-" + suffix)
+                and any("homekit_controller" in i[0] for i in d["identifiers"])):
+            keyed = {}
+            for e in entities:
+                uid = e.get("unique_id") or ""
+                if (e["device_id"] == d["id"] and e["platform"] == "homekit_controller"
+                        and "_" in uid):
+                    keyed[uid.split("_", 1)[1]] = {
+                        "entity_id": e["entity_id"], "name": e.get("name"),
+                        "area_id": e.get("area_id")}
+            return {"device_id": d["id"], "config_entries": d["config_entries"],
+                    "area_id": d.get("area_id"),
+                    "name_by_user": d.get("name_by_user"), "entities": keyed}
+    return None
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | remember | ###
+### ------------ ###
+# Saves what a healthy device looks like, so it can be restored after a reset.
+def remember(state, suffix, snap):
+    if snap:
+        state[suffix] = {k: snap[k] for k in ("area_id", "name_by_user", "entities")}
+        save_json(STATE, state)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | flows_for | ###
+### ------------- ###
+# Pending HomeKit discovery cards whose name ends in "-<suffix>".
+def flows_for(ha, suffix):
+    flows = ha.ws({"type": "config_entries/flow/progress"})[0]
+    return [f for f in flows if f["handler"] == "homekit_controller"
+            and f["context"].get("title_placeholders", {}).get("name", "")
+                 .lower().endswith("-" + suffix)]
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------------- ###
+### | abort_flows | ###
+### --------------- ###
+# Cancels pending discovery cards without using "Ignore" (an ignore entry
+# would hide the device the next time it needs pairing).
+def abort_flows(ha, flows):
+    for f in flows:
+        ha.rest("DELETE", f"/api/config/config_entries/flow/{f['flow_id']}")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------------- ###
+### | wait_for_flow | ###
+### ----------------- ###
+# Waits for HA to hear the reset device announce itself and returns the
+# newest discovery card (flow IDs sort by creation time).
+def wait_for_flow(ha, suffix, timeout=150):
+    end = time.time() + timeout
+    while time.time() < end:
+        flows = sorted(flows_for(ha, suffix), key=lambda f: f["flow_id"])
+        if flows:
+            abort_flows(ha, flows[:-1])
+            return flows[-1]
+        time.sleep(3)
+    raise RuntimeError("HA never saw the device announce itself as unpaired")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | pair | ###
+### -------- ###
+# Submits the setup code to the discovery card, retrying a few times because
+# the device is sometimes briefly busy right after joining Wi-Fi.
+def pair(ha, flow, code):
+    last = None
+    for _ in range(3):
+        r = ha.rest("POST", f"/api/config/config_entries/flow/{flow['flow_id']}",
+                    {"pairing_code": code})
+        if r.get("type") == "create_entry":
+            return
+        last = {k: r.get(k) for k in ("type", "step_id", "errors", "http_error", "reason")}
+        time.sleep(5)
+    raise RuntimeError(f"HA would not pair it: {last}")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------------- ###
+### | ensure_area | ###
+### --------------- ###
+# Returns the ID of the HA area with this name, creating the area if it does
+# not exist yet.
+def ensure_area(ha, name):
+    for a in ha.ws({"type": "config/area_registry/list"})[0]:
+        if a["name"].lower() == name.lower():
+            return a["area_id"]
+    return ha.ws({"type": "config/area_registry/create", "name": name})[0]["area_id"]
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | naming_steps | ###
+### ---------------- ###
+# The HA registry updates that name a freshly paired device from its label.
+# The device gets the part after the bar as its name, and the area. Its
+# switch, light, fan or cover entity gets the ID <type>.<area>_<device>, with
+# the area in it so three devices called "Fan" never collide. The other
+# entities (identify buttons and so on) keep HA's defaults.
+def naming_steps(snap, label, area_id):
+    area, device = parse_label(label)
+    dev = {"type": "config/device_registry/update", "device_id": snap["device_id"],
+           "name_by_user": device}
+    if area_id:
+        dev["area_id"] = area_id
+    steps = [dev]
+    base = slug(f"{area} {device}" if area else device)
+    mine = sorted((k, e["entity_id"]) for k, e in snap["entities"].items()
+                  if e["entity_id"].split(".")[0] in PRIMARY)
+    per_type = Counter(eid.split(".")[0] for _, eid in mine)
+    seen = Counter()
+    for _, eid in mine:
+        kind = eid.split(".")[0]
+        seen[kind] += 1
+        new_id = f"{kind}.{base}" + (f"_{seen[kind]}" if per_type[kind] > 1 else "")
+        if new_id != eid:
+            steps.append({"type": "config/entity_registry/update", "entity_id": eid,
+                          "new_entity_id": new_id})
+    return steps
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------------- ###
+### | name_from_label | ###
+### ------------------- ###
+# Names an already-paired device from its vault label (see naming_steps),
+# then saves how it looks so a later reset restores exactly this. Returns a
+# list of anything that could not be done.
+def name_from_label(ha, state, suffix, label):
+    new, end = None, time.time() + 60
+    while time.time() < end:
+        new = device_snapshot(ha, suffix)
+        if new and new["entities"]:
+            break
+        time.sleep(3)
+    if not new:
+        raise RuntimeError("paired, but the new device never appeared in HA")
+    area, _ = parse_label(label)
+    problems = []
+    for step in naming_steps(new, label, ensure_area(ha, area) if area else None):
+        try:
+            ha.ws(step)
+        except Exception as e:
+            problems.append(f"{step['type']}: {e}")
+    remember(state, suffix, device_snapshot(ha, suffix))
+    return problems
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | restore | ###
+### ----------- ###
+# Puts the saved entity IDs, names and area back on the freshly paired
+# device. A device with nothing saved is named from its vault label instead.
+# Returns a list of anything that could not be restored.
+def restore(ha, state, suffix, label=None):
+    saved = state.get(suffix)
+    if not saved:
+        if label and label != suffix:
+            return name_from_label(ha, state, suffix, label)
+        return ["no saved names and no label for this device; entities keep HA's "
+                "default names (run 'hk-provision name <last4> \"Area | Device\"')"]
+    new, end = None, time.time() + 60
+    while time.time() < end:
+        new = device_snapshot(ha, suffix)
+        if new and len(new["entities"]) >= len(saved["entities"]):
+            break
+        time.sleep(3)
+    if not new:
+        raise RuntimeError("paired, but the new device never appeared in HA")
+
+    steps = []
+    dev = {"type": "config/device_registry/update", "device_id": new["device_id"]}
+    if saved.get("area_id"):
+        dev["area_id"] = saved["area_id"]
+    if saved.get("name_by_user"):
+        dev["name_by_user"] = saved["name_by_user"]
+    if len(dev) > 2:
+        steps.append(dev)
+
+    problems = []
+    for key, old in saved["entities"].items():
+        cur = new["entities"].get(key)
+        if not cur:
+            problems.append(f"{old['entity_id']} did not come back")
+            continue
+        upd = {"type": "config/entity_registry/update", "entity_id": cur["entity_id"]}
+        if cur["entity_id"] != old["entity_id"]:
+            upd["new_entity_id"] = old["entity_id"]
+        if old.get("name"):
+            upd["name"] = old["name"]
+        if old.get("area_id"):
+            upd["area_id"] = old["area_id"]
+        if len(upd) > 2:
+            steps.append(upd)
+
+    for step in steps:
+        try:
+            ha.ws(step)
+        except Exception as e:
+            problems.append(f"{step['type']}: {e}")
+    remember(state, suffix, device_snapshot(ha, suffix))
+    return problems
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | notify | ###
+### ---------- ###
+# Posts a persistent notification in HA, plus a push if "notify" is set in
+# the vault (for example "notify.mobile_app_your_phone").
+def notify(ha, cfg, title, message):
+    try:
+        ha.ws({"type": "call_service", "domain": "persistent_notification",
+               "service": "create",
+               "service_data": {"title": title, "message": message}})
+        if cfg.get("notify"):
+            domain, service = cfg["notify"].split(".", 1)
+            ha.ws({"type": "call_service", "domain": domain, "service": service,
+                   "service_data": {"title": title, "message": message}})
+    except Exception as e:
+        log(f"could not notify: {e}")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# THE TWO RECOVERY STAGES
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+
+### ------------------ ###
+### | handle_hotspot | ###
+### ------------------ ###
+# Stage 1: a reset device is broadcasting its hotspot. Remember how it looked,
+# clear stale discovery cards, give it Wi-Fi, and mark it as waiting to pair.
+def handle_hotspot(cfg, ha, state, hotspot, suffix):
+    remember(state, suffix, device_snapshot(ha, suffix))
+    abort_flows(ha, flows_for(ha, suffix))
+    give_wifi(hotspot, cfg["ssid"], read_secret(WIFI_PW))
+    state.setdefault("_pending", {})[suffix] = "pair"
+    save_json(STATE, state)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | finish | ###
+### ---------- ###
+# Stage 2: pair in HA and restore names. The saved stage ("pair" or "restore")
+# means a retry never deletes a device that was already re-paired.
+def finish(cfg, ha, state, suffix):
+    if state["_pending"][suffix] == "pair":
+        old = device_snapshot(ha, suffix)
+        if old:
+            remember(state, suffix, old)
+            for entry_id in old["config_entries"]:
+                ha.rest("DELETE", f"/api/config/config_entries/entry/{entry_id}")
+        flow = wait_for_flow(ha, suffix)
+        pair(ha, flow, pairing_code(cfg["devices"][suffix]["code"]))
+        state["_pending"][suffix] = "restore"
+        save_json(STATE, state)
+    problems = restore(ha, state, suffix, cfg["devices"][suffix].get("label"))
+    del state["_pending"][suffix]
+    save_json(STATE, state)
+    return problems
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# COMMANDS
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+
+### ------- ###
+### | run | ###
+### ------- ###
+# The service loop: every SCAN_EVERY seconds look for a reset device's hotspot
+# and finish any half-done recovery. Snapshots of healthy devices are refreshed
+# every 10 minutes so renames you make in HA are not lost.
+def run():
+    cfg = load_json(VAULT)
+    check_private(VAULT, WIFI_PW, cfg["token_file"])
+    if not cfg["ssid"]:
+        sys.exit("no IoT Wi-Fi set: run hk-provision set-wifi")
+    ha = HA(cfg["ha_url"], read_secret(cfg["token_file"]))
+    state = load_json(STATE, {})
+    cooldown, retry, told, last_refresh = {}, {}, set(), 0
+    log("watching for reset devices: " + ", ".join(cfg["devices"]))
+    while True:
+        try:
+            if os.path.exists(PAUSE):
+                time.sleep(SCAN_EVERY)
+                continue
+            pending = state.get("_pending", {})
+
+            if time.time() - last_refresh > 600:
+                for suffix in cfg["devices"]:
+                    if suffix not in pending:
+                        remember(state, suffix, device_snapshot(ha, suffix))
+                last_refresh = time.time()
+
+            sh("ip", "link", "set", IFACE, "up")
+            scan = sh("iw", "dev", IFACE, "scan", timeout=30).stdout
+            for hotspot, suffix in find_hotspots(scan, set(cfg["devices"])):
+                if time.time() < cooldown.get(suffix, 0):
+                    continue
+                cooldown[suffix] = time.time() + 300
+                label = cfg["devices"][suffix].get("label", suffix)
+                log(f"{hotspot}: {label} was reset, recovering")
+                try:
+                    handle_hotspot(cfg, ha, state, hotspot, suffix)
+                except Exception as e:
+                    log(f"  failed: {e}")
+                    notify(ha, cfg, f"{label} needs attention",
+                           f"Could not give it Wi-Fi: {e}")
+
+            for suffix in list(state.get("_pending", {})):
+                if time.time() < retry.get(suffix, 0):
+                    continue
+                label = cfg["devices"].get(suffix, {}).get("label", suffix)
+                try:
+                    problems = finish(cfg, ha, state, suffix)
+                    told.discard(suffix)
+                    msg = "Re-paired and restored." + (
+                        " Check: " + "; ".join(problems) if problems else "")
+                    log(f"{label}: {msg}")
+                    notify(ha, cfg, f"{label} recovered", msg)
+                except Exception as e:
+                    retry[suffix] = time.time() + 60
+                    log(f"{label}: pairing step failed, will retry: {e}")
+                    if suffix not in told:
+                        told.add(suffix)
+                        notify(ha, cfg, f"{label} needs attention",
+                               f"Re-pairing failed, retrying every minute: {e}")
+        except Exception as e:
+            log(f"loop error: {e}")
+        time.sleep(SCAN_EVERY)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | cmd_learn | ###
+### ------------- ###
+# Records how each vault device looks in HA right now (entity IDs, area).
+# Run this once while everything is healthy.
+def cmd_learn():
+    cfg = load_json(VAULT)
+    check_private(VAULT, cfg["token_file"])
+    ha = HA(cfg["ha_url"], read_secret(cfg["token_file"]))
+    state = load_json(STATE, {})
+    for suffix in cfg["devices"]:
+        snap = device_snapshot(ha, suffix)
+        if not snap:
+            print(f"{suffix}: not found in HA")
+            continue
+        remember(state, suffix, snap)
+        print(f"{suffix}: saved {len(snap['entities'])} entities, area={snap['area_id']}")
+        for key, e in snap["entities"].items():
+            print(f"    {e['entity_id']}")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | cmd_name | ###
+### ------------ ###
+# Names a paired device from its vault label. Give a label to change it first.
+def cmd_name(suffix, label=None):
+    suffix = suffix.lower()
+    cfg = load_json(VAULT)
+    check_private(VAULT, cfg["token_file"])
+    if suffix not in cfg["devices"]:
+        sys.exit(f"{suffix} is not in the vault: hk-provision add {suffix}")
+    if label:
+        cfg["devices"][suffix]["label"] = label
+        save_json(VAULT, cfg)
+    label = cfg["devices"][suffix].get("label", suffix)
+    if label == suffix:
+        sys.exit(f"give it a name: hk-provision name {suffix} 'Area | Device'")
+    ha = HA(cfg["ha_url"], read_secret(cfg["token_file"]))
+    problems = name_from_label(ha, load_json(STATE, {}), suffix, label)
+    print(f"{suffix}: named '{label}'" + (" - check: " + "; ".join(problems) if problems else ""))
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | cmd_add | ###
+### ----------- ###
+# Adds a device to the vault. The setup code is typed hidden, so it never
+# lands in your shell history. The label is "Area | Device", for example
+# "Basement | Office Lights".
+def cmd_add(suffix):
+    suffix = suffix.lower()
+    assert re.fullmatch(r"[0-9a-f]{4}", suffix), "suffix = last 4 hex digits of the MAC"
+    cfg = load_json(VAULT) or dict(DEFAULTS)
+    code = getpass.getpass("HomeKit setup code (8 digits, hidden): ")
+    pairing_code(code)  # validates
+    label = input("Name as 'Area | Device' (e.g. Basement | Office Lights): ").strip() or suffix
+    cfg["devices"][suffix] = {"code": code, "label": label}
+    save_json(VAULT, cfg)
+    print(f"saved {suffix} ({label})")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | cmd_set_wifi | ###
+### ---------------- ###
+# Stores the IoT Wi-Fi name in the vault and its password in a 600 file.
+def cmd_set_wifi():
+    cfg = load_json(VAULT) or dict(DEFAULTS)
+    ssid = input(f"Wi-Fi name [{cfg['ssid']}]: ").strip() or cfg["ssid"]
+    write_secret(WIFI_PW, getpass.getpass("Wi-Fi password (hidden): "))
+    cfg["ssid"] = ssid
+    save_json(VAULT, cfg)
+    print("saved")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------------- ###
+### | cmd_set_token | ###
+### ----------------- ###
+# Stores the Home Assistant access token in a 600 file (typed hidden). Make
+# the token in HA under your profile: Security, Long-lived access tokens.
+def cmd_set_token():
+    cfg = load_json(VAULT) or dict(DEFAULTS)
+    write_secret(cfg["token_file"], getpass.getpass("Home Assistant token (hidden): "))
+    save_json(VAULT, cfg)
+    print(f"saved to {cfg['token_file']}")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# SELF-TEST AND MAIN
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+
+### ------------ ###
+### | selftest | ###
+### ------------ ###
+# Checks the pure helpers without touching the network or the radio.
+def selftest():
+    assert pairing_code("12345678") == "123-45-678"
+    assert pairing_code("1234-5678") == "123-45-678"
+    try:
+        pairing_code("1234")
+        raise SystemExit("a short code should have been rejected")
+    except AssertionError:
+        pass
+    scan = ("BSS 48:e1:e9:00:00:aa(on wlo1)\n\tSSID: Meross_SW_00AA\n"
+            "BSS aa:bb:cc:dd:ee:ff(on wlo1)\n\tSSID: Neighbour\n"
+            "BSS 48:e1:e9:11:22:33(on wlo1)\n\tSSID: Meross_SW_BEEF\n"
+            "BSS 48:e1:e9:aa:bb:cc(on wlo1)\n\tSSID: Meross_SW_00AA\n"
+            "BSS c4:e7:ae:00:00:bb(on wlo1)\n\tSSID: Meross_SW_00BB\n"
+            "BSS 11:22:33:00:00:cc(on wlo1)\n\tSSID: Meross_SW_00CC\n")
+    assert find_hotspots(scan, {"00aa", "00bb", "00cc"}) == [
+        ("Meross_SW_00AA", "00aa"), ("Meross_SW_00BB", "00bb")]  # both prefixes; a stranger's OUI is ignored
+    assert find_hotspots(scan, set()) == []
+
+    link_up = "Connected to 48:e1:e9:00:00:aa (on wlo1)"
+    unreachable = OSError(errno.EHOSTUNREACH, "No route to host")
+    assert device_gone(unreachable, True, link_up)           # timed out before, now no route
+    assert not device_gone(unreachable, False, link_up)      # first failure, link still up
+    assert not device_gone(OSError("busy"), True, link_up)   # a different error
+    assert device_gone(OSError("x"), False, "Not connected.")  # the link is gone
+
+    assert parse_label("Basement | Office Lights") == ("Basement", "Office Lights")
+    assert parse_label("Office Light") == (None, "Office Light")
+    assert slug("Pat's Office Lights") == "pats_office_lights"
+    snap = {"device_id": "d1", "entities": {
+        "x1": {"entity_id": "switch.meross_00aa"},
+        "x2": {"entity_id": "button.meross_00aa_identify"}}}
+    steps = naming_steps(snap, "Basement | Pat's Office Lights", "area1")
+    assert steps[0] == {"type": "config/device_registry/update", "device_id": "d1",
+                        "name_by_user": "Pat's Office Lights", "area_id": "area1"}
+    assert steps[1] == {"type": "config/entity_registry/update",
+                        "entity_id": "switch.meross_00aa",
+                        "new_entity_id": "switch.basement_pats_office_lights"}
+    assert len(steps) == 2                                   # the identify button is left alone
+    two = {"device_id": "d1", "entities": {"a": {"entity_id": "switch.x_1"},
+                                           "b": {"entity_id": "switch.x_2"}}}
+    assert [s.get("new_entity_id") for s in naming_steps(two, "Fan", None)[1:]] == [
+        "switch.fan_1", "switch.fan_2"]                      # two of a kind get numbers
+    assert "area_id" not in naming_steps(two, "Fan", None)[0]
+
+    with tempfile.NamedTemporaryFile() as f:
+        os.chmod(f.name, 0o600)
+        check_private(f.name)
+        os.chmod(f.name, 0o644)
+        try:
+            check_private(f.name)
+            raise AssertionError("a world-readable secret file was accepted")
+        except SystemExit:
+            pass
+    print("selftest ok")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | main | ###
+### -------- ###
+def main():
+    cmd, args = (sys.argv[1] if len(sys.argv) > 1 else ""), sys.argv[2:]
+    if cmd == "run":
+        run()
+    elif cmd == "learn":
+        cmd_learn()
+    elif cmd == "name" and len(args) in (1, 2):
+        cmd_name(*args)
+    elif cmd == "add" and len(args) == 1:
+        cmd_add(args[0])
+    elif cmd == "set-wifi":
+        cmd_set_wifi()
+    elif cmd == "set-token":
+        cmd_set_token()
+    elif cmd == "selftest":
+        selftest()
+    else:
+        print("usage: hk-provision run | learn | name <last4> [label] | add <last4>"
+              " | set-wifi | set-token | selftest")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

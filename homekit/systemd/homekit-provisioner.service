@@ -1,0 +1,33 @@
+[Unit]
+Description=Re-provision reset Meross HomeKit devices
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/hk-provision run
+Restart=always
+RestartSec=10
+
+# Sandbox. This service needs the Wi-Fi radio (netlink, which needs
+# CAP_NET_ADMIN), the network, its own state folder and its config folder.
+# The Home Assistant token may live under /root, so home folders are read-only
+# here, not hidden.
+# Check the result with: systemd-analyze security homekit-provisioner.service
+StateDirectory=homekit-provisioner
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_NET_ADMIN
+
+[Install]
+WantedBy=multi-user.target
