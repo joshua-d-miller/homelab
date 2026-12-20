@@ -107,7 +107,12 @@ Meross LAN is only there for firmware.
    `hk-provision meross-probe`
 4. Add one device and tidy it as described below (the firmware entity stays visible):
    `hk-provision meross-link 00aa`
-5. Once that works, set `"meross_lan": true` in `vault.json` and recovered devices are
+5. To do every device in the vault in one go: `hk-provision sync`. It names a paired
+   device that has nothing saved from its label, then adds it to Meross LAN (or tidies it if
+   it is already there) and prints one line per device. A device that fails, for example
+   with no address, is reported and the rest carry on. `hk-provision sync --check` only
+   reports what it would do.
+6. Once that works, set `"meross_lan": true` in `vault.json` and recovered devices are
    linked automatically. Add `"meross_visible": true` to a device that should keep its
    Meross LAN entities shown, for example one a family member controls from HA.
 

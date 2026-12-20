@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.4.4
+#   Version:   1.5.0
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -29,7 +29,8 @@
 #
 #   Usage:     hk-provision run | learn | name <last4> [label] | add <last4>
 #                            | host <last4> [address|auto] | meross-probe
-#                            | meross-link <last4> | set-wifi | set-token | selftest
+#                            | meross-link <last4> | sync [--check] | set-wifi
+#                            | set-token | selftest
 #                run         the service loop; scans for hotspots forever
 #                learn       save how every vault device looks in HA right now
 #                name        name a paired device from its vault label (give
@@ -45,6 +46,9 @@
 #                            name and label it, put it in its area, and hide
 #                            its everyday entities, leaving the update entity
 #                            (or update button) shown
+#                sync        for every vault device: name it if nothing is saved,
+#                            then add it to Meross LAN or tidy it. --check only
+#                            reports. One line each; exits 1 if any failed
 #                selftest    check the helpers, needs no network or radio
 #              <last4> is the last four hex digits of the device's MAC.
 #
@@ -75,6 +79,9 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.5.0   | 2026-12-20 | Joshua Miller | New: sync [--check] names and   |
+#   |         |            |               | links every vault device to     |
+#   |         |            |               | Meross LAN in one pass.         |
 #   | 1.4.4   | 2026-12-20 | Joshua Miller | A device with no cloud binding  |
 #   |         |            |               | gets an Update button, not an   |
 #   |         |            |               | update entity. Both are now     |
@@ -125,6 +132,7 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import asyncio, base64, errno, getpass, hashlib, http.client, json, os, re
 import socket, subprocess, sys, tempfile, time, urllib.error, urllib.request, uuid
+import contextlib, io
 from collections import Counter
 import aiohttp
 
@@ -874,6 +882,18 @@ def run_flow(ha, host, probe=False):
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------------- ###
+### | meross_registry | ###
+### ------------------- ###
+# What Home Assistant holds for Meross LAN: its config entries, and the whole
+# device and entity registries.
+def meross_registry(ha):
+    entries = ha.ws({"type": "config_entries/get", "domain": MEROSS_DOMAIN})[0]
+    devices, entities = ha.ws({"type": "config/device_registry/list"},
+                              {"type": "config/entity_registry/list"})
+    return entries, devices, entities
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------------- ###
 ### | link_meross_lan | ###
 ### ------------------- ###
 # Makes sure the switch is in Meross LAN and tidied (see meross_steps): named,
@@ -889,13 +909,7 @@ def link_meross_lan(ha, state, cfg, suffix):
                            f"or hk-provision host {suffix} <ip-or-name>")
     saved = state.get("_meross", {}).get(suffix)
 
-    def registry():
-        entries = ha.ws({"type": "config_entries/get", "domain": MEROSS_DOMAIN})[0]
-        devices, entities = ha.ws({"type": "config/device_registry/list"},
-                                  {"type": "config/entity_registry/list"})
-        return entries, devices, entities
-
-    entries, devices, entities = registry()
+    entries, devices, entities = meross_registry(ha)
     found = find_meross_lan(devices, [e["entry_id"] for e in entries], suffix, saved)
     notes = []
     if not found:
@@ -906,7 +920,7 @@ def link_meross_lan(ha, state, cfg, suffix):
         end = time.time() + 60
         while time.time() < end and not found:
             time.sleep(3)
-            entries, devices, entities = registry()
+            entries, devices, entities = meross_registry(ha)
             ids = [e["entry_id"] for e in entries]
             found = (find_meross_lan(devices, ids, suffix)
                      or next((d for d in devices if d["id"] not in before
@@ -916,7 +930,7 @@ def link_meross_lan(ha, state, cfg, suffix):
         notes.append("added to Meross LAN")
         count = -1      # the device shows up before all of its entities do
         for _ in range(10):
-            entries, devices, entities = registry()
+            entries, devices, entities = meross_registry(ha)
             now = sum(1 for e in entities if e["device_id"] == found["id"])
             if now == count:
                 break
@@ -995,6 +1009,51 @@ def cmd_meross_link(suffix):
         sys.exit(f"{suffix} is not in the vault: hk-provision add {suffix}")
     ha = HA(cfg["ha_url"], read_secret(cfg["token_file"]))
     print(f"{suffix}: " + "; ".join(link_meross_lan(ha, load_json(STATE, {}), cfg, suffix)))
+
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | cmd_sync | ###
+### ------------ ###
+# Goes through every device in the vault: names a paired device that has
+# nothing saved from its label, then adds it to Meross LAN (or tidies it if it
+# is already there). One line per device; a failure on one does not stop the
+# rest. With --check it only reports what it would do. Exits 1 if any failed.
+def cmd_sync(check=False):
+    cfg = load_json(VAULT)
+    check_private(VAULT, cfg["token_file"])
+    ha = HA(cfg["ha_url"], read_secret(cfg["token_file"]))
+    state, failed = load_json(STATE, {}), 0
+    for suffix, dev in sorted(cfg["devices"].items()):
+        label, notes = dev.get("label", suffix), []
+        try:
+            if not device_snapshot(ha, suffix):
+                print(f"{suffix}: not found in HA, skipped")
+                continue
+            if suffix not in state:
+                if label == suffix:
+                    notes.append("not named: no label in the vault")
+                elif check:
+                    notes.append("would be named from its label")
+                else:
+                    problems = name_from_label(ha, state, suffix, label)
+                    notes.append("named from its label" + (" - check: " + "; ".join(problems) if problems else ""))
+            if not check:
+                notes += link_meross_lan(ha, state, cfg, suffix)
+            else:
+                entries, devices, _ = meross_registry(ha)
+                host = meross_host(cfg, dev)
+                if find_meross_lan(devices, [e["entry_id"] for e in entries], suffix, state.get("_meross", {}).get(suffix)):
+                    notes.append("in Meross LAN")
+                elif valid_host(host):
+                    notes.append(f"would be added to Meross LAN at {host}" + ("" if resolves(host) else " (does not resolve from here)"))
+                else:
+                    notes.append(f"no address for Meross LAN: set dns_zone, or hk-provision host {suffix} <ip-or-name>")
+        except Exception as e:
+            failed += 1
+            notes.append(f"FAILED: {e}")
+        print(f"{suffix}: " + "; ".join(notes))
+    sys.exit(1 if failed else 0)
 
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -1318,6 +1377,46 @@ def selftest():
     clash = ents[:1] + [{"entity_id": "switch.meross_joshs_office_lights", "device_id": "x", "platform": "other"}]
     assert "new_entity_id" not in meross_steps(entry, dev, clash, "Josh's Office Lights", "L1", None, True)[-1]   # never takes an ID in use
     assert [s["type"] for s in meross_steps(entry, dev, [], "X", None, None, True)] == ["config/device_registry/update", "config_entries/update"]
+    calls = []
+
+    def run_sync(devices, saved, check=False):      # cmd_sync with Home Assistant and the files stubbed out
+        def fake_link(ha, st, cfg, sfx):
+            if sfx == "bad":
+                raise RuntimeError("boom")
+            calls.append(("link", sfx))
+            return ["added to Meross LAN"]
+        stubs = {"load_json": lambda p, d=None: {"token_file": "t", "ha_url": "u", "devices": devices} if p == VAULT else saved,
+                 "check_private": lambda *a: None, "read_secret": lambda p: "x", "HA": lambda *a: None,
+                 "device_snapshot": lambda ha, sfx: None if sfx == "gone" else {"entities": {}},
+                 "name_from_label": lambda ha, st, sfx, lab: calls.append(("name", sfx)) or [],
+                 "link_meross_lan": fake_link,
+                 "meross_registry": lambda ha: ([{"entry_id": "e1"}], [{"id": "m1", "config_entries": ["e1"],
+                                                                      "connections": [["mac", "48:e1:e9:00:aa:aa"]]}], [])}
+        keep, out, code = {k: globals()[k] for k in stubs}, io.StringIO(), None
+        globals().update(stubs)
+        try:
+            with contextlib.redirect_stdout(out):
+                try:
+                    cmd_sync(check)
+                except SystemExit as e:
+                    code = e.code
+        finally:
+            globals().update(keep)
+        return code, out.getvalue().splitlines()
+
+    code, lines = run_sync({"aa": {"label": "A | One"}, "bad": {"label": "X | Bad"}, "bb": {"label": "B | Two"},
+                            "cc": {"label": "C | Three"}, "dd": {}, "gone": {"label": "G | Gone"}},
+                           {"aa": {}, "bad": {}, "cc": {}, "gone": {}})
+    assert code == 1 and calls == [("link", "aa"), ("name", "bb"), ("link", "bb"), ("link", "cc"), ("link", "dd")]
+    assert lines == ["aa: added to Meross LAN", "bad: FAILED: boom", "bb: named from its label; added to Meross LAN",
+                     "cc: added to Meross LAN", "dd: not named: no label in the vault; added to Meross LAN",
+                     "gone: not found in HA, skipped"]
+    calls.clear()
+    code, lines = run_sync({"aaaa": {"label": "A | One"}, "bbbb": {"label": "B | Two", "host": "127.0.0.1"}, "cccc": {"label": "C | Three"}},
+                           {"aaaa": {}, "bbbb": {}}, check=True)
+    assert code == 0 and not calls and lines == [
+        "aaaa: in Meross LAN", "bbbb: would be added to Meross LAN at 127.0.0.1",
+        "cccc: would be named from its label; no address for Meross LAN: set dns_zone, or hk-provision host cccc <ip-or-name>"]   # --check changes nothing
     assert flow_next({"type": "create_entry"}, "h")["do"] == "done"
     assert flow_next({"type": "menu", "menu_options": ["profile", "device"]}, "h") == {"do": "menu", "option": "device"}
     assert flow_next({"type": "menu", "menu_options": ["cloud_account", "profile"]}, "h")["do"] == "stop"
@@ -1358,6 +1457,8 @@ def main():
         cmd_meross_probe()
     elif cmd == "meross-link" and len(args) == 1:
         cmd_meross_link(args[0])
+    elif cmd == "sync" and args in ([], ["--check"]):
+        cmd_sync(bool(args))
     elif cmd == "set-wifi":
         cmd_set_wifi()
     elif cmd == "set-token":
@@ -1367,7 +1468,7 @@ def main():
     else:
         print("usage: hk-provision run | learn | name <last4> [label] | add <last4>"
               " | host <last4> <address> | meross-probe | meross-link <last4>"
-              " | set-wifi | set-token | selftest")
+              " | sync [--check] | set-wifi | set-token | selftest")
         sys.exit(1)
 
 
