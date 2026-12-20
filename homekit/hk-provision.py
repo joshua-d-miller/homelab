@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.4.0
+#   Version:   1.4.1
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -73,6 +73,9 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.4.1   | 2026-12-20 | Joshua Miller | The start-up log line gives the |
+#   |         |            |               | number of devices, not their    |
+#   |         |            |               | IDs.                            |
 #   | 1.4.0   | 2026-12-20 | Joshua Miller | Devices can also be added to    |
 #   |         |            |               | Meross LAN for firmware         |
 #   |         |            |               | visibility, with their everyday |
@@ -1000,7 +1003,7 @@ def run():
     prefixes, names = get_prefixes(cfg), get_hotspot_names(cfg)
     state = load_json(STATE, {})
     cooldown, retry, told, last_refresh = {}, {}, set(), 0
-    log("watching for reset devices: " + ", ".join(cfg["devices"]))
+    log("watching for reset devices (%d in the vault)" % len(cfg["devices"]))
     while True:
         try:
             if os.path.exists(PAUSE):
