@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.5.4
+#   Version:   1.6.0
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -81,6 +81,12 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.6.0   | 2026-12-20 | Joshua Miller | Newer Meross firmware (7.x,     |
+#   |         |            |               | such as the MSS110 plug) closes |
+#   |         |            |               | the plain Wi-Fi request. Now    |
+#   |         |            |               | falls back to Config.WifiX, with|
+#   |         |            |               | an encrypted password. Needs    |
+#   |         |            |               | openssl.                        |
 #   | 1.5.4   | 2026-12-20 | Joshua Miller | New: hotspot-probe <Meross_SW_ |
 #   |         |            |               | xxxx> shows what a setup        |
 #   |         |            |               | hotspot says about itself. The  |
@@ -150,7 +156,7 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import asyncio, base64, errno, getpass, hashlib, http.client, json, os, re
 import socket, subprocess, sys, tempfile, time, urllib.error, urllib.request, uuid
-import contextlib, io
+import contextlib, io, shutil
 from collections import Counter
 import aiohttp
 
@@ -371,6 +377,26 @@ def meross_request(namespace, method, payload):
         return json.load(resp)
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------------ ###
+### | wifix_password | ###
+### ------------------ ###
+# The Wi-Fi password as Appliance.Config.WifiX wants it: AES-256-CBC, the key
+# being the hex of md5(type + uuid + MAC) used as text, an IV of sixteen "0"
+# characters, NUL padding, then base64. `hw` is the "hardware" part of the
+# device's System.All answer. The password goes to openssl on stdin. This is
+# the scheme the open-source bytespider/Meross tool uses.
+def wifix_password(password, hw):
+    if not shutil.which("openssl"):
+        raise RuntimeError("openssl is needed for this device: apt install openssl")
+    key = hashlib.md5(f"{hw['type']}{hw['uuid']}{hw['macAddress']}".encode()).hexdigest()
+    raw = password.encode()
+    raw += b"\0" * (-len(raw) % 16)
+    out = subprocess.run(["openssl", "enc", "-aes-256-cbc", "-nopad", "-K", key.encode().hex(),
+                          "-iv", (b"0" * 16).hex()],
+                         input=raw, capture_output=True, check=True).stdout
+    return base64.b64encode(out).decode()
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------- ###
 ### | give_wifi | ###
 ### ------------- ###
@@ -402,6 +428,18 @@ def give_wifi(hotspot, ssid, password):
                     return
                 timed_out = timed_out or "timed out" in str(e)
             time.sleep(2)
+        log("  trying Appliance.Config.WifiX (newer firmware)")
+        try:
+            hw = meross_request("Appliance.System.All", "GET", {})["payload"]["all"]["system"]["hardware"]
+            payload["wifi"]["password"] = wifix_password(password, hw)
+            reply = meross_request("Appliance.Config.WifiX", "SET", payload)
+            if reply["header"]["method"] == "SETACK":
+                return
+        except (OSError, ValueError, KeyError, http.client.HTTPException, subprocess.CalledProcessError) as e:
+            log(f"  WifiX request failed: {e}")
+            if device_gone(e, timed_out, sh("iw", "dev", IFACE, "link").stdout):
+                log("  the device left its setup hotspot, so it probably took the Wi-Fi settings")
+                return
         raise RuntimeError("the device never acknowledged the Wi-Fi settings")
     finally:
         sh("iw", "dev", IFACE, "disconnect")
@@ -1433,6 +1471,12 @@ def selftest():
     assert derive_dns("Office Light") == "officelight" and derive_dns("") == "" and derive_dns("A | ") == ""
     assert meross_host({"dns_zone": "iot.example.net"}, {"label": "Basement | Fan"}) == "fan.basement.iot.example.net"
     assert meross_host({"dns_zone": "iot.example.net"}, {"label": "Basement | Fan", "host": "10.1.1.9"}) == "10.1.1.9"
+    hw = {"type": "mss110", "uuid": "U" * 32, "macAddress": "aa:bb:cc:dd:ee:ff"}
+    enc = wifix_password("hunter2", hw)
+    key = hashlib.md5(b"mss110" + b"U" * 32 + b"aa:bb:cc:dd:ee:ff").hexdigest()
+    back = subprocess.run(["openssl", "enc", "-d", "-aes-256-cbc", "-nopad", "-K", key.encode().hex(),
+                           "-iv", (b"0" * 16).hex()], input=base64.b64decode(enc), capture_output=True).stdout
+    assert back == b"hunter2" + b"\0" * 9 and len(base64.b64decode(enc)) == 16   # round trip, NUL padded
     mer, other = {"manufacturer": "Meross"}, {"manufacturer": "Acme", "macs": ["aa:bb:cc:00:00:01"]}
     assert wants_meross({}, {}, mer) and wants_meross({}, {}, {"macs": ["48:E1:E9:00:00:01"]})
     assert not wants_meross({}, {}, other) and not wants_meross({}, {}, None)
