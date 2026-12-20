@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.6.1
+#   Version:   1.6.2
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -81,6 +81,11 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.6.2   | 2026-12-20 | Joshua Miller | The encrypted setup channel now |
+#   |         |            |               | starts with the Appliance.      |
+#   |         |            |               | Encrypt.ECDHE key exchange, as  |
+#   |         |            |               | the Meross tool does. Verified  |
+#   |         |            |               | there on an MSS110 7.3.46.      |
 #   | 1.6.1   | 2026-12-20 | Joshua Miller | Newer firmware wants an         |
 #   |         |            |               | encrypted setup channel, not    |
 #   |         |            |               | only an encrypted password. The |
@@ -376,7 +381,7 @@ def meross_request(namespace, method, payload, channel_key=None):
             "payload": payload}
     data, kind = json.dumps(body).encode(), "application/json"
     if channel_key:
-        data, kind = base64.b64encode(aes_cbc(data, channel_key)), "application/octet-stream"
+        data, kind = base64.b64encode(aes_cbc(data, channel_key)), "text/plain"
     req = urllib.request.Request(f"http://{AP_IP}/config", data, {"Content-Type": kind})
     with urllib.request.urlopen(req, timeout=20) as resp:
         if channel_key:
@@ -412,14 +417,44 @@ def wifix_password(password, hw):
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### --------------- ###
-### | channel_key | ###
+### | ecdh_secret | ###
 ### --------------- ###
-# The key for the encrypted setup channel that newer firmware (it lists
-# Appliance.Encrypt.ECDHE) insists on: md5 of part of the UUID and the MAC. A
-# device in setup mode has no key of its own, so that part is empty. Meross
-# LAN uses the same scheme for devices that have a key.
-def channel_key(hw):
-    return hashlib.md5(f"{hw['uuid'][3:22]}{hw['macAddress']}".encode()).hexdigest()
+# Newer Meross firmware (it lists Appliance.Encrypt.ECDHE) only takes setup
+# commands over an encrypted channel. Both sides agree a key with an elliptic
+# curve (P-256) exchange: we send our public point, it sends its own, and
+# the key is the md5 of the shared secret as 32 hex characters (that is what
+# aes_cbc takes). openssl does the curve work; the temp folder holds our
+# private key for a moment and is removed. Returns (our public point,
+# function that takes the device's public point and gives the key text).
+EC_SPKI = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+
+
+def ecdh_start(tmp):
+    pem = f"{tmp}/k.pem"
+    run = lambda *a, **kw: subprocess.run(["openssl", *a], capture_output=True, check=True, **kw).stdout
+    run("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", pem)
+    mine = run("ec", "-in", pem, "-pubout", "-outform", "DER")[-65:]
+
+    def finish(theirs):
+        open(f"{tmp}/p.der", "wb").write(EC_SPKI + theirs)
+        secret = run("pkeyutl", "-derive", "-inkey", pem, "-peerkey", f"{tmp}/p.der", "-peerform", "DER")
+        return hashlib.md5(secret).hexdigest()
+    return mine, finish
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | ecdh_channel | ###
+### ---------------- ###
+# Does the exchange with the device in setup mode and returns the key text to
+# pass to meross_request. Raises if openssl is missing.
+def ecdh_channel():
+    if not shutil.which("openssl"):
+        raise RuntimeError("openssl is needed for this device: apt install openssl")
+    with tempfile.TemporaryDirectory() as tmp:
+        mine, finish = ecdh_start(tmp)
+        reply = meross_request("Appliance.Encrypt.ECDHE", "SET",
+                               {"ecdhe": {"step": 1, "pubkey": base64.b64encode(mine).decode()}})
+        return finish(base64.b64decode(reply["payload"]["ecdhe"]["pubkey"]))
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------- ###
@@ -456,23 +491,17 @@ def give_wifi(hotspot, ssid, password):
         log("  trying the encrypted setup channel (newer firmware)")
         try:
             hw = meross_request("Appliance.System.All", "GET", {})["payload"]["all"]["system"]["hardware"]
-        except (OSError, ValueError, KeyError, http.client.HTTPException) as e:
-            log(f"  could not read the device's details: {e}")
-            hw = None
-        for ns, pw in (("Appliance.Config.WifiX", wifix_password(password, hw) if hw else None),
-                       ("Appliance.Config.Wifi", b64(password))):
-            if not hw:
-                break
-            try:
-                reply = meross_request(ns, "SET", {"wifi": {**payload["wifi"], "password": pw}}, channel_key(hw))
-                if reply["header"]["method"] == "SETACK":
-                    return
-                log(f"  {ns} answered {reply['header']['method']}")
-            except (OSError, ValueError, KeyError, http.client.HTTPException, subprocess.CalledProcessError) as e:
-                log(f"  {ns} (encrypted) failed: {e}")
-                if device_gone(e, timed_out, sh("iw", "dev", IFACE, "link").stdout):
-                    log("  the device left its setup hotspot, so it probably took the Wi-Fi settings")
-                    return
+            key = ecdh_channel()
+            reply = meross_request("Appliance.Config.WifiX", "SET",
+                                   {"wifi": {**payload["wifi"], "password": wifix_password(password, hw)}}, key)
+            if reply["header"]["method"] == "SETACK":
+                return
+            log(f"  WifiX answered {reply['header']['method']}")
+        except (OSError, ValueError, KeyError, http.client.HTTPException, subprocess.CalledProcessError) as e:
+            log(f"  encrypted setup failed: {e}")
+            if device_gone(e, timed_out, sh("iw", "dev", IFACE, "link").stdout):
+                log("  the device left its setup hotspot, so it probably took the Wi-Fi settings")
+                return
         raise RuntimeError("the device never acknowledged the Wi-Fi settings")
     finally:
         sh("iw", "dev", IFACE, "disconnect")
@@ -1140,11 +1169,11 @@ def cmd_hotspot_probe(hotspot):
             except (OSError, ValueError, http.client.HTTPException) as e:
                 print(ns, "failed:", e)
         try:   # the same question over the encrypted channel newer firmware wants
-            hw = meross_request("Appliance.System.All", "GET", {})["payload"]["all"]["system"]["hardware"]
-            reply = meross_request("Appliance.Config.WifiList", "GET", {}, channel_key(hw))
-            print("encrypted Appliance.Config.WifiList", json.dumps(quiet(reply.get("payload")))[:300])
+            key = ecdh_channel()
+            reply = meross_request("Appliance.Config.WifiList", "GET", {}, key)
+            print("key exchange ok; encrypted Appliance.Config.WifiList", json.dumps(quiet(reply.get("payload")))[:300])
         except (OSError, ValueError, KeyError, http.client.HTTPException, subprocess.CalledProcessError) as e:
-            print("encrypted Appliance.Config.WifiList failed:", e)
+            print("encrypted channel failed:", e)
     finally:
         sh("iw", "dev", IFACE, "disconnect")
         sh("ip", "addr", "flush", "dev", IFACE)
@@ -1513,10 +1542,12 @@ def selftest():
     hw = {"type": "mss110", "uuid": "U" * 32, "macAddress": "aa:bb:cc:dd:ee:ff"}
     key = hashlib.md5(b"mss110" + b"U" * 32 + b"aa:bb:cc:dd:ee:ff").hexdigest()
     assert aes_cbc(base64.b64decode(wifix_password("hunter2", hw)), key, decrypt=True) == b"hunter2" + b"\0" * 9
-    ck = channel_key(hw)
-    assert ck == hashlib.md5(b"U" * 19 + b"aa:bb:cc:dd:ee:ff").hexdigest()
     msg = json.dumps({"a": 1}).encode()
-    assert aes_cbc(aes_cbc(msg, ck), ck, decrypt=True).rstrip(b"\0") == msg   # the channel round trip
+    assert aes_cbc(aes_cbc(msg, key), key, decrypt=True).rstrip(b"\0") == msg   # the channel round trip
+    with tempfile.TemporaryDirectory() as t1, tempfile.TemporaryDirectory() as t2:
+        pub1, fin1 = ecdh_start(t1)
+        pub2, fin2 = ecdh_start(t2)
+        assert len(pub1) == 65 and pub1[0] == 4 and fin1(pub2) == fin2(pub1) and len(fin1(pub2)) == 32   # both sides agree
     mer, other = {"manufacturer": "Meross"}, {"manufacturer": "Acme", "macs": ["aa:bb:cc:00:00:01"]}
     assert wants_meross({}, {}, mer) and wants_meross({}, {}, {"macs": ["48:E1:E9:00:00:01"]})
     assert not wants_meross({}, {}, other) and not wants_meross({}, {}, None)
