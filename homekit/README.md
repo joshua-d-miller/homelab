@@ -115,6 +115,9 @@ Meross LAN is only there for firmware.
 6. Once that works, set `"meross_lan": true` in `vault.json` and recovered devices are
    linked automatically. Add `"meross_visible": true` to a device that should keep its
    Meross LAN entities shown, for example one a family member controls from HA.
+   Only Meross devices are linked: they are detected from the maker Home Assistant
+   records or a Meross MAC prefix, and other devices are skipped. To override that for one
+   device, set `"meross_lan": true` (force) or `false` (skip) on it in the vault.
 
 Linking tidies the device so it is easy to tell from the HomeKit one:
 

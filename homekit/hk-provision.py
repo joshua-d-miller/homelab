@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.5.0
+#   Version:   1.5.1
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -79,6 +79,11 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.5.1   | 2026-12-20 | Joshua Miller | Only Meross devices are linked  |
+#   |         |            |               | to Meross LAN: detected from    |
+#   |         |            |               | the maker or MAC prefix. A      |
+#   |         |            |               | device's own "meross_lan" in    |
+#   |         |            |               | the vault overrides detection.  |
 #   | 1.5.0   | 2026-12-20 | Joshua Miller | New: sync [--check] names and   |
 #   |         |            |               | links every vault device to     |
 #   |         |            |               | Meross LAN in one pass.         |
@@ -451,6 +456,9 @@ def device_snapshot(ha, suffix):
                         "entity_id": e["entity_id"], "name": e.get("name"),
                         "area_id": e.get("area_id")}
             return {"device_id": d["id"], "config_entries": d["config_entries"],
+                    "manufacturer": d.get("manufacturer"),
+                    "macs": [c[1].lower() for c in d.get("connections", [])
+                             if len(c) == 2 and c[0] == "mac"],
                     "area_id": d.get("area_id"),
                     "name_by_user": d.get("name_by_user"), "entities": keyed}
     return None
@@ -688,6 +696,21 @@ def derive_dns(text):
 # or a name) wins, as a static choice. Otherwise, if the vault has "dns_zone",
 # it is the DNS name worked out from the label, which follows the device when
 # its IP changes. Returns None if neither is available.
+# Meross is detected from what Home Assistant knows of the HomeKit device: its
+# maker, or a MAC address with a Meross prefix. A device's own "meross_lan" in
+# the vault wins over detection (false opts out, true forces it).
+def is_meross(snap, cfg):
+    macs = tuple(m.lower() for m in snap.get("macs", []))
+    return ("meross" in (snap.get("manufacturer") or "").lower()
+            or any(m.startswith(get_prefixes(cfg)) for m in macs))
+
+
+def wants_meross(cfg, dev_cfg, snap):
+    if "meross_lan" in dev_cfg:
+        return bool(dev_cfg["meross_lan"])
+    return bool(snap) and is_meross(snap, cfg)
+
+
 def meross_host(cfg, dev_cfg):
     if dev_cfg.get("host"):
         return dev_cfg["host"]
@@ -1027,8 +1050,12 @@ def cmd_sync(check=False):
     for suffix, dev in sorted(cfg["devices"].items()):
         label, notes = dev.get("label", suffix), []
         try:
-            if not device_snapshot(ha, suffix):
+            snap = device_snapshot(ha, suffix)
+            if not snap:
                 print(f"{suffix}: not found in HA, skipped")
+                continue
+            if not wants_meross(cfg, dev, snap):
+                print(f"{suffix}: not a Meross device, skipped (set \"meross_lan\": true on it to force)")
                 continue
             if suffix not in state:
                 if label == suffix:
@@ -1153,7 +1180,9 @@ def run():
                         " Check: " + "; ".join(problems) if problems else "")
                     log(f"{label}: {msg}")
                     notify(ha, cfg, f"{label} recovered", msg)
-                    if cfg.get("meross_lan") and meross_host(cfg, cfg["devices"].get(suffix, {})):
+                    dev = cfg["devices"].get(suffix, {})
+                    if (cfg.get("meross_lan") and meross_host(cfg, dev)
+                            and wants_meross(cfg, dev, device_snapshot(ha, suffix))):
                         try:
                             log(f"{label}: Meross LAN: " + "; ".join(link_meross_lan(ha, state, cfg, suffix)))
                         except Exception as e:
@@ -1332,6 +1361,10 @@ def selftest():
     assert derive_dns("Office Light") == "officelight" and derive_dns("") == "" and derive_dns("A | ") == ""
     assert meross_host({"dns_zone": "iot.example.net"}, {"label": "Basement | Fan"}) == "fan.basement.iot.example.net"
     assert meross_host({"dns_zone": "iot.example.net"}, {"label": "Basement | Fan", "host": "10.1.1.9"}) == "10.1.1.9"
+    mer, other = {"manufacturer": "Meross"}, {"manufacturer": "Acme", "macs": ["aa:bb:cc:00:00:01"]}
+    assert wants_meross({}, {}, mer) and wants_meross({}, {}, {"macs": ["48:E1:E9:00:00:01"]})
+    assert not wants_meross({}, {}, other) and not wants_meross({}, {}, None)
+    assert not wants_meross({}, {"meross_lan": False}, mer) and wants_meross({}, {"meross_lan": True}, other)
     assert meross_host({}, {"label": "Basement | Fan"}) is None and resolves("127.0.0.1")
     assert valid_host("10.0.20.5") and valid_host("office.iot.example.net")
     assert not valid_host("") and not valid_host("a b") and not valid_host("x;y")
@@ -1387,7 +1420,7 @@ def selftest():
             return ["added to Meross LAN"]
         stubs = {"load_json": lambda p, d=None: {"token_file": "t", "ha_url": "u", "devices": devices} if p == VAULT else saved,
                  "check_private": lambda *a: None, "read_secret": lambda p: "x", "HA": lambda *a: None,
-                 "device_snapshot": lambda ha, sfx: None if sfx == "gone" else {"entities": {}},
+                 "device_snapshot": lambda ha, sfx: None if sfx == "gone" else {"entities": {}, "manufacturer": "Acme" if sfx == "zz" else "Meross"},
                  "name_from_label": lambda ha, st, sfx, lab: calls.append(("name", sfx)) or [],
                  "link_meross_lan": fake_link,
                  "meross_registry": lambda ha: ([{"entry_id": "e1"}], [{"id": "m1", "config_entries": ["e1"],
@@ -1405,12 +1438,14 @@ def selftest():
         return code, out.getvalue().splitlines()
 
     code, lines = run_sync({"aa": {"label": "A | One"}, "bad": {"label": "X | Bad"}, "bb": {"label": "B | Two"},
-                            "cc": {"label": "C | Three"}, "dd": {}, "gone": {"label": "G | Gone"}},
-                           {"aa": {}, "bad": {}, "cc": {}, "gone": {}})
+                            "cc": {"label": "C | Three"}, "dd": {}, "gone": {"label": "G | Gone"},
+                            "zz": {"label": "Z | Lamp"}},
+                           {"aa": {}, "bad": {}, "cc": {}, "gone": {}, "zz": {}})
     assert code == 1 and calls == [("link", "aa"), ("name", "bb"), ("link", "bb"), ("link", "cc"), ("link", "dd")]
     assert lines == ["aa: added to Meross LAN", "bad: FAILED: boom", "bb: named from its label; added to Meross LAN",
                      "cc: added to Meross LAN", "dd: not named: no label in the vault; added to Meross LAN",
-                     "gone: not found in HA, skipped"]
+                     "gone: not found in HA, skipped",
+                     'zz: not a Meross device, skipped (set "meross_lan": true on it to force)']
     calls.clear()
     code, lines = run_sync({"aaaa": {"label": "A | One"}, "bbbb": {"label": "B | Two", "host": "127.0.0.1"}, "cccc": {"label": "C | Three"}},
                            {"aaaa": {}, "bbbb": {}}, check=True)
