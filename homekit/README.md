@@ -61,7 +61,12 @@ Only devices in the vault are touched, and a hotspot only counts if its MAC pref
 Meross's and its last four digits match its name.
 The prefixes it accepts are `prefixes` in the vault (see `vault.json.example`); leave it
 out and the two Meross prefixes known today are used. Add one there if Meross ships
-devices with a new prefix.
+devices with a new prefix. Likewise `hotspots` lists the setup
+hotspot names to look for (the name plus the last four hex digits of the MAC, default
+`Meross_SW_`), so a model that names its hotspot differently can be added with a
+config edit. The four digits must still match the hotspot's MAC, so a stranger's
+hotspot is never touched. Other models may also use a different setup address or
+Wi-Fi request than the `Meross_SW_` switches, so test one before trusting it.
 
 ## Update
 

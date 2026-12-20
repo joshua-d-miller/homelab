@@ -4,7 +4,7 @@
 #
 #   hk-provision
 #
-#   Version:   1.2.0
+#   Version:   1.3.0
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -42,7 +42,8 @@
 #   Returns:   run loops forever. The other commands exit 0 on success.
 #
 #   Known limitations
-#     - Only recovers devices whose setup hotspot is named Meross_SW_xxxx, and
+#     - Only recovers devices whose setup hotspot is named <name>xxxx (name =
+#       Meross_SW_ by default, or "hotspots" in the vault), and
 #       whose MAC starts with an allowed prefix (MEROSS_OUIS by default, or
 #       "prefixes" in the vault).
 #     - Matches devices by the last four hex digits of their MAC, never by
@@ -57,6 +58,10 @@
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 1.3.0   | 2026-12-20 | Joshua Miller | The setup hotspot names to look |
+#   |         |            |               | for can be set in the vault     |
+#   |         |            |               | ("hotspots"), for models that   |
+#   |         |            |               | name theirs differently.        |
 #   | 1.2.0   | 2026-12-20 | Joshua Miller | The Meross MAC prefixes can be  |
 #   |         |            |               | set in the vault ("prefixes"),  |
 #   |         |            |               | for when Meross adds new ones.  |
@@ -88,6 +93,7 @@ IFACE = os.environ.get("HK_IFACE", "wlo1")
 AP_IP, MY_IP = "10.10.10.1", "10.10.10.2"   # a Meross setup hotspot's addresses
 SCAN_EVERY = 15                     # seconds between hotspot scans
 MEROSS_OUIS = ("48:e1:e9", "c4:e7:ae")      # default Meross MAC prefixes; the vault can override
+HOTSPOT_NAMES = ("Meross_SW_",)               # default setup hotspot name starts; the vault can override
 PRIMARY = ("switch", "light", "fan", "cover")   # entity types that get a new entity ID
 DEFAULTS = {"ha_url": "http://homeassistant.local:8123",
             "token_file": f"{CONF}/ha-token", "ssid": "",
@@ -219,18 +225,34 @@ def get_prefixes(cfg):
     return tuple(prefixes)
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------------------- ###
+### | get_hotspot_names | ###
+### --------------------- ###
+# The setup hotspot name starts to look for: "hotspots" from the vault if set,
+# else HOTSPOT_NAMES. Each must be a plain, non-empty name; the four hex digits
+# of the MAC are added after it, and still have to match the BSSID.
+def get_hotspot_names(cfg):
+    names = cfg.get("hotspots") or HOTSPOT_NAMES
+    for n in names:
+        if not isinstance(n, str) or not n.strip() or len(n) > 24 or not n.isprintable():
+            sys.exit(f'bad hotspot name "{n}" in the vault (1 to 24 printable characters)')
+    return tuple(names)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------------- ###
 ### | find_hotspots | ###
 ### ----------------- ###
-# Parses `iw scan` output and returns [(ssid, suffix)] for Meross setup
-# hotspots that are in the vault. A hotspot only counts if its BSSID starts
+# Parses `iw scan` output and returns [(ssid, suffix)] for setup hotspots
+# (SSID = one of `names` + four hex digits) that are in the vault. A hotspot only counts if its BSSID starts
 # with an allowed prefix AND ends in the same four hex digits as its SSID, so
 # a neighbour's device (or an unlisted one of yours) is never touched.
-def find_hotspots(scan_text, suffixes, prefixes=MEROSS_OUIS):
+def find_hotspots(scan_text, suffixes, prefixes=MEROSS_OUIS, names=HOTSPOT_NAMES):
     found = []
+    ssid_re = re.compile(r"SSID: ((?:%s)([0-9A-Fa-f]{4}))[ \t]*$"
+                         % "|".join(re.escape(n) for n in names), re.M)
     for block in re.split(r"(?m)^BSS ", scan_text)[1:]:
         bssid = block.split("(")[0].strip().lower()
-        m = re.search(r"SSID: (Meross_SW_([0-9A-Fa-f]{4}))[ \t]*$", block, re.M)
+        m = ssid_re.search(block)
         if not m:
             continue
         suffix = m.group(2).lower()
@@ -639,7 +661,7 @@ def run():
     if not cfg["ssid"]:
         sys.exit("no IoT Wi-Fi set: run hk-provision set-wifi")
     ha = HA(cfg["ha_url"], read_secret(cfg["token_file"]))
-    prefixes = get_prefixes(cfg)
+    prefixes, names = get_prefixes(cfg), get_hotspot_names(cfg)
     state = load_json(STATE, {})
     cooldown, retry, told, last_refresh = {}, {}, set(), 0
     log("watching for reset devices: " + ", ".join(cfg["devices"]))
@@ -658,7 +680,7 @@ def run():
 
             sh("ip", "link", "set", IFACE, "up")
             scan = sh("iw", "dev", IFACE, "scan", timeout=30).stdout
-            for hotspot, suffix in find_hotspots(scan, set(cfg["devices"]), prefixes):
+            for hotspot, suffix in find_hotspots(scan, set(cfg["devices"]), prefixes, names):
                 if time.time() < cooldown.get(suffix, 0):
                     continue
                 cooldown[suffix] = time.time() + 300
@@ -805,6 +827,19 @@ def selftest():
     assert find_hotspots(scan, set()) == []
     assert find_hotspots(scan, {"00aa", "00bb"}, ("c4:e7:ae",)) == [("Meross_SW_00BB", "00bb")]  # vault override
     assert get_prefixes({}) == MEROSS_OUIS
+    other = "BSS 48:e1:e9:00:00:dd(on wlo1)\n\tSSID: Meross_PL_00DD\n"
+    assert find_hotspots(other, {"00dd"}) == []                       # unknown name: ignored
+    assert find_hotspots(other, {"00dd"}, names=("Meross_PL_",)) == [("Meross_PL_00DD", "00dd")]
+    assert find_hotspots(scan + other, {"00aa", "00dd"}, names=("Meross_SW_", "Meross_PL_")) == [
+        ("Meross_SW_00AA", "00aa"), ("Meross_PL_00DD", "00dd")]       # several names at once
+    assert get_hotspot_names({}) == HOTSPOT_NAMES
+    assert get_hotspot_names({"hotspots": ["A_"]}) == ("A_",)
+    for bad in ([""], [5], ["x" * 30]):
+        try:
+            get_hotspot_names({"hotspots": bad})
+            raise AssertionError("a bad hotspot name was accepted")
+        except SystemExit:
+            pass
     assert get_prefixes({"prefixes": ["AA:BB:CC"]}) == ("aa:bb:cc",)
     try:
         get_prefixes({"prefixes": ["nonsense"]})
