@@ -23,7 +23,8 @@ auto_names = yes
 # Hostnames too generic to use as a DNS name. Matching devices get <hostname>-<last 4 of MAC>.
 generic = iphone, ipad, android, localhost
 
-# Optional: only needed for `dns-sync.py --omada`.
+# Optional: only needed for `dns-sync.py --omada`. update.sh starts the Omada timer
+# only once the YOUR_ placeholders below have been replaced.
 [omada]
 url = https://omada.example.com:8043
 omada_id = YOUR_OMADA_ID
@@ -31,5 +32,11 @@ client_id = YOUR_OPEN_API_CLIENT_ID
 client_secret = YOUR_OPEN_API_CLIENT_SECRET
 # Name of the site to rename clients in. Optional if the controller has only one site.
 site = My Site
-# no = accept the controller's self-signed certificate. Set to yes once it has a real one.
-verify_tls = no
+# How to check the controller's certificate (see the README):
+#   ca_file    = path to the controller's own certificate (or its CA). Best choice for
+#                a self-signed controller.
+#   verify_tls = yes to use the system's CA list instead (for a controller with a real certificate).
+# With neither, the certificate is not checked, and the client secret could be read by
+# anyone who can intercept the connection.
+# ca_file = /etc/dns-sync/omada-cert.pem
+# verify_tls = no

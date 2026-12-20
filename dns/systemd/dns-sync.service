@@ -5,3 +5,26 @@ After=named.service network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/dns-sync.py
+
+# Sandbox. This job only needs to read its config and the TSIG keys, talk to
+# OPNsense and BIND over the network, and write its own state folder.
+# Check the result with: systemd-analyze security dns-sync.service
+StateDirectory=dns-sync
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+# root, but only allowed to read files it doesn't own (the BIND key files may
+# belong to the bind user).
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH

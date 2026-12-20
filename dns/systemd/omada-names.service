@@ -4,3 +4,22 @@ Description=Sync names.ini names to Omada client names
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/dns-sync.py --omada
+
+# Sandbox. This job only reads its config and talks to Omada, so it can't write
+# anywhere or keep any privileges.
+# Check the result with: systemd-analyze security omada-names.service
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=

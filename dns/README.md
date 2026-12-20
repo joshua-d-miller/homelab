@@ -31,21 +31,31 @@ If two devices end up with the same name, the script skips both and says so. It 
 ## Install
 
 ```
-install -m 755 dns/dns-sync.py /usr/local/bin/dns-sync.py
-install -d -m 700 /etc/dns-sync
-install -m 600 dns/config.ini.example /etc/dns-sync/config.ini
-install -m 644 dns/names.ini.example /etc/dns-sync/names.ini
-cp dns/systemd/dns-sync.service dns/systemd/dns-sync.timer /etc/systemd/system/
+git clone --filter=blob:none --no-checkout https://github.com/joshua-d-miller/homelab /opt/homelab
+cd /opt/homelab
+git sparse-checkout set dns
+git checkout main
+dns/update.sh
 ```
 
-Edit `/etc/dns-sync/config.ini` and `/etc/dns-sync/names.ini`, then:
+The first run creates `/etc/dns-sync/config.ini` and `names.ini` from the examples and stops. Edit them, then run `dns/update.sh` again. The second run links the script into `/usr/local/bin`, installs the systemd units and starts the timers. Before the second run you can check things:
 
 ```
-dns-sync.py --selftest      # checks the name parsing, needs no config
-dns-sync.py --dry-run       # shows what would change, touches nothing
-systemctl daemon-reload
-systemctl enable --now dns-sync.timer
+dns/dns-sync.py --selftest      # checks the name parsing, needs no config
+dns/dns-sync.py --dry-run       # shows what would change, touches nothing
 ```
+
+Cloning the repo does not install anything by itself: systemd only reads units from `/etc/systemd/system`, and nothing is on your `PATH` until `update.sh` (or you) puts it there.
+
+## Update
+
+```
+/opt/homelab/dns/update.sh
+```
+
+It fetches, shows the new commits and the files that changed in `dns/`, and asks before applying them. It then runs the self-test on the new code and puts the old version back if the test fails, so a bad update never stays live. `--check` only shows what is waiting, and `--yes` skips the question. Your `config.ini` and `names.ini` are never touched once they exist.
+
+Updates are manual on purpose: this runs as root and holds your API keys, so you should read a change before it goes live.
 
 ### Omada (optional)
 
@@ -53,10 +63,10 @@ In the controller, create an Open API app in **Client Credentials** mode, put it
 
 ```
 dns-sync.py --omada --dry-run
-cp dns/systemd/omada-names.service dns/systemd/omada-names.timer /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now omada-names.timer
+dns/update.sh                   # starts omada-names.timer now that [omada] is filled in
 ```
+
+Then make the script check the controller's certificate (see Security below), because the client secret is sent to it.
 
 Omada may forget a client's name when the client disconnects, so the script checks every run and puts back any name that is missing or different. It only renames clients the controller lists at that moment. It never clears a name.
 
@@ -71,10 +81,19 @@ Omada may forget a client's name when the client disconnects, so the script chec
 
 ## Security
 
-- `config.ini` holds API keys. Keep it `chmod 600` and out of git (the repo's `.gitignore` already skips it).
+- `config.ini` holds API keys. The script refuses to run unless it is owned by the user running it and `chmod 600`. Keep it out of git too (the repo's `.gitignore` already skips it).
 - Give the OPNsense API user the least access that works.
 - The Omada Open API app needs a role that can edit clients. An Administrator role can also change other settings, so treat its secret like a password.
-- `verify_tls = no` accepts a self-signed controller certificate without checking it. Set it to `yes` once the controller has a real certificate.
+- The Omada client secret is sent to the controller on every run, so check you are talking to the real one. A self-signed controller is best pinned to its own certificate:
+
+  ```
+  openssl s_client -connect omada.example.com:8043 </dev/null 2>/dev/null | openssl x509 > /etc/dns-sync/omada-cert.pem
+  chmod 600 /etc/dns-sync/omada-cert.pem
+  ```
+
+  then set `ca_file = /etc/dns-sync/omada-cert.pem` in `[omada]`. Run that `openssl` command from a machine you trust, on a network you trust. If the controller later makes a new certificate, the script stops with a certificate error until you fetch it again. A controller with a real certificate can use `verify_tls = yes` instead. With neither setting, nothing is checked.
+- DNS lease addresses are checked to be plain IPv4 addresses before they go into a BIND update, so a strange lease can't add commands to it.
+- The systemd units are sandboxed: read-only system, no new privileges, no home folders, and the Omada job can't write anywhere. After installing, `systemd-analyze security dns-sync.service` shows the result.
 
 ## Limits
 

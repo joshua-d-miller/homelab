@@ -4,7 +4,7 @@
 #
 #   dns-sync
 #
-#   Version:   2.0.0
+#   Version:   2.1.0
 #   Author:    Joshua Miller
 #   Created:   2026-12-20
 #   Updated:   2026-12-20
@@ -46,12 +46,23 @@
 #     - Talks to BIND at 127.0.0.1, so it has to run on the BIND host.
 #     - Omada: only clients the controller lists right now are renamed; the
 #       others get their name the next time they connect.
-#     - Omada: the controller's self-signed certificate is not checked unless
-#       verify_tls = yes.
+#     - Omada: the controller's certificate is not checked unless ca_file or
+#       verify_tls = yes is set in [omada].
+#     - Omada: a pinned ca_file stops working when the controller makes a new
+#       certificate; fetch it again (see README).
 #
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
+#   | 2.1.0   | 2026-12-20 | Joshua Miller | Hardening. Omada: ca_file checks|
+#   |         |            |               | the controller's certificate.   |
+#   |         |            |               | Lease addresses that are not a  |
+#   |         |            |               | plain IPv4 address are skipped, |
+#   |         |            |               | so a bad lease can't put extra  |
+#   |         |            |               | commands in the BIND update.    |
+#   |         |            |               | config.ini must be chmod 600    |
+#   |         |            |               | and owned by the user running   |
+#   |         |            |               | this, or the run stops.         |
 #   | 2.0.0   | 2026-12-20 | Joshua Miller | Merged the Omada client-name    |
 #   |         |            |               | sync into this script (--omada).|
 #   |         |            |               | names.ini is now the main list: |
@@ -62,7 +73,7 @@
 #   names from FreeRADIUS.
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-import base64, configparser, json, os, re, ssl, subprocess, sys, tempfile, time, urllib.request
+import base64, configparser, ipaddress, json, os, re, ssl, subprocess, sys, tempfile, time, urllib.request
 
 CONF = "/etc/dns-sync/config.ini"
 NAMES_FILE = "/etc/dns-sync/names.ini"
@@ -72,6 +83,23 @@ TTL = 60
 LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 MAC = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
 
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# CHECKS
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+
+### ----------------- ###
+### | check_private | ###
+### ----------------- ###
+# Stops the run unless the config file exists, is owned by whoever is running
+# this, and nobody else can read it (it holds API secrets).
+def check_private(path):
+    try:
+        st = os.stat(path)
+    except OSError as e:
+        sys.exit(f"cannot read {path}: {e}")
+    if st.st_uid != os.geteuid() or st.st_mode & 0o077:
+        sys.exit(f"{path} must be owned by the user running this and be chmod 600 (it holds API secrets)")
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 # NAMES
@@ -210,6 +238,10 @@ def plan(rows, names, zones, state, now, full=False, generic=frozenset()):
         mac = (r.get("hwaddr") or "").lower()
         if not zone or not MAC.match(mac):
             continue
+        try:  # the address goes into an nsupdate command, so it must be a plain IPv4 address
+            ipaddress.IPv4Address(r.get("address"))
+        except ValueError:
+            continue
         # reservations always count; dynamic leases only while active and unexpired
         if r.get("lease_type") != "static" and (r.get("state") != 0 or r.get("expire", 0) < now):
             continue
@@ -290,6 +322,25 @@ def omada_renames(clients, shown):
     return out
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | omada_tls | ###
+### ------------- ###
+# The TLS settings for talking to Omada. ca_file (the controller's own
+# certificate, or the CA that signed it) checks the controller is the one you
+# trust. The hostname is not compared, because a self-signed certificate rarely
+# names the IP. verify_tls = yes uses the system's CAs instead. With neither,
+# nothing is checked.
+def omada_tls(o):
+    if o.get("ca_file"):
+        ctx = ssl.create_default_context(cafile=o["ca_file"])
+        ctx.check_hostname = False
+        ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT  # self-signed controller certs often fail the strict checks
+        return ctx
+    if o.getboolean("verify_tls", fallback=False):
+        return ssl.create_default_context()
+    return ssl._create_unverified_context()
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------------- ###
 ### | omada_sync | ###
 ### -------------- ###
@@ -297,8 +348,7 @@ def omada_renames(clients, shown):
 # right now are touched; the others get their name the next time they connect.
 def omada_sync(c, shown, dry):
     o = c["omada"]
-    # shortcut: the controller's self-signed cert is not checked unless verify_tls = yes
-    ctx = ssl.create_default_context() if o.getboolean("verify_tls", fallback=False) else ssl._create_unverified_context()
+    ctx = omada_tls(o)
     base, oid = o["url"].rstrip("/"), o["omada_id"]
 
     def api(path, headers=None, body=None, method=None):
@@ -364,6 +414,21 @@ def selftest():
                    "aa:bb:cc:dd:ee:ff": ("lamp.kitchen2", "Kitchen | Lamp")}, got
     assert omada_renames([{"mac": "02-00-00-00-00-AA", "name": "x"}, {"mac": "AA-AA-AA-AA-AA-AA", "name": "y"}],
                          {"02:00:00:00:00:aa": "Z"}) == [("02-00-00-00-00-AA", "x", "Z")]
+    zone = {"IoT": ("iot.example.com", "k", False)}
+    lease = {"if_descr": "IoT", "hwaddr": "02:00:00:00:00:aa", "address": "10.0.0.5", "lease_type": "static"}
+    assert plan([lease], {"02:00:00:00:00:aa": "a.b"}, zone, {}, 0)[0] == {
+        "a.b.iot.example.com": {"ip": "10.0.0.5", "zone": "iot.example.com", "key": "k"}}
+    for bad in ("10.0.0.5\nupdate delete x.iot.example.com", "::1", "300.1.1.1", None):
+        assert plan([{**lease, "address": bad}], {"02:00:00:00:00:aa": "a.b"}, zone, {}, 0) == ({}, []), bad
+    with tempfile.NamedTemporaryFile() as f:
+        os.chmod(f.name, 0o600)
+        check_private(f.name)
+        os.chmod(f.name, 0o644)
+        try:
+            check_private(f.name)
+            raise AssertionError("a world-readable config was accepted")
+        except SystemExit:
+            pass
     print("selftest ok")
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -376,6 +441,7 @@ def main():
     dry, full = "--dry-run" in sys.argv, "--full" in sys.argv
     if "--selftest" in sys.argv:
         return selftest()
+    check_private(CONF)
     c = configparser.ConfigParser(interpolation=None)
     c.read(CONF)
     file_names = read_names_file(NAMES_FILE)
