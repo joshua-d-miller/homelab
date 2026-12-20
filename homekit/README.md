@@ -21,6 +21,14 @@ sets the Home Assistant device name to `Device`, puts it in the HA area `Area`
 - A Home Assistant with the HomeKit Device integration, and a long-lived access token.
 - Each device's HomeKit setup code (the 8 digits under the device's QR sticker).
 - `python3`, `python3-aiohttp`, `iw`, `iproute2`, `git`.
+- **If you want firmware updates for Meross devices:** the
+  [Meross LAN](https://github.com/krahabb/meross_lan) integration, version 6.0 or newer,
+  installed in Home Assistant through HACS. Without it, recovery and naming still work,
+  but nothing can update a device's firmware (see [Firmware updates](#firmware-updates)).
+  It is optional and off until you set `"meross_lan": true` in the vault. No Meross
+  account or cloud login is needed.
+- Optional, for Meross LAN addresses: a DNS name for each device (the `dns/` tool here
+  publishes them), or a fixed IP set per device.
 
 ## Install
 
@@ -83,7 +91,8 @@ no Meross account and no cloud binding. The provisioner can add each device to i
 hide the duplicate entities, so HomeKit stays the main path and Meross LAN is only there
 for firmware.
 
-1. Install Meross LAN through HACS (version 6.0 or newer).
+1. Install Meross LAN through HACS (version 6.0 or newer; older versions have no update
+   entity). This is required for this section.
 2. Tell it where to find each device. By default the address is the DNS name your network
    publishes for the device, worked out from its label the same way the `dns-sync` tool
    does it (`Basement | Office Lights` becomes `officelights.basement`): put your zone in
