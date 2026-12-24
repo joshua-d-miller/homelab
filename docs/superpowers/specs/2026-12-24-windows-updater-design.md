@@ -39,16 +39,31 @@ Evergreen is MIT licensed, so its lookups can inform our recipes, with attributi
 ## How it is used
 
 ```
-.\Update-PC.ps1                      list outdated apps, ask, then update
+.\Update-PC.ps1 loom                 install, or update if present
+.\Update-PC.ps1 loom,7zip            several at once
+.\Update-PC.ps1                      list everything outdated, ask, then update
 .\Update-PC.ps1 -List                report only, change nothing
-.\Update-PC.ps1 -Install loom,7zip   install, or update if present
-.\Update-PC.ps1 -Unattended          never prompt (Intune, scheduled runs)
-.\Update-PC.ps1 -CloseApps           ask running apps to close first
-.\Update-PC.ps1 -Source winget       use winget for this run
+.\Update-PC.ps1 loom -Test           look up, download and check, but don't install
+.\Update-PC.ps1 loom -Unattended     no questions in the console (Intune, scheduled runs)
+.\Update-PC.ps1 loom -IfRunning Prompt   see "Running apps"
+.\Update-PC.ps1 loom -Source winget  use winget for this run
 .\Update-PC.ps1 -Schedule            run daily and at sign-in, as SYSTEM
 ```
 
-Without `-Install`, only apps already on the PC are touched. One failure does not stop the others. Each run ends with a summary and writes a log.
+With no app named, only apps already on the PC are touched. One failure does not stop the others. Each run ends with a summary and writes a log.
+
+### Compared with Installomator
+
+| Installomator | Here |
+|---|---|
+| `Installomator.sh label` | `Update-PC.ps1 label` |
+| Label fragments assembled into one script | Recipe files assembled into one script |
+| Expected Team ID | Expected `publisher` |
+| Blocking process action | `-IfRunning` |
+| Debug mode | `-Test` |
+| The MDM runs it again after a failure | The same, plus "waiting" and an optional `-Schedule` for home PCs with no MDM |
+| Labels are shell code | **Different:** recipes are data, so a contribution cannot run commands as SYSTEM |
+| Runs for the apps you name | **Added:** with no name, it updates everything it recognises |
 
 Each app ends as updated, current, waiting or failed. **Waiting** means nothing is wrong but it can't be done now: nobody is signed in, or the app is running. The app is left untouched and the next run tries again.
 
@@ -115,7 +130,7 @@ No app needs its own scheduled task or wrapper script. How a per-user app is ins
 
 **If a person starts it elevated**, per-user apps are skipped with a message to run it normally. The elevated account may not be theirs.
 
-**Users who are not signed in** have no session to install into, so their per-user apps are waiting until the next run. Intune can provide that run, or `-Schedule` registers one task for the updater itself, as SYSTEM, daily and at sign-in. It runs the same code, sees the new user and installs what they lack. There is one task however many apps or users there are. Apps requested with `-Install` are remembered in the protected folder so it knows what new users should get.
+**Users who are not signed in** have no session to install into, so their per-user apps are waiting until the next run. Intune can provide that run, or `-Schedule` registers one task for the updater itself, as SYSTEM, daily and at sign-in. It runs the same code, sees the new user and installs what they lack. There is one task however many apps or users there are. Apps requested by name are remembered in the protected folder so it knows what new users should get.
 
 **Detection** reads machine-wide apps from `HKLM` (64 and 32-bit). Per-user apps come from `HKCU` when a person runs it, or each signed-in user's registry hive as SYSTEM. The version is read back from the same place after installing.
 
@@ -127,7 +142,15 @@ If a machine-wide recipe finds an existing per-user copy, it reports it and leav
 
 ## Running apps
 
-If a listed process is running, the app is waiting. `-CloseApps` asks it to close, waits 30 seconds, and leaves it waiting if it is still open. It is never killed. Tray apps such as Discord and Loom are nearly always running, so they usually need `-CloseApps`.
+`-IfRunning` says what to do when a listed process is running:
+
+- `Wait`: leave the app waiting for the next run. Default with `-Unattended`.
+- `Prompt`: ask the user to close and update now, or later. Default when a person runs it. As SYSTEM, the question appears on the signed-in user's desktop. No answer within five minutes means later.
+- `Close`: ask the app to close without asking the user.
+
+Closing is always a polite request. If the app is still open after 30 seconds, it is left waiting. It is never killed. An app the updater closed is reopened afterwards.
+
+Tray apps such as Discord and Loom are nearly always running, so deployments of those should use `Prompt` or `Close`.
 
 ## winget
 
@@ -147,7 +170,7 @@ Each phase gets its own plan. Phase 1 is useful alone.
 - GitHub Actions on Windows, under PowerShell 5.1: a recipe change does a real lookup, download and trust check.
 - The per-user path cannot be fully proven there, because the runners are Windows Server with no normal signed-in user.
 
-Phase 1 is done when this works by hand on Windows 10 and 11: run as SYSTEM with a standard user signed in, `-Install loom` puts Loom in that user's profile, it opens, and the next run reports it as current. With `-Schedule` on, a second user gets it at their next sign-in.
+Phase 1 is done when this works by hand on Windows 10 and 11: run as SYSTEM with a standard user signed in, `Update-PC.ps1 loom` puts Loom in that user's profile, it opens, and the next run reports it as current. With `-Schedule` on, a second user gets it at their next sign-in.
 
 ## Prove first
 
