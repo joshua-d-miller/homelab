@@ -11,14 +11,14 @@ Why it is needed: winget and Store deployments through Intune have been unreliab
 ## Goals
 
 - Runs on Windows 10 and 11, Home to Enterprise, on x64, x86 and ARM64, with nothing to install first.
-- Per-user apps work from any starting point: a normal admin, a different admin account, or SYSTEM.
+- Per-user apps work whether a person or SYSTEM starts the updater, with no per-app scripts or tasks.
 - Adding an app means adding one data file, with no code.
 - A result of "updated" means the new version was read back from Windows.
 
 ## Non-goals
 
 - A GUI, GPU drivers, uninstalling apps, or updating games (their launchers do that).
-- Forcing per-user apps into Program Files. It breaks their own updaters.
+- Copying per-user apps into Program Files by hand. It breaks their own updaters. Using a vendor installer's own all-users switch is fine.
 
 ## Failure even if it works
 
@@ -45,6 +45,7 @@ Evergreen is MIT licensed, so its lookups can inform our recipes, with attributi
 .\Update-PC.ps1 -Unattended          never prompt (Intune, scheduled runs)
 .\Update-PC.ps1 -CloseApps           ask running apps to close first
 .\Update-PC.ps1 -Source winget       use winget for this run
+.\Update-PC.ps1 -Schedule            run daily and at sign-in, as SYSTEM
 ```
 
 Without `-Install`, only apps already on the PC are touched. One failure does not stop the others. Each run ends with a summary and writes a log.
@@ -97,21 +98,28 @@ Before anything runs:
 
 winget does its own hash check, so its installs rely on that.
 
-Downloads go to a folder under `ProgramData` that only administrators and SYSTEM can write to. The folder's owner and permissions are checked on each run, because a standard user could have created it first.
+Downloads for elevated or SYSTEM runs go to a folder under `ProgramData` that only administrators and SYSTEM can write to. The scheduled copy of the script lives there too. The folder's owner and permissions are checked on each run, because a standard user could have created it first.
 
 ## User context
 
-The script never relies on "the current user", because that may be SYSTEM or a different admin. The same path is used at home and at work.
+No app needs its own scheduled task or wrapper script. How a per-user app is installed depends only on who started the updater:
 
-1. **Detect:** read machine-wide apps from `HKLM` (64 and 32-bit), and per-user apps from the registry hive of each signed-in user.
-2. **Prepare:** as admin or SYSTEM, download and verify the installer once.
-3. **Run now:** for each signed-in user who needs it, create a temporary scheduled task that runs as that user, without elevation, in their session.
-4. **Run later:** register a sign-in task for users who are not signed in. It does nothing if that user is current. For a plain update it also does nothing if the user does not have the app.
-5. **Verify:** read the version back from that user's registry hive. Nothing written by the user's session is trusted.
+| Started by | Per-user apps | Machine-wide apps |
+|---|---|---|
+| A person at the PC | Run directly. The script is already that user. | One UAC prompt starts an elevated copy for just these. |
+| SYSTEM (Intune, schedule) | Started directly in each signed-in user's session. | Run directly. |
 
-The sign-in task runs a copy of the script from the protected folder. Each run replaces that app's older task and installer.
+**As SYSTEM**, the script asks Windows for the signed-in user's token (`WTSQueryUserToken`) and starts the installer with it (`CreateProcessAsUser`). Compared with a delegated task, it can wait for the installer, get its exit code, and leaves nothing to clean up. This needs a small block of C# inside the script, compiled by PowerShell's `Add-Type`.
 
-Users who are not signed in are reported as "waiting for sign-in", not as updated. A per-user installer that asks for admin rights is reported as unsupported.
+**If a person starts it elevated**, per-user apps are skipped with a message to run it normally. The elevated account may not be theirs.
+
+**Users who are not signed in** have no session to install into, so something must run when they arrive. `-Schedule` registers one task for the updater itself, as SYSTEM, daily and at sign-in. It runs the same code, sees the new user and installs what they lack. There is one task however many apps or users there are. Apps requested with `-Install` are remembered in the protected folder so it knows what new users should get. Until then those users are reported as "waiting for sign-in".
+
+**Detection** reads machine-wide apps from `HKLM` (64 and 32-bit). Per-user apps come from `HKCU` when a person runs it, or each signed-in user's registry hive as SYSTEM. The version is read back from the same place after installing.
+
+**Installers** run by a person's own session use a folder in their profile. Anything run elevated or as SYSTEM uses the protected folder, and the elevated copy does its own download and trust check rather than trusting a file from the user's session.
+
+A per-user installer that asks for admin rights is reported as unsupported.
 
 If a machine-wide recipe finds an existing per-user copy, it reports it and leaves both alone. Migrating could lose settings.
 
@@ -137,14 +145,15 @@ Each phase gets its own plan. Phase 1 is useful alone.
 - GitHub Actions on Windows, under PowerShell 5.1: a recipe change does a real lookup, download and trust check.
 - The per-user path cannot be fully proven there, because the runners are Windows Server with no normal signed-in user.
 
-Phase 1 is done when this works by hand on Windows 10 and 11: run as SYSTEM with a standard user signed in, `-Install loom` puts Loom in that user's profile, it opens, and the next run reports it as current. A second user gets it at their next sign-in.
+Phase 1 is done when this works by hand on Windows 10 and 11: run as SYSTEM with a standard user signed in, `-Install loom` puts Loom in that user's profile, it opens, and the next run reports it as current. With `-Schedule` on, a second user gets it at their next sign-in.
 
 ## Prove first
 
 These could change the design, so they come before the rest of phase 1:
 
-- The temporary task and sign-in task run as the right user when created by SYSTEM.
-- Loom's current installer runs silently without admin rights. The only public evidence found is a 2021 forum thread. It shows a per-user install and a silent uninstall switch, but also quotes Loom support saying silent install was not possible.
+- Starting an installer in a standard user's session from SYSTEM, from PowerShell 5.1, including on PCs where security tools restrict `Add-Type`. If it is blocked, a delegated task is the backup.
+- Whether Loom's installer has a working all-users switch. Its uninstaller accepts `/currentuser`, which hints at a matching `/allusers`. If it works, Loom becomes a `machine` recipe and needs no user context at all.
+- Loom's silent switch. It has been deployed successfully in user context before, so a working one is expected.
 
 ## Calls made without asking
 
