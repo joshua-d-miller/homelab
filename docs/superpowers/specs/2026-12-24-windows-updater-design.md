@@ -50,7 +50,9 @@ Evergreen is MIT licensed, so its lookups can inform our recipes, with attributi
 
 Without `-Install`, only apps already on the PC are touched. One failure does not stop the others. Each run ends with a summary and writes a log.
 
-Exit codes: `0` success, `3010` success with a reboot needed, `1` if anything failed. The script never reboots.
+Each app ends as updated, current, waiting or failed. **Waiting** means nothing is wrong but it can't be done now: nobody is signed in, or the app is running. The app is left untouched and the next run tries again.
+
+Exit codes, first match wins: `1` something failed, `1618` something is waiting, `3010` a reboot is needed, `0` success. Intune treats `1618` as "retry" by default. The script never reboots.
 
 ## Packaging
 
@@ -113,19 +115,19 @@ No app needs its own scheduled task or wrapper script. How a per-user app is ins
 
 **If a person starts it elevated**, per-user apps are skipped with a message to run it normally. The elevated account may not be theirs.
 
-**Users who are not signed in** have no session to install into, so something must run when they arrive. `-Schedule` registers one task for the updater itself, as SYSTEM, daily and at sign-in. It runs the same code, sees the new user and installs what they lack. There is one task however many apps or users there are. Apps requested with `-Install` are remembered in the protected folder so it knows what new users should get. Until then those users are reported as "waiting for sign-in".
+**Users who are not signed in** have no session to install into, so their per-user apps are waiting until the next run. Intune can provide that run, or `-Schedule` registers one task for the updater itself, as SYSTEM, daily and at sign-in. It runs the same code, sees the new user and installs what they lack. There is one task however many apps or users there are. Apps requested with `-Install` are remembered in the protected folder so it knows what new users should get.
 
 **Detection** reads machine-wide apps from `HKLM` (64 and 32-bit). Per-user apps come from `HKCU` when a person runs it, or each signed-in user's registry hive as SYSTEM. The version is read back from the same place after installing.
 
 **Installers** run by a person's own session use a folder in their profile. Anything run elevated or as SYSTEM uses the protected folder, and the elevated copy does its own download and trust check rather than trusting a file from the user's session.
 
-A per-user installer that asks for admin rights is reported as unsupported.
+Problems that waiting will not fix are failures, not waiting: a per-user installer that asks for admin rights, or a PC whose security policy blocks starting programs in the user's session.
 
 If a machine-wide recipe finds an existing per-user copy, it reports it and leaves both alone. Migrating could lose settings.
 
 ## Running apps
 
-If a listed process is running, the app is skipped and reported. `-CloseApps` asks it to close, waits 30 seconds, and skips it if it is still open. It is never killed. Tray apps such as Discord and Loom are nearly always running, so they usually need `-CloseApps`.
+If a listed process is running, the app is waiting. `-CloseApps` asks it to close, waits 30 seconds, and leaves it waiting if it is still open. It is never killed. Tray apps such as Discord and Loom are nearly always running, so they usually need `-CloseApps`.
 
 ## winget
 
@@ -151,7 +153,7 @@ Phase 1 is done when this works by hand on Windows 10 and 11: run as SYSTEM with
 
 These could change the design, so they come before the rest of phase 1:
 
-- Starting an installer in a standard user's session from SYSTEM, from PowerShell 5.1, including on PCs where security tools restrict `Add-Type`. If it is blocked, a delegated task is the backup.
+- Starting an installer in a standard user's session from SYSTEM, from PowerShell 5.1, including on PCs where security tools restrict `Add-Type`. If it is commonly blocked, this part of the design needs another look.
 - Whether Loom's installer has a working all-users switch. Its uninstaller accepts `/currentuser`, which hints at a matching `/allusers`. If it works, Loom becomes a `machine` recipe and needs no user context at all.
 - Loom's silent switch. It has been deployed successfully in user context before, so a working one is expected.
 
