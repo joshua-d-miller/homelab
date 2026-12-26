@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""The only commands the lab page may run on the Proxmox host. Everything else is refused.
+
+Installed as /usr/local/sbin/lab-remote by bootstrap/install.sh. The page's SSH key can start nothing but this.
+"""
+import os, re, subprocess, sys
+
+DNS, HOMEKIT, HOMEPAGE, OWN = "104", "105", "206", os.environ.get("LAB_CTID", "106")
+NAMES, SERVICES = "/etc/dns-sync/names.ini", "/opt/homepage/config/services.yaml"
+START, END = "# lab: start (written by the lab page, changes here are lost)", "# lab: end"
+MAC, IP, SNAP = r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", r"\d{1,3}(?:\.\d{1,3}){3}", "lab-update"
+
+
+def run(*cmd, stdin=None, ok=(0,)):
+    r = subprocess.run(cmd, input=stdin, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if r.returncode not in ok:
+        sys.exit((r.stderr.strip() or r.stdout.strip() or f"{cmd[0]} failed")[-600:])
+    return r.stdout
+
+
+def inside(ct, *cmd, **kw):
+    # "pct exec" leaves out /usr/local, where hk-provision is.
+    return run("pct", "exec", ct, "--", "env", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", *cmd, **kw)
+
+
+def write(ct, path, text):
+    """Replace a file whole, keeping its owner and mode, so nothing ever reads half of it."""
+    inside(ct, "sh", "-c", 'set -e; t="$1.lab-new"; cat > "$t"; chown --reference="$1" "$t"; chmod --reference="$1" "$t"; mv "$t" "$1"', "sh", path, stdin=text)
+
+
+def container(ct):
+    if ct == OWN:
+        sys.exit("the page's own container can't be changed from the page")
+    if "status:" not in run("pct", "status", ct):
+        sys.exit(f"{ct} is not a container")
+    return ct
+
+
+def names(text):
+    return {i: m[1] for i, l in enumerate(text.splitlines()) if (m := re.match(rf"\s*({MAC})\s*=", l.lower()))}
+
+
+def name_get(mac):
+    text = inside(DNS, "cat", NAMES)
+    print(next((text.splitlines()[i].split("#")[0].strip() for i, m in names(text).items() if m == mac), ""))
+
+
+def change_name(mac, line):
+    text = inside(DNS, "cat", NAMES)
+    lines, mine = text.splitlines(), [i for i, m in names(text).items() if m == mac]
+    if mine and line:
+        lines[mine[0]] = line
+    elif line:
+        lines.append(line)
+    drop = mine[1:] if line else mine
+    write(DNS, NAMES, "\n".join(l for i, l in enumerate(lines) if i not in drop) + "\n")
+    # Both also run on their own timers, so a slow one is not a failure here.
+    inside(DNS, "systemctl", "start", "--no-block", "dns-sync.service", "omada-names.service", ok=range(256))
+
+
+def name_set():
+    line = sys.stdin.readline(300).strip()
+    m = re.fullmatch(rf"({MAC}) = [^=;#|\x00-\x1f]+ \| [^=;#|\x00-\x1f]+( ; [A-Za-z0-9.-]+)?", line)
+    if not m:
+        sys.exit("that is not a names.ini line")
+    change_name(m[1], line)
+
+
+def tiles(domain):
+    out, quoted = [], r'"(?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*"'
+    for line in sys.stdin.read(100000).splitlines():
+        m = re.fullmatch(rf'"([a-z0-9-]+)"\t({quoted})\t({quoted})', line)
+        if not m:
+            sys.exit("that is not a list of websites")
+        out += [f"    - {m[2]}:", f'        href: "https://{m[1]}.{domain}"', f"        description: {m[3]}"]
+    text = inside(HOMEPAGE, "cat", SERVICES)
+    if text.count(START) != text.count(END) or text.count(START) > 1:
+        sys.exit("the lab block in services.yaml is damaged; fix it by hand")
+    text = re.sub(rf"\n*{re.escape(START)}.*?{re.escape(END)}\n?", "\n", text, flags=re.S).rstrip("\n") + "\n"
+    if out:
+        text += "\n".join(["", START, "- Lab sites:", *out, END, ""])
+    write(HOMEPAGE, SERVICES, text)
+
+
+def pending(ct):
+    inside(container(ct), "apt-get", "update", "-qq")
+    print("\n".join(l for l in inside(ct, "apt", "list", "--upgradable").splitlines() if "/" in l))
+
+
+def upgrade(ct):
+    inside(container(ct), "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", "-qq", "-o", "Dpkg::Options::=--force-confold",
+           "--with-new-pkgs", "upgrade")
+    run("pct", "reboot", ct)
+
+
+def has_snapshot(ct):
+    return re.search(rf"\b{SNAP}\b", run("pct", "listsnapshot", ct)) is not None
+
+
+def snapshot(ct):
+    if has_snapshot(container(ct)):
+        sys.exit(f"{ct} still has a {SNAP} snapshot from an earlier update. Check that the container works, then delete it in Proxmox")
+    run("pct", "snapshot", ct, SNAP, "--description", "Before an update from the lab page")
+
+
+def rollback(ct):
+    if not has_snapshot(container(ct)):
+        print("there was no snapshot, so nothing to roll back")
+        return
+    run("pct", "stop", ct, ok=range(256))  # it may already be down
+    run("pct", "rollback", ct, SNAP)
+    if "running" not in run("pct", "status", ct):
+        run("pct", "start", ct)
+    run("pct", "delsnapshot", ct, SNAP)
+
+
+def add(last4):
+    text = sys.stdin.read(400)
+    if not re.fullmatch(r"\d{8}\n[^\n]{1,100}\n", text):
+        sys.exit("a setup code has 8 digits")
+    inside(HOMEKIT, "hk-provision", "add", last4, stdin=text)
+
+
+def in_use(ip):
+    print("yes" if subprocess.run(["ping", "-c", "2", "-W", "1", ip], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0 else "no")
+
+
+CT = r"(\d{3,6})"
+COMMANDS = {
+    rf"dns name-get ({MAC})": name_get, r"dns name-set": name_set, rf"dns name-remove ({MAC})": lambda m: change_name(m, ""),
+    r"homekit check": lambda: print(inside(HOMEKIT, "hk-provision", "sync", "--check", ok=(0, 1))), r"homekit pin": lambda: print(inside(HOMEKIT, "hk-provision", "pin")),
+    r"homekit sync": lambda: print(inside(HOMEKIT, "hk-provision", "sync")), r"homekit learn": lambda: print(inside(HOMEKIT, "hk-provision", "learn")),
+    r"homekit add ([0-9a-f]{4})": add, r"homekit name ([0-9a-f]{4})": lambda s: print(inside(HOMEKIT, "hk-provision", "name", s, sys.stdin.readline(200).strip())),
+    r"homepage tiles ([a-z0-9.-]+)": tiles,
+    rf"proxmox pending {CT}": pending, rf"proxmox snapshot {CT}": snapshot, rf"proxmox upgrade {CT}": upgrade, rf"proxmox rollback {CT}": rollback,
+    rf"proxmox keep {CT}": lambda c: run("pct", "delsnapshot", container(c), SNAP), rf"proxmox status {CT}": lambda c: print(run("pct", "status", container(c))),
+    rf"proxmox in-use ({IP})": in_use,
+}
+
+if __name__ == "__main__":
+    asked = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    for pattern, action in COMMANDS.items():
+        m = re.fullmatch(pattern, asked)
+        if m:
+            action(*m.groups())
+            break
+    else:
+        sys.exit("that command is not allowed")

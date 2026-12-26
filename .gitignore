@@ -7,6 +7,11 @@ vault.json
 *.env
 .ha-token
 wifi-password
+secrets.json
+lab/config/settings.json
+lab/facts/
+*.tfstate*
+.terraform/
 
 # Runtime state and backups
 state.json

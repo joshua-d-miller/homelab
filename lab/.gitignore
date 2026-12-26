@@ -1,0 +1,6 @@
+# Logins, state and downloads never go in git.
+.terraform/
+*.tfstate*
+*.tfplan
+secrets.json
+__pycache__/

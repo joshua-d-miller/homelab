@@ -1,0 +1,327 @@
+"""The lab: collects facts, runs the checks, runs jobs and keeps the git history."""
+import contextlib, datetime, fcntl, json, os, pathlib, secrets as random, subprocess, threading, time
+
+import collect, jobs, rules
+from clients import ApiError, HomeAssistant
+
+ROOT = pathlib.Path(os.environ.get("LAB_ROOT") or pathlib.Path(__file__).resolve().parent.parent)
+STATE = pathlib.Path(os.environ.get("LAB_STATE") or "/var/lib/lab")
+SECRETS = pathlib.Path(os.environ.get("LAB_SECRETS") or "/etc/lab/secrets.json")
+SOURCES = {"opnsense": "OPNsense", "omada": "Omada", "proxmox": "Proxmox", "npm": "Nginx Proxy Manager", "home_assistant": "Home Assistant"}
+now = lambda: int(time.time())
+
+
+class Busy(Exception):
+    pass
+
+
+def load(path, default):
+    try:
+        return json.loads(pathlib.Path(path).read_text())
+    except FileNotFoundError:
+        return default
+
+
+def save(path, data):
+    path = pathlib.Path(path)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")
+    tmp.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+    os.replace(tmp, path)
+
+
+class Lab:
+    def __init__(self, poll=5):
+        self.root, self.state, self.poll = ROOT, STATE, poll
+        self.plans, self.undos, self.previews, self.checking = {}, {}, {}, False
+        for folder in (STATE / "runs", ROOT / "facts"):
+            folder.mkdir(exist_ok=True)
+
+    settings = property(lambda self: load(ROOT / "config/settings.json", {}))
+    secrets = property(lambda self: load(SECRETS, {}))
+
+    # ---- one thing at a time
+    @contextlib.contextmanager
+    def lock(self, wait=0):
+        with open(STATE / "lock", "w") as f:
+            end = time.monotonic() + wait
+            while True:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= end:
+                        raise Busy("Something else is running. Try again when it finishes") from None
+                    time.sleep(1)
+            yield
+
+    # ---- facts and checks
+    def facts(self):
+        return {k: load(ROOT / f"facts/{k}.json", None) for k in SOURCES}
+
+    def status(self):
+        return load(STATE / "status.json", {"at": 0, "sources": {}, "results": []})
+
+    def refresh(self, title="Nightly check", tell=False, body=()):
+        """Read every system, run the checks, commit what changed. Call with the lock held."""
+        old_facts, status, facts, changed = self.facts(), self.status(), {}, []
+        for key, read in collect.sources(self.settings, self.secrets).items():
+            try:
+                facts[key] = json.loads(json.dumps(read()))
+                status["sources"][key] = {"at": now(), "error": ""}
+                if old_facts[key] is not None:
+                    changed += [f"{SOURCES[key]}: {d}" for d in collect.differences(old_facts[key], facts[key])]
+                save(ROOT / f"facts/{key}.json", facts[key])
+            except Exception as e:
+                facts[key] = None  # old facts stay in git, but no check may pass on them
+                error = str(e) if isinstance(e, ApiError) else f"its answer was not as expected ({type(e).__name__}: {e})"
+                status["sources"][key] = {"at": status["sources"].get(key, {}).get("at", 0), "error": error}
+        status["results"] = rules.run(facts, self.settings, [("code", "OPNsense matches the code", self.check_code),
+                                                            ("hours", "Hour-long unblocks end on time", self.check_hours)])
+        for r in status["results"]:
+            for key in SOURCES:
+                if r["outcome"] == "unknown" and r["detail"] == f"{key} was not read":
+                    r["detail"] = f"{SOURCES[key]}: {status['sources'][key]['error']}"
+        status["at"] = now()
+        if tell:
+            status["told"] = self.tell(status)
+        save(STATE / "status.json", status)
+        self.commit(title, [*body, *changed])
+        return status
+
+    def check_code(self, facts, settings):
+        code = jobs.Code(ROOT, STATE, self.settings, self.secrets)
+        try:
+            differs = code.differs("opnsense")
+        except ApiError as e:
+            raise rules.Unknown(str(e)) from None
+        if differs:
+            raise rules.Broken("a setting managed here was changed somewhere else. 'Match OPNsense to the code' shows what")
+        return "names, reservations and blocklists match git"
+
+    def check_hours(self, facts, settings):
+        late = [d for d, a in load(ROOT / "opnsense/allowed.json", {}).items() if a["until"] and a["until"] < now() - 900]
+        if late:
+            raise rules.Broken("still allowed after the hour ended: " + ", ".join(late))
+        return "none are overdue"
+
+    def tell(self, status):
+        """Send a phone alert when the set of problems is different from the last one sent."""
+        bad = sorted(f"{r['id']}:{r['outcome']}" for r in status["results"] if r["outcome"] != "pass")
+        service = self.settings["home_assistant"]["notify"]
+        if bad == status.get("told", []) or not service:
+            return status.get("told", [])
+        lines = [f"{r['name']}: {r['detail']}" for r in status["results"] if r["outcome"] != "pass"]
+        try:
+            HomeAssistant(self.settings, self.secrets).service(f"notify/{service}", {
+                "title": f"Homelab: {len(lines)} to look at" if lines else "Homelab: all checks pass",
+                "message": "\n".join(lines)[:900] or "Everything that was failing is fixed."})
+        except ApiError as e:
+            print(f"alert not sent: {e}", flush=True)
+            return status.get("told", [])
+        return bad
+
+    # ---- git
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(ROOT), "-c", "user.name=lab", "-c", "user.email=lab@infra.invalid", *args],
+                              text=True, capture_output=True, check=True).stdout
+
+    def commit(self, title, body=()):
+        self.git("add", "-A")
+        if self.git("status", "--porcelain").strip():
+            self.git("commit", "-q", "-m", title, "-m", "\n".join(f"- {b}" for b in body) or "No details.")
+
+    def history(self, count=12):
+        out = self.git("log", f"-{count}", "--format=%ct%x1f%s%x1f%b%x1e") if (ROOT / ".git").exists() else ""
+        rows = [r.strip("\n").split("\x1f") for r in out.split("\x1e") if r.strip()]
+        return [{"at": int(a), "title": t, "lines": [l[2:] for l in b.splitlines() if l.startswith("- ")]} for a, t, b in rows]
+
+    # ---- jobs
+    def context(self):
+        return jobs.Context(ROOT, STATE, self.settings, self.secrets, self.facts(), self.poll)
+
+    def preview(self, job_id, values):
+        job = jobs.JOBS.get(job_id)
+        if not job:
+            raise jobs.Stop("There is no such job")
+        self.blocked()
+        with self.lock(wait=5):
+            for key in list(self.plans):
+                self.drop(key)  # one preview at a time, so an old one can't be applied by mistake
+            ctx = self.context()
+            plan = job.plan(ctx, jobs.clean(job, values, ctx))
+            key = random.token_urlsafe(16)
+            self.plans[key] = (job, plan, now())
+        return key, plan
+
+    def preview_later(self, job_id, values):
+        """Previews can take longer than a web request may, so the page asks for the result."""
+        ticket = random.token_urlsafe(12)
+        self.previews = {ticket: {"state": "working"}}
+
+        def go():
+            try:
+                key, p = self.preview(job_id, values)
+                out = {"state": "ready", "key": key, "lines": p.lines, "steps": [{"label": s.label, "undo": bool(s.undo)} for s in p.steps],
+                       "warning": p.warning, "detail": p.detail[:200000]}
+            except Busy as e:
+                out = {"state": "error", "error": str(e)}
+            except Exception as e:
+                out = {"state": "error", "error": self.reason(e)}
+            if ticket in self.previews:
+                self.previews[ticket] = out
+        threading.Thread(target=go, daemon=True).start()
+        return ticket
+
+    def check_later(self):
+        if self.checking:
+            return
+        self.checking = True
+
+        def go():
+            try:
+                with self.lock(wait=60):
+                    self.refresh("Check run from the page")
+            except Exception as e:
+                print(f"check did not finish: {self.reason(e)}", flush=True)
+            finally:
+                self.checking = False
+        threading.Thread(target=go, daemon=True).start()
+
+    def drop(self, key):
+        found = self.plans.pop(key, None)
+        if found and found[1].discard:
+            found[1].discard()
+
+    def runs(self):
+        rows = [load(p, None) for p in sorted((STATE / "runs").glob("*.json"), reverse=True)[:30]]
+        return [r for r in rows if r]
+
+    def run(self, run_id):
+        return next((r for r in self.runs() if r["id"] == run_id), None)
+
+    def blocked(self):
+        open_run = next((r for r in self.runs() if r["state"] in ("failed", "undo failed", "interrupted")), None)
+        if open_run:
+            raise jobs.Stop(f"'{open_run['title']}' did not finish. Undo it or mark it as dealt with first")
+
+    def start(self, key):
+        found = self.plans.get(key)
+        if not found or found[2] < now() - 900:
+            raise jobs.Stop("That preview is more than 15 minutes old or was replaced. Preview it again")
+        self.blocked()
+        lock = self.lock(wait=5)
+        lock.__enter__()  # held until the job ends, in its own thread
+        try:
+            job, plan, _ = self.plans.pop(key)
+            run = {"id": datetime.datetime.now().strftime("%Y%m%d-%H%M%S-") + random.token_hex(2), "job": job.id, "title": job.title, "at": now(),
+                   "state": "running", "lines": plan.lines, "error": "", "after": plan.after, "can_undo": False,
+                   "steps": [{"label": s.label, "state": "waiting", "note": ""} for s in plan.steps]}
+            self.save_run(run)
+            threading.Thread(target=self.work, args=(run, plan, lock), daemon=True).start()
+        except BaseException:
+            lock.__exit__(None, None, None)
+            raise
+        return run["id"]
+
+    def save_run(self, run):
+        save(STATE / f"runs/{run['id']}.json", run)
+
+    def work(self, run, plan, lock):
+        """The run stays 'running' until its checks are done, so the page never offers Undo before it can work."""
+        end = "done"
+        try:
+            for step, row in zip(plan.steps, run["steps"]):
+                row["state"] = "running"
+                self.save_run(run)
+                try:
+                    row["note"] = str(step.do() or "")
+                    row["state"] = "done"
+                except Exception as e:
+                    row["state"], end, run["error"] = "failed", "failed", self.reason(e)
+                    self.undos = {run["id"]: plan}
+                    run["can_undo"] = any(s.undo for s, r in zip(plan.steps, run["steps"]) if r["state"] in ("done", "failed"))
+                    self.save_run(run)
+                    break
+            self.after(run, run["title"] + ("" if end == "done" else " (stopped partway)"))
+            run["state"] = end
+            self.save_run(run)
+        finally:
+            if plan.discard:
+                plan.discard()
+            lock.__exit__(None, None, None)
+
+    def reason(self, e):
+        return str(e) if isinstance(e, (ApiError, jobs.Stop)) else f"unexpected problem ({type(e).__name__}: {e})"
+
+    def after(self, run, title):
+        try:
+            self.refresh(title, body=run["lines"])
+        except Exception as e:
+            run["after"] = (run["after"] + f" The checks could not run afterwards: {self.reason(e)}").strip()
+            self.save_run(run)
+
+    def undo(self, run_id):
+        run, plan = self.run(run_id), self.undos.get(run_id)
+        if not run or run["state"] not in ("failed", "undo failed") or not plan:
+            raise jobs.Stop("There is nothing saved to undo. This page may have restarted since")
+        lock = self.lock(wait=5)
+        lock.__enter__()
+        run["state"], run["can_undo"] = "undoing", False
+        self.save_run(run)
+        threading.Thread(target=self.work_undo, args=(run, plan, lock), daemon=True).start()
+
+    def work_undo(self, run, plan, lock):
+        problems = []
+        try:
+            for step, row in reversed(list(zip(plan.steps, run["steps"]))):
+                if row["state"] not in ("done", "failed", "undo failed") or not step.undo:
+                    continue
+                try:
+                    step.undo()
+                    row["state"] = "undone"
+                except Exception as e:
+                    row["state"], row["note"] = "undo failed", self.reason(e)
+                    problems.append(row["label"])
+                self.save_run(run)
+            run["state"] = "undo failed" if problems else "undone"
+            run["can_undo"] = bool(problems)
+            if not problems:
+                self.undos.pop(run["id"], None)
+            self.after(run, f"Undo: {run['title']}")
+            self.save_run(run)
+        finally:
+            lock.__exit__(None, None, None)
+
+    def dismiss(self, run_id):
+        run = self.run(run_id)
+        if not run or run["state"] not in ("failed", "undo failed", "interrupted"):
+            raise jobs.Stop("That job is not waiting for anything")
+        run["state"], run["can_undo"] = "dealt with", False
+        self.undos.pop(run_id, None)
+        self.save_run(run)
+
+    def recover(self):
+        """At start-up: a job that was running when the page stopped did not finish."""
+        try:
+            with self.lock():
+                pass
+        except Busy:
+            return  # a job started from the command line is still going
+        for run in self.runs():
+            if run["state"] in ("running", "undoing", "failed", "undo failed"):
+                if run["state"] in ("running", "undoing"):
+                    run["error"] = "The page stopped while this was running, so it may be half done. Check the steps below by hand"
+                    run["state"] = "interrupted"
+                run["can_undo"] = False
+                self.save_run(run)
+
+    def end_allowances(self):
+        """Take back 'allow for one hour' when the hour is up. Safe to call often."""
+        allowed = load(ROOT / "opnsense/allowed.json", {})
+        due = [d for d, a in allowed.items() if a["until"] and a["until"] <= now()]
+        if due:
+            with self.lock():
+                ctx = self.context()
+                jobs.allow_plan(ctx, {d: a for d, a in allowed.items() if d not in due}).apply()
+                self.commit("Allowed hour ended", [f"{d} is blocked again" for d in due])
+        return due

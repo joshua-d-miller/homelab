@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Stand-in for Proxmox's pct, for tests only. Each container is a folder in $CTROOT. $CTROOT/fail holds a pattern of commands to fail."""
+import os, pathlib, re, subprocess, sys
+
+root, args = pathlib.Path(os.environ["CTROOT"]), sys.argv[1:]
+line = " ".join(args)
+with open(root / "log", "a") as f:
+    f.write(line.replace("\n", "\\n") + "\n")
+bad = (root / "fail").read_text().strip() if (root / "fail").exists() else ""
+if bad and re.search(bad, line):
+    sys.exit(f"simulated failure of: {line[:60]}")
+what, ct = args[0], args[1]
+home = root / ct
+if not home.is_dir():
+    sys.exit(f"Configuration file 'nodes/pve/lxc/{ct}.conf' does not exist")
+if what == "status":
+    print("status: " + ((home / "down").exists() and "stopped" or "running"))
+elif what == "snapshot":
+    (home / "snap").write_text((home / "data").read_text())
+elif what == "listsnapshot":
+    print("`-> lab-update 2026\n `-> current" if (home / "snap").exists() else "`-> current")
+elif what == "delsnapshot":
+    (home / "snap").unlink()
+elif what == "rollback":
+    (home / "data").write_text((home / "snap").read_text())
+    (home / "down").touch()
+elif what in ("start", "reboot"):
+    (home / "down").unlink(missing_ok=True)
+elif what == "stop":
+    (home / "down").touch()
+elif what == "exec":
+    cmd = args[args.index("--") + 1:]
+    # Like Proxmox: programs in /usr/local are only found when the caller sets the path.
+    wide = cmd[0] == "env" and cmd[1].startswith("PATH=") and "/usr/local/bin" in cmd[1]
+    cmd = cmd[2:] if wide else cmd
+    if cmd[0] == "hk-provision" and not wide:
+        sys.exit('Failed to exec "hk-provision"')
+    if "upgrade" in cmd:
+        (home / "data").write_text("updated")
+    elif cmd[:2] == ["apt", "list"]:
+        print("Listing...\nlibssl3t64/stable-security 3.5.4-1 amd64 [upgradable from: 3.5.1-1]" if (home / "data").read_text() == "old" else "Listing...")
+    elif cmd[0] in ("apt-get", "systemctl"):
+        pass
+    elif cmd[0] == "hk-provision":
+        got = "" if sys.stdin.isatty() else sys.stdin.read() if cmd[1] == "add" else ""
+        if got:
+            (home / "vault").write_text(got)
+        print({"pin": "HASS Bridge: all 24 pinned\nnothing changed (add --apply to pin)", "sync": "0001: in Meross LAN"}.get(cmd[1], "ok"))
+    else:
+        sys.exit(subprocess.run([re.sub(r"^/(etc|opt)/", rf"{home}/\1/", c) for c in cmd]).returncode)

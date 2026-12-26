@@ -1,0 +1,168 @@
+# lab
+
+One page to see and run a homelab, with the settings behind it kept as code.
+
+- **Home** follows your network from the internet to the house, so the first red stop is where to look. It links to every app and shows whether each one answers.
+- **Jobs** make the common changes: publish a website, add an IoT device, unblock a site, update a container. Each shows what it will do, waits for you, checks the result, and stops at the first problem. Most can undo what they did.
+- **Network** draws a map of what is plugged into what, and shows your firewall rules, DNS names and Wi-Fi as they are now.
+- **Guides** is for your own notes.
+- **Every night** it checks that nothing important changed, such as "Guest is isolated" or "Nothing is open to the internet", and can alert your phone.
+
+It is also a small, real example of infrastructure as code. See [Learn from it](#learn-from-it).
+
+## Is it for you?
+
+It was built for one house and cleaned up for sharing. It fits best if you run the same things:
+
+| Needed | Used for |
+|---|---|
+| Proxmox VE | Runs the page in its own small container, and builds containers from code |
+| OPNsense with Unbound, Kea DHCP and FreeRADIUS | DNS names, blocklists, reservations, VLAN assignment, firewall checks |
+| Omada controller | Wi-Fi checks and the network map |
+| Nginx Proxy Manager, installed in a container | Websites and certificates |
+| Home Assistant | House status, updates and phone alerts |
+
+A system you don't have shows "not set up yet", and its checks can be turned off with `skip_checks`. The jobs that need it won't work. Three parts are more specific:
+
+- Device names go through [`dns/`](../dns/), and the Meross jobs through [`homekit/`](../homekit/), both in this repo.
+- Published sites also get a tile in [Homepage](https://gethomepage.dev).
+- The container numbers for those are at the top of `remote/lab-remote`, and the backup's are in `bootstrap/infra-backup.sh`. Change them to yours.
+
+## Keep your copy private
+
+This folder has no secrets and only made-up addresses. **Your copy will have real ones.** Once installed, the page keeps its own private git repo at `/opt/homelab-private` inside its container, with your addresses, firewall rules and device names. Don't push that one to a public place.
+
+Logins are never in git. They are typed into hidden prompts and saved in a file that only root and the page can read.
+
+## Install
+
+Snapshot OPNsense and your Homepage container first.
+
+### 1. Make the logins
+
+Save each in your password manager. Press Enter at a prompt to skip one for now.
+
+| Login | Where | What it needs |
+|---|---|---|
+| OPNsense, view | System → Access → Users: `lab-view` | Only *Diagnostics: Configuration History* and *Deny config write*. Create an API key |
+| OPNsense, jobs | The same: `lab-jobs` | Only *Services: Unbound*, *Services: FreeRADIUS* and *Services: DHCP: Kea(v4)*. Create an API key |
+| Omada | Global view → Settings → Platform Integration → Open API | A new app in client mode with the **Viewer** role |
+| Nginx Proxy Manager | Users → Add User: `lab` | Not an administrator. Item visibility *All*, Proxy Hosts *Manage*, Access Lists *View*, SSL Certificates *View*, the rest *Hidden* |
+| Home Assistant | Your profile → Security | A long-lived access token. Jobs like restart need an administrator |
+| State passphrase | You make it up | 16 characters or more. **Without it a backup can't be restored** |
+| The page | You make it up | 12 characters or more |
+
+The two Proxmox logins are made for you.
+
+The view logins can still read sensitive things: the OPNsense config holds password hashes, and Omada's Viewer role can read Wi-Fi passwords. The page reads those in memory, keeps only the fields listed in `app/collect.py`, and never saves the rest.
+
+### 2. Put in your settings
+
+On the Proxmox host, as root:
+
+```sh
+git clone --depth 1 --filter=blob:none --sparse https://github.com/joshua-d-miller/homelab.git
+cd homelab && git sparse-checkout set lab && cd lab
+cp config/settings.example.json config/settings.json
+nano config/settings.json
+```
+
+Change every address and name to yours. The ones that matter most:
+
+| Setting | What it is |
+|---|---|
+| `domain`, `urls` | Your domain, and where each system opens |
+| `page.host`, `page.allow_from` | The page's own name, and the address of Nginx Proxy Manager. Nothing else may connect |
+| `npm` | Its address, and the access list that new sites get |
+| `vlans`, `wifi`, `aliases` | Your VLAN numbers, Wi-Fi names and OPNsense alias names. The checks use them |
+| `health` | Container number → address and port that should answer after an update |
+| `skip_checks` | Checks that don't fit your network, such as `["minecraft", "tvs"]`. The names are in `RULES` in `app/rules.py` |
+
+### 3. Run the installer
+
+```sh
+ADDRESS=10.0.10.21/24 GATEWAY=10.0.10.1 bootstrap/install.sh
+```
+
+It creates a Debian 13 container, installs everything, makes the Proxmox logins, adds one locked-down SSH key to the host, sets up a nightly backup and asks for your logins. If container 106 is taken, add `CTID=` with a free number and change `own_id` in the settings to match. To update later, pull the new code and run it again. Your settings, lists and logins stay.
+
+### 4. First run
+
+```sh
+pct enter 106
+lab check                  # only reads. Look at anything that isn't PASS
+lab import-blocklists      # brings your blocklists into the code; changes nothing in OPNsense
+```
+
+Create a wildcard certificate for your domain once in Nginx Proxy Manager, through DNS. Then publish the page. This is the first thing that changes anything, and it can be undone:
+
+```sh
+lab job publish-site name=lab title=Lab scheme=http host=10.0.10.21 port=8080
+```
+
+Open it, sign in, and run **Jobs → Describe your network** to give the page a name and add your provider and modem to the map.
+
+## Learn from it
+
+Terraform and OpenTofu work the same way at home as they do at work, whether the thing being managed is a cloud, a firewall or an MDM. These exercises are safe on a real network, in this order.
+
+| Idea | Try it |
+|---|---|
+| **Desired state.** The code says how things should be, not the steps to get there | Read `opnsense/main.tf` beside `opnsense/sites.json`. One block covers every site in the list |
+| **Plan, then apply.** See the change before it happens | `lab opnsense plan`. It should say "No changes" |
+| **Import.** Take over something that already exists | Read the `import` block in `opnsense/main.tf`, then run `lab import-blocklists` and plan again. Your settings came in, and nothing changed |
+| **State.** What the tool believes it made | `lab opnsense state list`. The file is encrypted, and never in git |
+| **Drift.** Someone changed it by hand | Edit the description of a published site's DNS override in OPNsense. Run `lab check` and see it fail, then `lab job match-code` to put it back |
+| **Guard rails.** Some things should never be deleted by accident | Find `prevent_destroy`. Remove a policy from `blocklists.json`, plan, read the refusal, then put it back |
+| **Modules.** One recipe, many copies | Read `proxmox/container/`, then build a container with **Create a container** |
+| **Least access.** A login that can't do more than its job | The build login can only touch the Proxmox pool `terraform`. See `bootstrap/install.sh` |
+
+Not everything belongs in Terraform. Restarting Home Assistant is an action, not a state, so it's a job in `app/jobs.py`. Firewall rules, VLANs and Wi-Fi stay in their own consoles, because one mistake there can lock you out of the page that would fix it. The nightly checks watch them instead.
+
+## Make it yours
+
+These go in `config/settings.json` inside the container:
+
+| Setting | What it does |
+|---|---|
+| `"apps": {"photos": ["Photos", "Family pictures"]}` | Names and describes a website on Home |
+| `"dashboard": {"show": ["sensor.x"], "hide": ["cover.y"]}` | Adds a Home Assistant entity to House, or leaves one out |
+| `"network": {"extra": [{"name": "Garage switch", "under": "Main switch", "note": "unmanaged"}]}` | Adds something to the map that no system reports |
+| `notify`, inside `home_assistant`: `"mobile_app_my_phone"` | Where alerts go |
+
+- **Your notes** go in `app/template/as-built.html`. Keep a copy: updating the code replaces that file.
+- **A new check** is a short function in `app/rules.py`.
+- **A new job** is a function in `app/jobs.py` that returns what it will do, its steps, and how to undo each one.
+
+## Where things are
+
+| Folder | Holds |
+|---|---|
+| `opnsense/`, `proxmox/` | OpenTofu code, and the `.json` lists it reads |
+| `app/` | The page (Python standard library and PyYAML, no framework), the jobs and the checks |
+| `config/` | Your settings |
+| `remote/lab-remote` | The only commands the page may run on the Proxmox host |
+| `bootstrap/` | Installer and backup |
+| `tests/` | `python3 -m unittest discover tests` needs only Python and PyYAML |
+
+## Backup and restore
+
+Every night at 1:30 the Proxmox host copies the private repo, its history and the encrypted state to a folder in your Syncthing container, set in `bootstrap/infra-backup.sh`. Logins are left out. To rebuild:
+
+```sh
+RESTORE=infra-backup.tgz bootstrap/install.sh
+```
+
+Enter the same state passphrase when asked.
+
+## If something goes wrong
+
+- **The page doesn't load:** `pct enter 106`, then `journalctl -u lab -n 50`. It only answers through Nginx Proxy Manager.
+- **A job stopped partway:** the page shows it until you undo it or mark it as dealt with. Nothing else runs until then.
+- **A new site has the wrong certificate, or none:** Nginx Proxy Manager may have been updated without a restart, so its web server can't load new settings. `systemctl restart openresty` in its container fixes it. The certificate check looks for this.
+- **The container is gone:** nothing else depends on it. Every system keeps working and has its own console.
+- **Remove it all:** delete the container, the `lab-remote` line in `/root/.ssh/authorized_keys`, `/usr/local/sbin/lab-remote`, `/usr/local/sbin/infra-backup` and `/etc/cron.d/infra-backup`. Then delete the logins from step 1, the Proxmox users `labview` and `labbuild`, and the pool `terraform`.
+
+## Licence
+
+AGPL-3.0-or-later, like the rest of this repo. See [`LICENSE`](../LICENSE).

@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Build the infra container and everything in it.
+# Runs as: root, on the Proxmox host, from an unpacked copy of this repo. Safe to run again.
+# Usage:   bootstrap/install.sh
+#          RESTORE=infra-backup.tgz bootstrap/install.sh    rebuild from a backup
+# Options: CTID=106  ADDRESS=10.0.10.21/24  GATEWAY=10.0.10.1
+set -euo pipefail
+
+CTID="${CTID:-106}"
+ADDRESS="${ADDRESS:-10.0.10.21/24}"
+GATEWAY="${GATEWAY:-10.0.10.1}"
+RESTORE="${RESTORE:-}"
+IP="${ADDRESS%/*}"
+HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+REPO=/opt/homelab-private
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+[ -e "$HERE/config/settings.json" ] || [ -n "${RESTORE:-}" ] || pct exec "${CTID:-106}" -- test -e /opt/homelab-private/config/settings.json 2>/dev/null || { echo "First copy config/settings.example.json to config/settings.json and put your own addresses in it." >&2; exit 1; }
+command -v pct >/dev/null || { echo "Run this on the Proxmox host." >&2; exit 1; }
+if [ -n "$RESTORE" ]; then tar -tzf "$RESTORE" | grep -x homelab-private.bundle >/dev/null || { echo "$RESTORE is not an infra backup" >&2; exit 1; }; fi
+
+step() { printf '\n== %s\n' "$1"; }
+
+if pct status "$CTID" >/dev/null 2>&1; then
+    [ "$(pct config "$CTID" | awk '/^hostname:/ {print $2}')" = infra ] || { echo "ID $CTID is another container. Pick another with CTID=..." >&2; exit 1; }
+    [ -z "$RESTORE" ] || { echo "infra already exists. Delete it first to rebuild it from a backup." >&2; exit 1; }
+    step "Using the existing infra container"
+    pct status "$CTID" | grep running >/dev/null || pct start "$CTID"
+else
+    if qm status "$CTID" >/dev/null 2>&1; then echo "ID $CTID is a VM. Pick another with CTID=..." >&2; exit 1; fi
+    if ping -c 2 -W 1 "$IP" >/dev/null 2>&1; then echo "$IP already answers. Pick another with ADDRESS=..." >&2; exit 1; fi
+    step "Creating the infra container ($CTID, $ADDRESS)"
+    pveam update >/dev/null
+    # Debian publishes amd64 and arm64 templates; arm64 will not start on this host.
+    TEMPLATE="$(pveam available --section system | awk '$2 ~ /^debian-13-standard.*amd64/ {print $2}' | sort -V | tail -1)"
+    [ -n "$TEMPLATE" ] || { echo "no Debian 13 amd64 template found" >&2; exit 1; }
+    pveam list local | grep -F "$TEMPLATE" >/dev/null || pveam download local "$TEMPLATE" >/dev/null
+    pct create "$CTID" "local:vztmpl/$TEMPLATE" --hostname infra --unprivileged 1 --cores 1 --memory 512 --swap 512 \
+        --rootfs local-lvm:8 --features nesting=1 --timezone host --net0 "name=eth0,bridge=vmbr0,ip=$ADDRESS,gw=$GATEWAY" --onboot 1 >/dev/null
+    pct start "$CTID"
+fi
+for _ in $(seq 30); do pct exec "$CTID" -- getent hosts github.com >/dev/null 2>&1 && break; sleep 2; done
+pct exec "$CTID" -- getent hosts github.com >/dev/null || { echo "infra can't reach the internet" >&2; exit 1; }
+
+if ! pct exec "$CTID" -- test -d "$REPO/.git"; then
+    step "Copying the code in"
+    if [ -n "$RESTORE" ]; then
+        pct push "$CTID" "$RESTORE" /root/restore.tgz
+        pct exec "$CTID" -- sh -c 'set -e; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git >/dev/null
+            cd /root; tar -xzf restore.tgz; git clone -q homelab-private.bundle /opt/homelab-private; git -C /opt/homelab-private remote remove origin
+            mkdir -p /var/lib/lab; cp -r state runs /var/lib/lab/; [ ! -e status.json ] || cp status.json /var/lib/lab/
+            rm -rf restore.tgz homelab-private.bundle state runs status.json'
+    else
+        tar -C "$HERE" --exclude=.git --exclude=.terraform --exclude='*.tfstate*' -cf "$TMP/repo.tar" .
+        pct push "$CTID" "$TMP/repo.tar" /root/repo.tar
+        pct exec "$CTID" -- sh -c "mkdir -p $REPO && tar -C $REPO --no-same-owner -xf /root/repo.tar && rm /root/repo.tar"
+    fi
+else
+    step "Updating the code (your settings, lists and logins stay)"
+    if [ -e "$HERE/config/settings.json" ]; then
+        # Settings that are new in this version are added. Ones you already have are never changed.
+        pct push "$CTID" "$HERE/config/settings.json" /root/new-settings.json
+        pct exec "$CTID" -- python3 -c '
+import json
+path = "/opt/homelab-private/config/settings.json"
+old, new = json.load(open(path)), json.load(open("/root/new-settings.json"))
+more = {k: v for k, v in new.items() if k not in old}
+if more:
+    text = json.dumps({**old, **more}, indent=2, ensure_ascii=False) + "\n"
+    open(path, "w").write(text)
+    print("New settings: " + ", ".join(more))'
+        pct exec "$CTID" -- rm /root/new-settings.json
+    fi
+    tar -C "$HERE" --exclude=.git --exclude=.terraform --exclude='*.tfstate*' --exclude=./config/settings.json --exclude='./opnsense/*.json' \
+        --exclude=./proxmox/containers.json --exclude=./facts --exclude=./dashboards -cf "$TMP/repo.tar" .
+    pct push "$CTID" "$TMP/repo.tar" /root/repo.tar
+    # The lock waits for a running job.
+    pct exec "$CTID" -- flock -w 1200 /var/lib/lab/lock sh -c "tar -C $REPO --no-same-owner -xf /root/repo.tar && rm /root/repo.tar"
+fi
+
+step "Installing inside infra (a few minutes)"
+pct exec "$CTID" -- bash "$REPO/bootstrap/setup.sh"
+
+step "Installing the helper on this host"
+command -v python3 >/dev/null || apt-get install -y -qq python3 >/dev/null
+sed "s/\"LAB_CTID\", \"106\"/\"LAB_CTID\", \"$CTID\"/" "$HERE/remote/lab-remote" > "$TMP/lab-remote"
+install -m 755 "$TMP/lab-remote" /usr/local/sbin/lab-remote
+KEY="$(pct exec "$CTID" -- cat /var/lib/lab/ssh/id_ed25519.pub)"
+KEYS=/root/.ssh/authorized_keys
+mkdir -p /root/.ssh; touch "$KEYS"
+grep -v 'command="/usr/local/sbin/lab-remote"' "$KEYS" > "$TMP/keys" || true
+echo "command=\"/usr/local/sbin/lab-remote\",from=\"$IP\",restrict $KEY" >> "$TMP/keys"
+cat "$TMP/keys" > "$KEYS"   # written in place: on Proxmox this file is a link into /etc/pve
+
+step "Creating the Proxmox logins"
+pvesh get /pools/terraform >/dev/null 2>&1 || pvesh create /pools --poolid terraform --comment "Containers the lab page builds"
+for user in labview labbuild; do pveum user list --output-format json | grep "\"$user@pve\"" >/dev/null || pveum user add "$user@pve" --comment "Lab page"; done
+pveum acl modify / --users labview@pve,labbuild@pve --roles PVEAuditor
+pveum acl modify /pool/terraform --users labbuild@pve --roles PVEVMAdmin,PVEPoolUser
+pveum acl modify /storage/local-lvm --users labbuild@pve --roles PVEDatastoreUser
+pveum acl modify /storage/local --users labbuild@pve --roles PVEDatastoreUser
+pveum acl modify /sdn/zones/localnetwork/vmbr0 --users labbuild@pve --roles PVESDNUser
+if ! pct exec "$CTID" -- grep -qs proxmox_build_token /etc/lab/secrets.json; then
+    token() {
+        pveum user token remove "$1@pve" lab >/dev/null 2>&1 || true
+        pveum user token add "$1@pve" lab --privsep 0 --output-format json | python3 -c 'import json,sys; t=json.load(sys.stdin); print(t["full-tokenid"]+"="+t["value"],end="")'
+    }
+    printf '{"proxmox_view_token": "%s", "proxmox_build_token": "%s"}' "$(token labview)" "$(token labbuild)" | pct exec "$CTID" -- lab setup --stdin
+fi
+
+step "Setting up the backup (every night at 1:30, before Restic)"
+install -m 755 "$HERE/bootstrap/infra-backup.sh" /usr/local/sbin/infra-backup
+echo "30 1 * * * root CTID=$CTID /usr/local/sbin/infra-backup" > /etc/cron.d/infra-backup
+
+step "Your logins"
+if pct exec "$CTID" -- grep -qs state_passphrase /etc/lab/secrets.json; then echo "Already saved. To change one: pct exec $CTID -- lab setup"
+elif [ -t 0 ]; then pct exec "$CTID" -- lab setup; else echo "Skipped (no terminal). Run: pct exec $CTID -- lab setup"; fi
+
+cat <<TXT
+
+infra is running at $IP. Next, in this window:
+  pct enter $CTID
+  lab check
+Then follow "First run" in the README.
+TXT

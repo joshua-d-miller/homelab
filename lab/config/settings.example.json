@@ -1,0 +1,92 @@
+{
+  "title": "My Homelab",
+  "domain": "example.net",
+  "urls": {
+    "opnsense": "https://firewall.example.net",
+    "omada": "https://omada.example.net",
+    "proxmox": "https://proxmox.example.net",
+    "npm": "https://proxymanager.example.net",
+    "home_assistant": "https://ha.example.net",
+    "minecraft": "https://mcaccess.example.net",
+    "homepage": "https://home.example.net"
+  },
+  "page": {
+    "listen": "0.0.0.0:8080",
+    "allow_from": [
+      "10.0.10.13"
+    ],
+    "host": "lab.example.net"
+  },
+  "npm": {
+    "address": "10.0.10.13",
+    "https": "10.0.10.13:443",
+    "access_list": "Home IP"
+  },
+  "proxmox_host": "10.0.10.5",
+  "vlans": {
+    "iot": 20,
+    "guest": 30,
+    "work": 40
+  },
+  "wifi": {
+    "main": "HomeWiFi",
+    "iot": "HomeWiFi-IoT"
+  },
+  "aliases": {
+    "tvs": "Home_TVs",
+    "internal": "Internal_All",
+    "minecraft_ports": "MC_Game_Port"
+  },
+  "minecraft_address": "10.0.10.15",
+  "guest_dns": [
+    "fd12:3456:30::1"
+  ],
+  "ha_addresses": [
+    "10.0.10.20/32",
+    "10.0.20.20/32"
+  ],
+  "home_assistant": {
+    "update": "update.home_assistant_core_update",
+    "notify": "",
+    "restore_tested": "",
+    "tvs": [
+      "media_player.living_room_tv"
+    ]
+  },
+  "proxmox": {
+    "node": "",
+    "own_id": 106,
+    "pool": "terraform",
+    "disk_storage": "local-lvm",
+    "template_storage": "local",
+    "bridge": "vmbr0",
+    "max_memory_percent": 85
+  },
+  "health": {
+    "104": "10.0.10.18:53",
+    "201": "10.0.10.13:81",
+    "202": "10.0.10.15:8443",
+    "204": "10.0.10.14:8384",
+    "206": "10.0.10.17:3000"
+  },
+  "apps": {
+    "photos": [
+      "Photos",
+      "Family pictures"
+    ]
+  },
+  "network": {
+    "provider": "",
+    "modem": "",
+    "modem_mode": "bridge",
+    "extra": []
+  },
+  "minecraft_worlds": {
+    "Survival": 19132
+  },
+  "skip_checks": [],
+  "dashboard": {
+    "show": [],
+    "hide": []
+  }
+}

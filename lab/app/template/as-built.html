@@ -1,0 +1,231 @@
+<!-- Your own notes. Write inside any section and it appears under that section's live tables, folded away.
+     Keep the ids: app/page.py fills them. New sections need a link in the list at the top; put how-to ones in GUIDES in app/page.py. -->
+<title>Homelab</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Sans+Condensed:wght@600;700&display=swap">
+<style>
+/* Layout: rack-label reference sheet — sticky section index on the left, dense spec panels on the right, VLAN colors carried as patch-cable stripes */
+:root {
+  --bg: #0f1418;
+  --surface: #161d23;
+  --surface-2: #1c252c;
+  --line: #2a3640;
+  --fg: #d8e1e7;
+  --muted: #8395a3;
+  --accent: #4fb3c8;
+  --ok: #5cc28f;
+  --warn: #e0a84a;
+  --bad: #e36a6a;
+  --v10: #4fa3e0;
+  --v20: #e39a3b;
+  --v30: #a68be6;
+  --v40: #6f8291;
+  --code-bg: #0b1013;
+  --f-display: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  color-scheme: dark;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #f3f5f6; --surface: #ffffff; --surface-2: #eef2f4; --line: #d3dbe0;
+    --fg: #1b252c; --muted: #5a6b77; --accent: #1f7f94;
+    --ok: #23864f; --warn: #a86a10; --bad: #b83737;
+    --v10: #1f6fb0; --v20: #b8680f; --v30: #6a4fc0; --v40: #56656f;
+    --code-bg: #eef2f4; color-scheme: light;
+  }
+}
+:root[data-theme="light"] {
+  --bg: #f3f5f6; --surface: #ffffff; --surface-2: #eef2f4; --line: #d3dbe0;
+  --fg: #1b252c; --muted: #5a6b77; --accent: #1f7f94;
+  --ok: #23864f; --warn: #a86a10; --bad: #b83737;
+  --v10: #1f6fb0; --v20: #b8680f; --v30: #6a4fc0; --v40: #56656f;
+  --code-bg: #eef2f4; color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg);
+  font-family: var(--f-body); font-size: 15px; line-height: 1.55;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 28px 64px;
+}
+a { color: var(--accent); }
+.shell { max-width: 1120px; margin: 0 auto; display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 36px; }
+@media (max-width: 860px) { .shell { grid-template-columns: minmax(0, 1fr); gap: 20px; } }
+
+/* index */
+.index { position: sticky; top: calc(env(safe-area-inset-top, 0px) + 20px); align-self: start; display: flex; flex-direction: column; gap: 2px; }
+.index .lbl { font-family: var(--f-mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+.index a { font-size: 13.5px; color: var(--muted); text-decoration: none; padding: 4px 10px; border-left: 2px solid var(--line); }
+.index a:hover, .index a:focus-visible { color: var(--fg); border-left-color: var(--accent); outline: none; }
+@media (max-width: 860px) {
+  .index { position: static; flex-direction: row; flex-wrap: wrap; gap: 6px; }
+  .index .lbl { width: 100%; margin-bottom: 0; }
+  .index a { border: 1px solid var(--line); border-radius: 4px; padding: 3px 9px; font-size: 12.5px; }
+}
+
+main { min-width: 0; display: flex; flex-direction: column; gap: 44px; }
+
+/* header */
+.masthead { display: flex; flex-direction: column; gap: 10px; padding-bottom: 22px; border-bottom: 1px solid var(--line); }
+.masthead .tag { font-family: var(--f-mono); font-size: 12px; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.masthead h1 { font-family: var(--f-display); font-weight: 700; font-size: clamp(30px, 5vw, 44px); line-height: 1.05; margin: 0; letter-spacing: .01em; text-wrap: balance; }
+.masthead p { margin: 0; color: var(--muted); max-width: 68ch; }
+.stripes { display: flex; gap: 4px; }
+.stripes span { height: 5px; flex: 1; border-radius: 2px; }
+
+section { display: flex; flex-direction: column; gap: 14px; scroll-margin-top: 20px; }
+h2 { font-family: var(--f-display); font-size: 24px; font-weight: 700; margin: 0; letter-spacing: .01em; display: flex; align-items: baseline; gap: 12px; text-wrap: balance; }
+h2 small { font-family: var(--f-mono); font-size: 12px; font-weight: 400; color: var(--muted); letter-spacing: .04em; }
+h3 { font-size: 15px; font-weight: 600; margin: 0; }
+p { margin: 0; max-width: 72ch; }
+.lead { color: var(--muted); }
+
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.panel h3 { font-family: var(--f-mono); font-size: 11.5px; font-weight: 500; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+
+dl.kv { margin: 0; display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; font-size: 14px; }
+dl.kv dt { color: var(--muted); font-family: var(--f-mono); font-size: 12.5px; padding-top: 1px; }
+dl.kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+
+.mono, code { font-family: var(--f-mono); font-size: 0.92em; }
+code { background: var(--surface-2); padding: 1px 5px; border-radius: 3px; }
+
+.tbl { overflow-x: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+table { border-collapse: collapse; width: 100%; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+th { text-align: left; font-family: var(--f-mono); font-weight: 500; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); padding: 9px 12px; border-bottom: 1px solid var(--line); background: var(--surface-2); white-space: nowrap; }
+td { padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+tr:last-child td { border-bottom: 0; }
+td.mono { white-space: nowrap; }
+
+.vl { display: inline-flex; align-items: center; gap: 6px; font-family: var(--f-mono); font-size: 12px; white-space: nowrap; }
+.vl::before { content: ""; width: 10px; height: 10px; border-radius: 2px; background: currentColor; }
+.vl.v10 { color: var(--v10); } .vl.v20 { color: var(--v20); } .vl.v30 { color: var(--v30); } .vl.v40 { color: var(--v40); }
+
+.pill { font-family: var(--f-mono); font-size: 11px; letter-spacing: .04em; padding: 1px 7px; border-radius: 10px; border: 1px solid currentColor; white-space: nowrap; }
+.pill.ok { color: var(--ok); } .pill.warn { color: var(--warn); } .pill.bad { color: var(--bad); } .pill.dim { color: var(--muted); }
+.pass { color: var(--ok); font-weight: 600; } .block { color: var(--bad); font-weight: 600; } .off { color: var(--muted); }
+
+.callout { border: 1px solid var(--line); border-left: 3px solid var(--accent); background: var(--surface); border-radius: 0 6px 6px 0; padding: 12px 16px; font-size: 14px; display: flex; flex-direction: column; gap: 4px; }
+.callout.warn { border-left-color: var(--warn); }
+.callout.bad { border-left-color: var(--bad); }
+.callout.ok { border-left-color: var(--ok); }
+.callout b.k { font-family: var(--f-mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+
+pre { margin: 0; background: var(--code-bg); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px; overflow-x: auto; font-family: var(--f-mono); font-size: 12.5px; line-height: 1.7; color: var(--fg); }
+pre .c { color: var(--muted); }
+
+.topo { font-family: var(--f-mono); font-size: 12.5px; line-height: 1.75; white-space: pre; }
+.topo .h { color: var(--accent); } .topo .w { color: var(--warn); } .topo .m { color: var(--muted); }
+
+ol.steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; max-width: 76ch; }
+ol.steps li::marker { font-family: var(--f-mono); color: var(--muted); }
+ul.plain { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; font-size: 14px; }
+
+.runbook { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.runbook header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
+.runbook .when { font-size: 13px; color: var(--muted); }
+
+.gotcha { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.gotcha:last-child { border-bottom: 0; }
+.gotcha h3 { font-size: 14.5px; }
+.gotcha p { font-size: 14px; color: var(--muted); }
+
+.changes { display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.changes div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 12px; }
+.changes .d { font-family: var(--f-mono); font-size: 12.5px; color: var(--muted); }
+
+footer { color: var(--muted); font-size: 13px; border-top: 1px solid var(--line); padding-top: 16px; }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+html { scroll-behavior: smooth; }
+</style>
+<div class="shell">
+<nav class="index" aria-label="Sections">
+  <span class="lbl">Sections</span>
+  <a href="#topology">Topology</a>
+  <a href="#proxmox">Proxmox</a>
+  <a href="#addressing">Addressing</a>
+  <a href="#wifi">Wi-Fi &amp; APs</a>
+  <a href="#radius">RADIUS</a>
+  <a href="#firewall">Firewall</a>
+  <a href="#dns">DNS</a>
+  <a href="#smarthome">Smart home</a>
+  <a href="#services">Services</a>
+  <a href="#backups">Backups</a>
+  <a href="#changes">What changed</a>
+  <a href="#runbooks">Runbooks</a>
+  <a href="#gotchas">Gotchas</a>
+</nav>
+<main>
+<header class="masthead"></header>
+<section id="topology">
+  <h2>Topology</h2>
+  
+</section>
+
+<section id="proxmox">
+  <h2>Proxmox</h2>
+  
+</section>
+
+<section id="addressing">
+  <h2>Addressing</h2>
+  
+</section>
+
+<section id="wifi">
+  <h2>Wi-Fi &amp; APs</h2>
+  
+</section>
+
+<section id="radius">
+  <h2>RADIUS</h2>
+  
+</section>
+
+<section id="firewall">
+  <h2>Firewall</h2>
+  
+</section>
+
+<section id="dns">
+  <h2>DNS</h2>
+  
+</section>
+
+<section id="smarthome">
+  <h2>Smart home</h2>
+  
+</section>
+
+<section id="services">
+  <h2>Services</h2>
+  
+</section>
+
+<section id="backups">
+  <h2>Backups</h2>
+  
+</section>
+
+<section id="changes">
+  <h2>What changed</h2>
+  
+</section>
+
+<section id="runbooks">
+  <h2>Runbooks</h2>
+  <div class="runbook"><header><h3>Restore Home Assistant</h3><span class="when">An example. Replace it with your own.</span></header>
+    <ol class="steps"><li>Start the new VM.</li><li>Upload the latest backup on the welcome screen.</li><li>Enter the backup encryption key.</li></ol></div>
+</section>
+
+<section id="gotchas">
+  <h2>Gotchas</h2>
+  <div class="gotcha"><h3>Restart Home Assistant instead of reloading the HomeKit bridge</h3><p>An example. Write down the things that cost you an evening.</p></div>
+</section>
+
+</main>
+</div>

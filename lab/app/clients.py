@@ -1,0 +1,229 @@
+"""Talks to OPNsense, Omada, Proxmox, Nginx Proxy Manager, Home Assistant and the helper on other machines."""
+import base64, http.client, json, os, socket, ssl, struct, subprocess, urllib.error, urllib.parse, urllib.request
+
+
+class ApiError(Exception):
+    """Something the person can act on. Never holds a secret."""
+
+
+class NotSetUp(ApiError):
+    pass
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):  # a redirect would carry the login to another address
+        return None
+
+
+_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+
+
+def request(name, method, url, headers=None, body=None, timeout=30, raw=False):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers=dict(headers or {}))
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with _opener.open(req, timeout=timeout) as r:
+            out = r.read()
+    except urllib.error.HTTPError as e:
+        why = {401: "refused the login", 403: "refused access"}.get(e.code, f"answered with error {e.code}")
+        detail = ""
+        try:
+            got = json.loads(e.read(4000))
+            detail = got.get("message") or (got.get("error") or {}).get("message") or json.dumps(got.get("errors") or "")
+        except Exception:
+            pass
+        err = ApiError(f"{name} {why}" + (f": {detail}"[:300] if detail not in ("", '""') else ""))
+        err.code = e.code
+        raise err from None
+    except (OSError, http.client.HTTPException) as e:
+        raise ApiError(f"{name} could not be reached: {getattr(e, 'reason', e)}") from None
+    if raw:
+        return out
+    try:
+        return json.loads(out) if out.strip() else None
+    except ValueError:
+        raise ApiError(f"{name} did not answer with data (a sign-in page or an error page?)") from None
+
+
+def need(secrets, *names):
+    missing = [n for n in names if not secrets.get(n)]
+    if missing:
+        raise NotSetUp("not set up yet: run 'lab setup' and add " + ", ".join(missing))
+    return [secrets[n] for n in names]
+
+
+class OPNsense:
+    def __init__(self, settings, secrets, kind):  # kind: view (reads the config) or jobs (makes changes)
+        self.url = settings["urls"]["opnsense"]
+        key, secret = need(secrets, f"opnsense_{kind}_key", f"opnsense_{kind}_secret")
+        self.headers = {"Authorization": "Basic " + base64.b64encode(f"{key}:{secret}".encode()).decode()}
+
+    def config_xml(self):
+        out = request("OPNsense", "GET", self.url + "/api/core/backup/download/this", self.headers, raw=True)
+        if b"<opnsense>" not in out[:4000]:
+            raise ApiError("OPNsense did not return its config. Check the view user's two privileges")
+        return out
+
+    def call(self, path, body=None):
+        return request("OPNsense", "GET" if body is None else "POST", f"{self.url}/api/{path}", self.headers, body, 120)
+
+    def save(self, path, body):
+        r = self.call(path, body)
+        if (r or {}).get("result") not in ("saved", "deleted"):
+            raise ApiError(f"OPNsense did not save it: {json.dumps((r or {}).get('validations') or r)[:300]}")
+        return r
+
+
+class Omada:
+    def __init__(self, settings, secrets):
+        self.url = settings["urls"]["omada"]
+        cid, client, secret = need(secrets, "omada_id", "omada_client_id", "omada_client_secret")
+        self.base, self.headers = f"/openapi/v1/{cid}", {}
+        r = self._call("POST", "/openapi/authorize/token?grant_type=client_credentials",
+                       {"omadacId": cid, "client_id": client, "client_secret": secret})
+        self.headers = {"Authorization": "AccessToken=" + r["accessToken"]}
+        sites = self.pages("/sites")
+        if len(sites) != 1:
+            raise ApiError(f"expected one Omada site, found {len(sites)}")
+        self.site = f"/sites/{sites[0]['siteId']}"
+
+    def _call(self, method, path, body=None):
+        r = request("Omada", method, self.url + path, self.headers, body)
+        if not isinstance(r, dict) or r.get("errorCode") != 0:
+            raise ApiError(f"Omada said: {(r or {}).get('msg', 'no answer')}")
+        return r["result"]
+
+    def get(self, path):
+        return self._call("GET", self.base + path)
+
+    def pages(self, path):
+        rows, page = [], 1
+        while True:
+            r = self.get(f"{path}?page={page}&pageSize=100")
+            rows += r["data"]
+            if not r["data"] or len(rows) >= r["totalRows"]:
+                return rows
+            page += 1
+
+
+class Proxmox:
+    def __init__(self, settings, secrets):
+        self.url = settings["urls"]["proxmox"]
+        self.headers = {"Authorization": "PVEAPIToken=" + need(secrets, "proxmox_view_token")[0]}
+
+    def get(self, path):
+        return request("Proxmox", "GET", f"{self.url}/api2/json{path}", self.headers)["data"]
+
+
+class NPM:
+    def __init__(self, settings, secrets):
+        self.url = settings["urls"]["npm"] + "/api"
+        email, password = need(secrets, "npm_email", "npm_password")
+        r = request("Nginx Proxy Manager", "POST", self.url + "/tokens", body={"identity": email, "secret": password})
+        if not r.get("token"):
+            raise ApiError("Nginx Proxy Manager wants a second sign-in step. Turn off 2FA for the lab user")
+        self.headers = {"Authorization": "Bearer " + r["token"]}
+
+    def call(self, method, path, body=None):
+        return request("Nginx Proxy Manager", method, f"{self.url}/nginx/{path}", self.headers, body, 60)
+
+
+class HomeAssistant:
+    def __init__(self, settings, secrets):
+        self.url = settings["urls"]["home_assistant"]
+        self.token = need(secrets, "ha_token")[0]
+        self.headers = {"Authorization": "Bearer " + self.token}
+
+    def get(self, path, raw=False):
+        return request("Home Assistant", "GET", self.url + path, self.headers, raw=raw)
+
+    def service(self, name, data, timeout=60):
+        return request("Home Assistant", "POST", f"{self.url}/api/services/{name}", self.headers, data, timeout)
+
+    def ws(self, *commands):
+        """Send WebSocket commands one after another and return their results."""
+        try:
+            return self._ws(commands)
+        except (OSError, http.client.HTTPException, struct.error) as e:
+            raise ApiError(f"Home Assistant could not be reached: {e}") from None
+
+    def _ws(self, commands):
+        u = urllib.parse.urlsplit(self.url)
+        tls = u.scheme == "https"
+        sock = socket.create_connection((u.hostname, u.port or (443 if tls else 80)), 30)
+        if tls:
+            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=u.hostname)
+        with sock:
+            key = base64.b64encode(os.urandom(16)).decode()
+            sock.sendall((f"GET /api/websocket HTTP/1.1\r\nHost: {u.netloc}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                          f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+            f = sock.makefile("rb")
+            if b" 101 " not in f.readline():
+                raise ApiError("Home Assistant refused the live connection (is WebSocket support on in NPM?)")
+            while f.readline().strip():
+                pass
+
+            def frame(op, data):
+                n, mask = len(data), os.urandom(4)
+                size = bytes([128 | n]) if n < 126 else b"\xfe" + struct.pack(">H", n) if n < 65536 else b"\xff" + struct.pack(">Q", n)
+                pad = mask * (n // 4 + 1)
+                sock.sendall(bytes([128 | op]) + size + mask + bytes(a ^ b for a, b in zip(data, pad)))
+
+            def read(n):
+                data = f.read(n)
+                if len(data) != n:
+                    raise ConnectionError("the connection closed early")
+                return data
+
+            def receive():
+                text = b""
+                while True:
+                    a, b = read(2)
+                    n = b & 127
+                    n = struct.unpack(">H", read(2))[0] if n == 126 else struct.unpack(">Q", read(8))[0] if n == 127 else n
+                    data, op = read(n), a & 15
+                    if op == 9:
+                        frame(10, data)
+                    elif op == 8:
+                        raise ConnectionError("Home Assistant closed the connection")
+                    elif op in (0, 1):
+                        text += data
+                        if a & 128:
+                            return json.loads(text)
+
+            receive()
+            frame(1, json.dumps({"type": "auth", "access_token": self.token}).encode())
+            if receive().get("type") != "auth_ok":
+                raise ApiError("Home Assistant refused the token")
+            results = []
+            for i, command in enumerate(commands, 1):
+                frame(1, json.dumps({"id": i, **command}).encode())
+                while True:
+                    r = receive()
+                    if r.get("id") == i and r.get("type") == "result":
+                        break
+                if not r["success"]:
+                    raise ApiError(f"Home Assistant said: {r['error'].get('message')}")
+                results.append(r["result"])
+            return results
+
+
+class Remote:
+    """Runs one of the few commands remote/lab-remote allows. It lives on the Proxmox host and reaches into the containers."""
+
+    def __init__(self, settings, state_dir):
+        self.host, self.dir = settings["proxmox_host"], state_dir
+
+    def run(self, where, command, stdin="", timeout=120):
+        cmd = [os.environ.get("LAB_SSH", "ssh"), "-i", f"{self.dir}/ssh/id_ed25519", "-o", "BatchMode=yes",
+               "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={self.dir}/ssh/known_hosts",
+               "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=30", f"root@{self.host}", f"{where} {command}"]
+        try:
+            r = subprocess.run(cmd, input=stdin, text=True, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise ApiError(f"'{command}' on {where} took longer than {timeout // 60} minutes") from None
+        if r.returncode:
+            raise ApiError(f"'{command}' on {where} failed: {(r.stderr or r.stdout).strip()[-400:]}")
+        return r.stdout

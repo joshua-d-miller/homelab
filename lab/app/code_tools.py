@@ -1,0 +1,99 @@
+"""Changes settings through OpenTofu: edit a list, plan, check the plan does only what was asked, apply."""
+import json, os, pathlib, subprocess, tempfile
+
+from clients import ApiError
+
+
+class Code:
+    def __init__(self, root, state, settings, secrets):
+        self.root, self.state, self.settings, self.secrets = pathlib.Path(root), pathlib.Path(state), settings, secrets
+
+    def env(self, part):
+        s = self.secrets
+        login = {"opnsense": {"OPNSENSE_URI": self.settings["urls"]["opnsense"], "OPNSENSE_API_KEY": s.get("opnsense_jobs_key", ""),
+                              "OPNSENSE_API_SECRET": s.get("opnsense_jobs_secret", "")},
+                 "proxmox": {"PROXMOX_VE_ENDPOINT": self.settings["urls"]["proxmox"], "PROXMOX_VE_API_TOKEN": s.get("proxmox_build_token", "")}}
+        if not s.get("state_passphrase") or not all(login[part].values()):
+            raise ApiError(f"the {part} login for changes is not set up yet: run 'lab setup'")
+        return {**os.environ, **login[part], "TF_VAR_state_passphrase": s["state_passphrase"], "TF_IN_AUTOMATION": "1"}
+
+    def tofu(self, part, *args, ok=(0,), timeout=900):
+        r = subprocess.run(["tofu", f"-chdir={self.root / part}", *args], env=self.env(part), text=True, capture_output=True, timeout=timeout)
+        if r.returncode not in ok:
+            lines = [l.strip("│╷╵ ") for l in r.stderr.splitlines()]
+            raise ApiError("OpenTofu stopped: " + " ".join(l for l in lines if l)[:900])
+        return r
+
+    def read(self, file):
+        return json.loads((self.root / file).read_text())
+
+    def write(self, file, data):
+        path = self.root / file
+        with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
+            json.dump(data, f, indent=2, sort_keys=True)
+            f.write("\n")
+        os.chmod(f.name, 0o644)
+        os.replace(f.name, path)
+
+    def plan(self, part, edits=None, expect=None):
+        """Plan with the edited files, then put them back. expect: {address: action}; None accepts anything."""
+        edits = edits or {}
+        before = {f: self.read(f) for f in edits}
+        (self.state / "plans").mkdir(mode=0o700, exist_ok=True)
+        fd, file = tempfile.mkstemp(dir=self.state / "plans", suffix=".tfplan")
+        os.close(fd)
+        try:
+            for f, data in edits.items():
+                self.write(f, data)
+            self.tofu(part, "plan", "-input=false", "-no-color", f"-out={file}")
+            shown = json.loads(self.tofu(part, "show", "-json", file).stdout)
+            text = self.tofu(part, "show", "-no-color", file).stdout
+        except BaseException:
+            os.unlink(file)
+            raise
+        finally:
+            for f, data in before.items():
+                self.write(f, data)
+        changes = {c["address"]: "+".join(c["change"]["actions"]) for c in shown.get("resource_changes", [])
+                   if c["change"]["actions"] not in (["no-op"], ["read"])}
+        plan = Plan(self, part, file, edits, before, changes, text.strip())
+        if expect is not None and changes != expect:
+            plan.discard()
+            extra = [f"{v} {k}" for k, v in changes.items() if expect.get(k) != v]
+            raise ApiError("this would also change something you didn't ask for (" + ", ".join(extra) + "). Something was probably "
+                           "changed outside the code. Run 'Match OPNsense to the code' first" if extra else
+                           "OpenTofu sees nothing to change, so this may already be done")
+        return plan
+
+    def differs(self, part):
+        return self.tofu(part, "plan", "-input=false", "-no-color", "-lock=false", "-detailed-exitcode", ok=(0, 2)).returncode == 2
+
+
+class Plan:
+    def __init__(self, code, part, file, edits, before, changes, text):
+        self.code, self.part, self.file, self.edits, self.before, self.changes, self.text = code, part, file, edits, before, changes, text
+
+    def apply(self):
+        if any(self.code.read(f) != data for f, data in self.before.items()):
+            raise ApiError("the code was edited after the preview. Preview it again")
+        for f, data in self.edits.items():  # a saved plan still reads these files when it is applied
+            self.code.write(f, data)
+        try:
+            self.code.tofu(self.part, "apply", "-input=false", "-no-color", self.file)
+        except BaseException:
+            for f, data in self.before.items():
+                self.code.write(f, data)
+            raise
+        self.discard()
+        return ", ".join(f"{v} {k}" for k, v in self.changes.items())
+
+    def undo(self):
+        """Apply the lists as they were. Covers a failed apply too, which may have done part of the work."""
+        plan = self.code.plan(self.part, self.before)
+        if set(plan.changes) - set(self.changes):
+            plan.discard()
+            raise ApiError("undoing would change more than this job did, so nothing was undone")
+        plan.apply()
+
+    def discard(self):
+        pathlib.Path(self.file).unlink(missing_ok=True)

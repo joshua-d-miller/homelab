@@ -1,0 +1,9 @@
+#!/bin/sh
+# Runs the lab as its own user. Only "setup" needs root, to write the logins.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin   # "pct exec" leaves out /usr/local
+APP="$(dirname "$(readlink -f "$0")")/../app"
+cd /   # the lab user may not be allowed into the folder this was started from
+if [ "$(id -u)" = 0 ] && [ "${1:-}" != setup ] && [ -z "${LAB_ROOT:-}" ]; then
+    exec runuser -u lab -- "$0" "$@"
+fi
+exec python3 -B "$APP/cli.py" "$@"

@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the homelab every night, before the backups start
+
+[Timer]
+OnCalendar=*-*-* 00:40
+Persistent=true
+
+[Install]
+WantedBy=timers.target
