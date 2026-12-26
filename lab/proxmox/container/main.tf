@@ -24,7 +24,8 @@ variable "settings" {
     storage   = string
     bridge    = string
     pool      = string
-    ssh_key   = string
+    ssh_key   = string                  # "" for none
+    console   = optional(string, "tty") # "shell" opens in Proxmox without a second login
   })
 }
 
@@ -72,11 +73,19 @@ resource "proxmox_virtual_environment_container" "this" {
     }
 
     user_account {
-      keys = [var.settings.ssh_key]
+      keys = compact([var.settings.ssh_key])
     }
+  }
+
+  console {
+    type = var.settings.console
   }
 
   features {
     nesting = true
+  }
+
+  lifecycle {
+    ignore_changes = [description] # Proxmox adds a line ending, which would look like a change every time
   }
 }

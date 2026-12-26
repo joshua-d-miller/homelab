@@ -2,6 +2,7 @@
 import collections, hashlib, hmac, http.server, json, re, secrets, threading, time, traceback, urllib.parse
 
 import jobs, live, page
+from clients import ApiError
 from lab import Busy, Lab, ROOT
 
 APP = ROOT / "app"
@@ -150,6 +151,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/check":
                 self.lab.check_later()
                 return self.send(200, {})
+            if path == "/api/lights/off":
+                live.lights_off(self.lab.settings, self.lab.secrets, body.get("lights"))
+                return self.send(200, {})
             if path == "/api/apply":
                 return self.send(200, {"run": self.lab.start(str(body.get("key", "")))})
             m = re.fullmatch(r"/api/jobs/([a-z-]+)", path)
@@ -160,7 +164,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 getattr(self.lab, m[2])(m[1])
                 return self.send(200, {})
             self.send(404, {"error": "Not found"})
-        except (jobs.Stop, Busy) as x:
+        except (jobs.Stop, Busy, ApiError) as x:
             self.send(409, {"error": str(x)})
 
 

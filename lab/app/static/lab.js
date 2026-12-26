@@ -68,12 +68,13 @@ function showStatus() {
     el("div", {className: "row"}, el("button", {type: "button", className: "quiet", onclick: () => watch(open.id)}, "Show it")))] : []));
 }
 
-const COMMON = ["unblock", "add-device", "update-container", "update-ha"];
+const COMMON = ["unblock", "add-device", "create-container", "update-container", "update-ha"];
 const JOB_ICONS = {"update-ha": "refresh-cw", "restore-tested": "clipboard-check", "fix-no-response": "wrench", "fix-tv": "tv", "publish-dashboard": "upload", "add-device": "plus", "add-meross": "plus",
   "pin-meross": "pin", "rename-device": "tag", "publish-site": "globe", "remove-site": "trash-2", "use-wildcard": "badge-check", unblock: "lock-open", "block-again": "shield", "remove-list": "list-x",
   "match-code": "git-compare", describe: "network", "update-container": "refresh-cw", "create-container": "box", "delete-container": "trash-2"};
 const jobText = (title, about) => el("span", {}, title, el("small", {}, about));
 const jobButton = (j) => el("button", {type: "button", className: "job", disabled: !!j.unavailable, onclick: () => openJob(j)}, icon(JOB_ICONS[j.id] || "wrench"), jobText(j.title, j.unavailable || j.about));
+const shells = () => el("a", {className: "job", href: "#proxmox"}, icon("square-terminal"), jobText("Open a shell", "Pick a container. Opens in Proxmox."));
 const approve = () => state.minecraft && el("a", {className: "job", href: state.minecraft}, icon("user-check"), jobText("Approve a player", "Opens the Minecraft approval page."));
 
 function showJobs() {
@@ -81,7 +82,7 @@ function showJobs() {
   for (const j of state.jobs) areas.set(j.area, [...(areas.get(j.area) || []), j]);
   const groups = [...areas].map(([area, list]) => el("div", {}, el("h3", {}, area), list.map(jobButton)));
   if (state.minecraft) groups.push(el("div", {}, el("h3", {}, "Minecraft"), approve()));
-  $("common").replaceChildren(...COMMON.map((id) => state.jobs.find((j) => j.id === id)).filter(Boolean).map(jobButton), approve(), el("a", {className: "more", href: "#jobs"}, "All jobs"));
+  $("common").replaceChildren(...COMMON.map((id) => state.jobs.find((j) => j.id === id)).filter(Boolean).map(jobButton), shells(), approve(), el("a", {className: "more", href: "#jobs"}, "All jobs"));
   $("job-list").replaceChildren(...groups);
   $("runs").replaceChildren(...(state.runs.length ? [el("ul", {className: "checks"}, state.runs.map((r) =>
     el("li", {}, pill(r.state), el("span", {}, el("b", {}, r.title), `${time(r.at)}. ${r.lines[0] || ""}`))))] : [el("p", {className: "lead"}, "No jobs have run yet.")]));
@@ -139,6 +140,41 @@ function showApps(p) {
 }
 
 const said = (s) => s.charAt(0).toUpperCase() + s.slice(1).replaceAll("_", " ");
+const since = (t) => {
+  const minutes = Math.max(0, Math.round((Date.now() - new Date(t)) / 60000));
+  return minutes < 60 ? `${minutes} min` : minutes < 2880 ? many(Math.round(minutes / 60), "hour") : many(Math.round(minutes / 1440), "day");
+};
+const fold = (id, title, look, ...inside) => el("details", {className: "fold " + look, open: opened.has(id), ontoggle: (e) => opened[e.target.open ? "add" : "delete"](id)}, el("summary", {}, title), ...inside);
+
+function offButton(list, text, label) {
+  return el("button", {type: "button", className: "quiet turn-off", ariaLabel: label, onclick: async (event) => {
+    const b = event.currentTarget;
+    b.disabled = true;
+    b.textContent = "Turning off…";
+    try { await api("/api/lights/off", {lights: list.map((l) => l.id)}); await pause(1500); await showLive(); }
+    catch (x) { b.textContent = text; b.disabled = false; b.after(el("span", {className: "error", role: "alert"}, x.message)); }
+  }}, text);
+}
+
+function lightsOn(all) {
+  const line = (l, note) => el("li", {}, el("span", {}, l.name, el("small", {}, note)), offButton([l], "Turn off", `Turn off ${l.name}${l.room ? " in " + l.room : ""}`));
+  const rooms = new Map();
+  for (const l of all) rooms.set(l.room || "No room", [...(rooms.get(l.room || "No room") || []), l]);
+  const out = [el("ul", {className: "facts"}, row("Lights on", all.length ? String(all.length) : "None", "", "lightbulb"))];
+  if (all.length) out.push(el("ul", {className: "lights"}, all.slice(0, 5).map((l) => line(l, [l.room, `on for ${since(l.since)}`].filter(Boolean).join(", ")))));
+  if (all.length > 5) out.push(fold("lights", `All ${all.length} lights, by room`, "", [...rooms].sort(([a], [b]) => a.localeCompare(b)).map(([name, list]) => el("div", {className: "room"},
+    el("h4", {}, name, list.length > 1 ? offButton(list, `Turn off all ${list.length}`, `Turn off all ${list.length} in ${name}`) : null),
+    el("ul", {className: "lights"}, list.map((l) => line(l, `on for ${since(l.since)}`)))))));
+  return out;
+}
+
+function notAnswering(all) {
+  const line = (d) => el("li", {}, el("a", {href: d.url, target: "_blank", rel: "noopener"}, d.name), el("small", {}, [d.room, d.from.replaceAll("_", " ")].filter(Boolean).join(", ")));
+  const gone = all.filter((d) => d.left_over), quiet = all.filter((d) => !d.left_over);
+  return [quiet.length ? fold("silent", `${quiet.length} not responding`, "look", el("p", {}, "Off, out of battery, or out of Wi-Fi."), el("ul", {className: "plain"}, quiet.map(line))) : null,
+    gone.length ? fold("gone", `${gone.length} left over in Home Assistant`, "", el("p", {}, "Whatever made these was removed or didn't load. If you don't need one, open it there and delete it."), el("ul", {className: "plain"}, gone.map(line))) : null].filter(Boolean);
+}
+
 function showHouse(p) {
   const out = [], h = p.house.data;
   if (!h) out.push(down(p.house, "Home Assistant"));
@@ -146,11 +182,8 @@ function showHouse(p) {
     h.doors.map((d) => row(d.name, d.state === "unavailable" ? "No answer" : said(d.state), d.state === "closed" ? "" : "look", "warehouse")),
     h.climate.map((c) => row(c.name, (c.now == null ? "" : `${c.now}°`) + (c.mode === "off" ? " off" : c.target == null ? "" : `, set to ${c.target}°`) || said(c.mode), "", "thermometer")),
     h.show.map((x) => row(x.name, said(x.value))),
-    row("Lights on", h.lights.length ? h.lights.slice(0, 4).join(", ") + (h.lights.length > 4 ? ` and ${h.lights.length - 4} more` : "") : "None", "", "lightbulb"),
-    row("TVs on", h.tvs.length ? h.tvs.join(", ") : "None", "", "tv"),
-    h.silent.length ? null : row("Not responding", "Nothing", "", "badge-check")));
-  if (h && h.silent.length) out.push(el("details", {className: "silent", open: opened.has("silent"), ontoggle: (e) => opened[e.target.open ? "add" : "delete"]("silent")},
-    el("summary", {}, `${h.silent.length} not responding`), el("ul", {className: "plain"}, h.silent.map((n) => el("li", {}, n)))));
+    row("TVs on", h.tvs.length ? h.tvs.join(", ") : "None", "", "tv")));
+  if (h) out.push(...lightsOn(h.lights), ...notAnswering(h.silent));
   if (p.minecraft.data) out.push(el("ul", {className: "facts"}, p.minecraft.data.map((m) => row(`Minecraft ${m.name}`, m.up ? "Running" : "Not answering", m.up ? "" : "look", "blocks"))));
   $("house").replaceChildren(...out);
 }

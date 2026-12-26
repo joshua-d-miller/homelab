@@ -66,7 +66,7 @@ def config():
     faces = {"wan": ("igb0", ""), "lan": ("vtnet0", "LAN"), "opt1": ("vtnet0_vlan20", "IoT"), "opt2": ("vtnet0_vlan30", "Guest"), "opt3": ("vtnet0_vlan40", "Work")}
     rules = {f"00000000-0000-4000-8000-{i:012d}": r for i, r in enumerate(S["rules"])}
     aliases = {f"00000000-0000-4000-9000-{i:012d}": dict(enabled="1", name=n, type=t, content=c, description="") for i, (n, (t, c)) in enumerate(S["alias"].items())}
-    subnets = {u: dict(subnet=n, description="") for u, n in SUBNETS.items()}
+    subnets = {u: dict(subnet=n, description="", pools=n.replace("0/24", "100-") + n.replace("0/24", "199")) for u, n in SUBNETS.items()}
     return ("<?xml version=\"1.0\"?>\n<opnsense><system><user><name>root</name><password>SECRET-hash</password><otp_seed>SECRET-otp</otp_seed></user></system>"
             "<interfaces>" + "".join(xml(k, {"if": i, "descr": d, "enable": "1", **({"ipaddr": "dhcp"} if k == "wan" else {"ipaddr": f"10.0.{VLAN[k]}.1", "subnet": "24"})}) for k, (i, d) in faces.items()) + "</interfaces>"
             "<vlans>" + "".join(xml("vlan", {"if": "vtnet0", "tag": t, "vlanif": f"vtnet0_vlan{t}"}) for t in (20, 30, 40)) + "</vlans>"

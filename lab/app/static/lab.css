@@ -205,8 +205,19 @@ figcaption { color: var(--muted); font-size: 13px; margin-top: 4px; }
   .tree li li:last-child::after, .tree li li:only-child::after { bottom: auto; height: 38px; }
 }
 
-.silent { font-size: 14px; }
-.silent summary { cursor: pointer; padding: 8px 0; color: var(--warn); font-weight: 600; }
+.fold { font-size: 14px; border-bottom: 1px solid var(--line); }
+.fold summary { cursor: pointer; padding: 10px 0; font-weight: 600; }
+.fold.look summary { color: var(--warn); }
+.fold p { margin: 0 0 6px; color: var(--muted); }
+.fold .plain { margin: 0 0 12px; }
+.fold .plain small { margin-left: 8px; color: var(--muted); }
+.room h4 { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 2px; font-size: 14px; }
+.lights { list-style: none; margin: 0 0 8px; padding: 0 0 0 28px; font-size: 14px; }
+.fold .lights { padding-left: 14px; }
+.lights li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 12px; padding: 4px 0; }
+.lights li > span:first-child { flex: 1; min-width: 0; }
+.lights small { display: block; color: var(--muted); }
+button.turn-off { flex: none; padding: 6px 12px; min-height: 36px; font-size: 13px; font-weight: 600; }
 
 /* ---- Icons */
 .icon { flex: none; width: 20px; height: 20px; }

@@ -60,14 +60,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if p.startswith("/nodes/pve/tasks/"):
             return self.reply({"status": "stopped", "exitstatus": "OK", "upid": "x", "type": "x", "node": "pve", "pid": 1, "starttime": 1, "user": "x", "id": "1", "pstart": 1} if p.endswith("/status") else [])
         m = re.fullmatch(r"/nodes/pve/lxc/(\d+)(?:/(.+))?", p)
+        if m and m[2] == "config" and self.command == "GET" and m[1] in S["guests"] and m[1] not in S["made"]:
+            return self.reply({"hostname": S["guests"][m[1]]["name"], "net0": f"name=eth0,bridge=vmbr0,ip=10.0.10.{int(m[1]) % 90}/24,gw=10.0.10.1"})
         if m and m[1] in S["made"]:
             c, what = S["made"][m[1]], m[2]
             if self.command == "DELETE":
                 del S["made"][m[1]], S["guests"][m[1]]
                 return self.reply("UPID:pve:00000001:00000001:00000001:vzdestroy:1:labbuild@pve!lab:")
             if what == "config":
-                keep = {k: v for k, v in c.items() if k in ("hostname", "description", "features", "net0", "ostype", "arch")}
+                keep = {k: v for k, v in c.items() if k in ("hostname", "description", "features", "net0", "ostype", "arch", "cmode", "tty", "console")}
                 size = c["rootfs"].split(":")[1].split(",")[0] if ":" in c["rootfs"] else re.search(r"size=(\d+)", c["rootfs"])[1]
+                keep.update({k: int(keep[k]) for k in ("tty", "console") if k in keep})
                 return self.reply({"arch": "amd64", **keep, "cores": int(c.get("cores", 1)), "memory": int(c["memory"]), "swap": int(c.get("swap", 0)), "onboot": int(c.get("onboot", 0)),
                                    "unprivileged": int(c.get("unprivileged", 0)), "rootfs": f"local-lvm:vm-{m[1]}-disk-0,size={size}G", "digest": "x"})
             if what == "status/current":

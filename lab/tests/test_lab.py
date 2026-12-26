@@ -13,6 +13,8 @@ os.environ.update(LAB_ROOT=str(TMP / "repo"), LAB_STATE=str(TMP / "state"), LAB_
                   PATH=f"{HERE / 'stubs'}:{os.environ['PATH']}", PYTHONDONTWRITEBYTECODE="1")
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(TMP / "repo/app"))
+from unittest import mock
+
 import clients, collect, jobs, lab as labs, live, netmap, page, rules, server  # noqa: E402
 
 subprocess.run(["git", "init", "-q", "-b", "main", TMP / "repo"], check=True)
@@ -34,7 +36,7 @@ def good():
     net = {"group": "Default", "enabled": True, "hidden": False, "bands": ["5"], "guest": False, "roaming_11r": False, "security": 3}
     return {"opnsense": collect.opnsense(simulator()["config"]()),
             "omada": {"devices": [ap], "networks": [{**net, "name": "HomeWiFi", "vlan": None, "wpa": 4, "pmf": 2}, {**net, "name": "HomeWiFi-IoT", "vlan": 20, "wpa": 2, "pmf": 3}]},
-            "proxmox": {"guests": [{"id": 104, "name": "dns", "running": True}, {"id": 107, "name": "old", "running": False}], "jobs": [{"id": "b", "enabled": True}], "not_backed_up": [107]},
+            "proxmox": {"guests": [{"id": 104, "name": "dns", "kind": "LXC", "node": "pve", "running": True}, {"id": 107, "name": "old", "kind": "LXC", "node": "pve", "running": False}], "jobs": [{"id": "b", "enabled": True}], "not_backed_up": [107]},
             "npm": {"certificates": {"1": {"name": "One", "domains": ["a.example.net"], "expires": "2099-01-01"}},
                     "sites": [{"names": ["a.example.net"], "certificate_id": 1, "enabled": True}]},
             "home_assistant": {"version": "1", "bridges": [{"title": "HASS Bridge", "state": "loaded"}], "updates": []}}
@@ -113,7 +115,6 @@ class Rules(unittest.TestCase):
         self.assertEqual(outcome(f, "certificates")[0], "fail")
 
     def test_a_renewed_certificate_that_is_not_live_is_caught(self):
-        from unittest import mock
         with mock.patch.object(rules, "served", lambda a, n: datetime.date(2098, 11, 2)):
             self.assertIn("still serving an old certificate: a.example.net", outcome(good(), "certificates")[1])
         with mock.patch.object(rules, "served", real_served):
@@ -165,6 +166,40 @@ class Collector(unittest.TestCase):
         self.assertEqual(collect.differences(a, b), ["radius › users: removed Kitchen Island", "rules › Default allow LAN › enabled: True → False", "setting_names › radius: added new_option"])
 
 
+class Containers(unittest.TestCase):
+    def plan(self, address="", on=(), stopped="10.0.10.21"):
+        guests = [{"vmid": 104, "name": "dns", "type": "lxc", "node": "pve"}, {"vmid": 100, "name": "fw", "type": "qemu", "node": "pve"}]
+        answers = {"/cluster/resources?type=vm": guests, "/nodes": [{"node": "pve"}], "/nodes/pve/status": {"memory": {"used": 1, "total": 2**34}},
+                   "/nodes/pve/lxc/104/config": {"net0": f"name=eth0,gw=10.0.10.1,ip={stopped}/24,ip6=auto"},
+                   "/nodes/pve/storage/local/content?content=vztmpl": [{"volid": "local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst"}]}
+        net = {**good()["opnsense"], "reservations": [{"address": "10.0.10.22"}], "dns_names": [{"address": "10.0.10.23"}]}
+        made = {}
+
+        class Ctx:
+            settings, proxmox, code, remote = SETTINGS, mock.Mock(get=answers.get), mock.Mock(), mock.Mock()
+            fresh = staticmethod(lambda source: net)
+        Ctx.code.read = lambda p: {}
+        Ctx.code.plan = lambda folder, files, only: made.update(files["proxmox/containers.json"]["app"]) or mock.Mock(text="", apply=None)
+        Ctx.remote.run = lambda where, command: "yes" if command.split()[1] in on else "no"
+        jobs.create_container(Ctx, {"name": "app", "install": "docker", "address": address, "cores": "1", "memory": "512", "disk": "8", "ssh_key": ""})
+        return made["address"]
+
+    def test_picks_a_free_address(self):
+        self.assertEqual(self.plan(), "10.0.10.24/24")
+        self.assertEqual(self.plan(on=["10.0.10.24"]), "10.0.10.25/24")
+        self.assertEqual(self.plan(stopped="10.0.10.99"), "10.0.10.200/24")
+
+    def test_refuses_a_taken_address(self):
+        for a, why in (("10.0.10.21", "something else"), ("10.0.10.1", "something else"), ("10.0.10.22", "reserved"), ("10.0.10.23", "has a name"), ("10.0.10.150", "hands out"), ("10.0.20.9", "main network")):
+            with self.subTest(a), self.assertRaisesRegex(jobs.Stop, why):
+                self.plan(a)
+
+    def test_shell_link(self):
+        g = {"id": 104, "name": "a&b", "kind": "LXC", "node": "pve", "running": True}
+        self.assertIn(f'href="{SETTINGS["urls"]["proxmox"]}/?console=lxc&amp;xtermjs=1&amp;vmid=104&amp;vmname=a%26b&amp;node=pve&amp;cmd="', page.shell(g, SETTINGS))
+        self.assertEqual(page.shell({**g, "running": False}, SETTINGS), "—")
+
+
 class Helper(unittest.TestCase):
     def ask(self, command, stdin="", fails=False):
         r = subprocess.run([TMP / "repo/remote/lab-remote"], input=stdin, text=True, capture_output=True, env={**os.environ, "SSH_ORIGINAL_COMMAND": command})
@@ -187,6 +222,15 @@ class Helper(unittest.TestCase):
             self.ask(c, fails=True)
         self.ask("proxmox upgrade 106", fails=True)
         self.ask("proxmox upgrade 100", fails=True)
+
+    def test_set_up_only_reaches_containers_the_page_built(self):
+        self.ask("proxmox setup-debian 104", fails=True)
+        (TMP / "ct/208").mkdir()
+        (TMP / "ct/208/pool").touch()
+        (TMP / "ct/208/data").write_text("old")
+        self.ask("proxmox setup-debian 208")
+        self.assertNotIn("docker", (TMP / "ct/log").read_text())
+        self.assertIn("2.26.1", self.ask("proxmox setup-docker 208"))
 
     def test_names(self):
         self.ask("dns name-set", "02:00:00:00:00:02 = B | Two\n")
@@ -290,7 +334,6 @@ class Page(unittest.TestCase):
 
 class Live(unittest.TestCase):
     def read(self, states, up=lambda host, port: True):
-        from unittest import mock
         keys = dict.fromkeys(("opnsense_jobs_key", "opnsense_jobs_secret", "omada_id", "omada_client_id", "omada_client_secret", "proxmox_view_token", "ha_token"), "x")
 
         def request(name, method, url, *a, **k):
@@ -300,21 +343,29 @@ class Live(unittest.TestCase):
                 return {"total": 3}
             raise clients.ApiError(f"{name} could not be reached: refused")
         registry = [{"entity_id": "light.hidden", "hidden_by": "user"}, {"entity_id": "switch.firmware", "entity_category": "config", "device_id": "d"},
-                    {"entity_id": "switch.plug", "device_id": "d"}, {"entity_id": "sensor.plug", "device_id": "d"}]
+                    {"entity_id": "switch.plug", "device_id": "d"}, {"entity_id": "sensor.plug", "device_id": "d"},
+                    {"entity_id": "light.a", "device_id": "l"}, {"entity_id": "cover.copy", "platform": "meross_lan"}, {"entity_id": "switch.half", "device_id": "h"}, {"entity_id": "sensor.half", "device_id": "h"}]
         live._cache["at"] = live._registry["at"] = 0
         facts = {"npm": {"sites": [{"names": [n + ".example.net"], "target": f"http://10.0.0.1:{p}", "enabled": on} for n, p, on in
                                   (("lab", 1, True), ("ha", 2, True), ("my-photos", 3, True), ("gone", 4, False))]}}
         with mock.patch.object(clients, "request", request), \
-                mock.patch.object(clients.HomeAssistant, "ws", lambda *a: [registry, [{"id": "d", "name": "Plug", "name_by_user": "Lamp plug"}]]), mock.patch.object(live, "answers", lambda h, p, s=3: 5 if up(h, p) else None):
+                mock.patch.object(clients.HomeAssistant, "ws", lambda *a: [registry, [{"id": "d", "name": "Plug", "name_by_user": "Lamp plug"}, {"id": "l", "name": "Lamp", "area_id": "den"}, {"id": "h", "name": "Half"}], [{"area_id": "den", "name": "Den"}]]), mock.patch.object(live, "answers", lambda h, p, s=3: 5 if up(h, p) else None):
             return live.read({**SETTINGS, "dashboard": {"show": ["sensor.water", "sensor.typo"], "hide": ["cover.spare"]}}, keys, facts)
 
     def test_home_shows_what_is_there_and_what_is_not(self):
         def s(i, state, **a):
             return {"entity_id": i, "state": state, "attributes": a}
         got = self.read([s("cover.a", "open", device_class="garage", friendly_name="Left"), s("cover.spare", "unavailable", device_class="garage"), s("cover.blind", "open"),
-                         s("light.a", "on", friendly_name="Lamp"), s("light.b", "off"), s("light.hidden", "on"), s("switch.firmware", "unavailable"), s("switch.plug", "unavailable"), s("sensor.plug", "unavailable"), s("sensor.loose", "unavailable", friendly_name="Loose"), s("sensor.water", "85", friendly_name="Water", unit_of_measurement="%")], lambda h, p: p != 3)
+                         s("light.a", "on", friendly_name="Lamp Dimmer Switch"), s("light.all", "on", entity_id=["light.a"]), s("cover.copy", "open", device_class="garage"), s("switch.half", "on"), s("sensor.half", "unavailable"),
+                         s("automation.old", "unavailable", friendly_name="Old", restored=True), s("light.b", "off"), s("light.hidden", "on"), s("switch.firmware", "unavailable"), s("switch.plug", "unavailable"), s("sensor.plug", "unavailable"), s("sensor.loose", "unavailable", friendly_name="Loose"), s("sensor.water", "85", friendly_name="Water", unit_of_measurement="%")], lambda h, p: p != 3)
         house = got["house"]["data"]
-        self.assertEqual((house["doors"], house["lights"], house["silent"]), ([{"name": "Left", "state": "open"}], ["Lamp"], ["Loose", "Lamp plug"][::-1]))
+        self.assertEqual((house["doors"], house["lights"]), ([{"name": "Left", "state": "open"}], [{"id": "light.a", "name": "Lamp", "room": "Den", "since": ""}]))
+        self.assertEqual([(d["name"], d["left_over"]) for d in house["silent"]], [("Lamp plug", False), ("Loose", False), ("Old", True)])
+        with mock.patch.object(clients.HomeAssistant, "service") as service:
+            live.lights_off(SETTINGS, {"ha_token": "x"}, ["light.a", "light.b", "lock.front"])
+            service.assert_called_once_with("light/turn_off", {"entity_id": ["light.a"]})
+            for bad in (["lock.front"], [], "light.a", None, [{}]):
+                self.assertRaises(clients.ApiError, live.lights_off, SETTINGS, {"ha_token": "x"}, bad)
         self.assertEqual(house["show"], [{"name": "Water", "value": "85%"}, {"name": "sensor.typo", "value": "not in Home Assistant"}])
         self.assertEqual([(a["title"], a["up"]) for a in got["apps"]["data"]], [("Home Assistant", True), ("My photos", False)])
         self.assertEqual(got["firewall"], {"data": {"leases": 3}})

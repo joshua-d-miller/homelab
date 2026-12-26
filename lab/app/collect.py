@@ -68,6 +68,7 @@ def opnsense(xml):
 
     kea = section(root, "OPNsense/Kea/dhcp4")
     subnets = {s.get("uuid"): text(s, "subnet") for s in kea.findall("subnets/subnet4")}
+    pools = sorted(p for s in kea.findall("subnets/subnet4") for p in split(text(s, "pools")) if p)
     reservations = sorted(({"mac": text(r, "hw_address").lower().replace("-", ":"), "address": text(r, "ip_address"),
                             "name": text(r, "description") or text(r, "hostname"),
                             "subnet": subnets.get(text(r, "subnet"), "")} for r in kea.findall("reservations/reservation")),
@@ -88,7 +89,7 @@ def opnsense(xml):
 
     return {
         "interfaces": interfaces, "rules": rules, "old_rules": sum(r.find("disabled") is None for r in root.findall("filter/rule")), "aliases": aliases,
-        "radius": radius, "subnets": subnets, "reservations": reservations, "dns_names": hosts, "blocklists": lists,
+        "radius": radius, "subnets": subnets, "pools": pools, "reservations": reservations, "dns_names": hosts, "blocklists": lists,
         "mdns_blocklist": split(text(mdns, "blocklist")) if mdns is not None and text(mdns, "enabled") == "1" else None,
         "port_forwards": forwards, "upnp": any(text(e, ".") == "1" for n in upnp for e in n.iter() if e.tag in ("enable", "enabled")),
         # Setting names only. A new one after an update shows up as a change, without its value.

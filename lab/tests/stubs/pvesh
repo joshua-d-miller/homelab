@@ -1,0 +1,4 @@
+#!/usr/bin/env python3
+"""Stand-in for Proxmox's pvesh, for tests only: containers with a "pool" file were built by the page."""
+import json, os, pathlib
+print(json.dumps([{"vmid": int(d.name), **({"pool": "terraform"} if (d / "pool").exists() else {})} for d in pathlib.Path(os.environ["CTROOT"]).iterdir() if d.is_dir() and d.name.isdigit()]))

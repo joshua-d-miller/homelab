@@ -1,5 +1,5 @@
 """Builds the one page: the written as-built, with tables generated from the facts on top of each section."""
-import datetime, html, re
+import datetime, html, re, urllib.parse
 
 e = lambda v: html.escape(str(v if v not in (None, "") else "—"))
 yes = lambda v, good="on", bad="off": f'<span class="pill {"ok" if v else "dim"}">{good if v else bad}</span>'
@@ -28,9 +28,16 @@ def mono(v):
     return f'<span class="mono">{e(v)}</span>'
 
 
+def shell(g, s):
+    """Opens Proxmox's own console, which asks for a Proxmox login. This page never holds a shell itself."""
+    kind = {"console": "lxc", "xtermjs": 1} if g["kind"] == "LXC" else {"console": "kvm", "novnc": 1}
+    link = f"{s['urls']['proxmox']}/?" + urllib.parse.urlencode({**kind, "vmid": g["id"], "vmname": g["name"] or "", "node": g["node"], "cmd": ""})
+    return f'<a href="{e(link)}" target="_blank" rel="noopener" aria-label="Open {e(g["name"])}">{"Shell" if g["kind"] == "LXC" else "Screen"}</a>' if g["running"] else "—"
+
+
 def guests(f, s):
-    return table(("ID", "Name", "Type", "State", "Cores", "Memory", "Disk"), [
-        (mono(g["id"]), e(g["name"]), e(g["kind"]), yes(g["running"], "running", "stopped"), e(g["cores"]), f"{g['memory_mb']:,} MB", f"{g['disk_gb']} GB") for g in f["guests"]])
+    return '<p>Shell and Screen open in Proxmox. Sign in there first, in this browser.</p>' + table(("Open", "ID", "Name", "Type", "State", "Cores", "Memory", "Disk"), [
+        (shell(g, s), mono(g["id"]), e(g["name"]), e(g["kind"]), yes(g["running"], "running", "stopped"), e(g["cores"]), f"{g['memory_mb']:,} MB", f"{g['disk_gb']} GB") for g in f["guests"]])
 
 
 def backups(f, s):

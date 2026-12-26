@@ -3,9 +3,10 @@
 
 Installed as /usr/local/sbin/lab-remote by bootstrap/install.sh. The page's SSH key can start nothing but this.
 """
-import os, re, subprocess, sys
+import json, os, re, subprocess, sys
 
 DNS, HOMEKIT, HOMEPAGE, OWN = "104", "105", "206", os.environ.get("LAB_CTID", "106")
+POOL = "terraform"  # only containers built from the page are in it
 NAMES, SERVICES = "/etc/dns-sync/names.ini", "/opt/homepage/config/services.yaml"
 START, END = "# lab: start (written by the lab page, changes here are lost)", "# lab: end"
 MAC, IP, SNAP = r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", r"\d{1,3}(?:\.\d{1,3}){3}", "lab-update"
@@ -93,6 +94,28 @@ def upgrade(ct):
     run("pct", "reboot", ct)
 
 
+def setup(ct, *packages):
+    """First set-up of a container the page built. Others are refused."""
+    pool = next((g.get("pool") for g in json.loads(run("pvesh", "get", "/cluster/resources", "--type", "vm", "--output-format", "json")) if str(g["vmid"]) == container(ct)), None)
+    if pool != POOL:
+        sys.exit(f"{ct} was not built by the page")
+    # A new container needs a moment before its network is up.
+    inside(ct, "sh", "-c", "for i in $(seq 60); do getent hosts deb.debian.org >/dev/null && exit 0; sleep 1; done; echo 'it has no internet or DNS'; exit 1")
+    apt = ("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", "-qq", "-o", "Dpkg::Options::=--force-confold")
+    inside(ct, "apt-get", "update", "-qq")
+    inside(ct, *apt, "full-upgrade")
+    inside(ct, *apt, "install", "ca-certificates", "curl", *packages)
+
+
+def setup_docker(ct):
+    setup(ct, "docker.io", "docker-cli", "docker-compose")
+    r = subprocess.run(["pct", "exec", ct, "--", "docker", "run", "--rm", "hello-world"], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if "Hello from Docker!" not in r.stdout:
+        sys.exit("Docker is installed but can't start a container. Update Proxmox itself and try again. Docker said: " + r.stdout.strip()[-300:])
+    inside(ct, "docker", "image", "rm", "hello-world")
+    print("Docker works: " + inside(ct, "docker", "compose", "version", "--short").strip() + " is its Compose version")
+
+
 def has_snapshot(ct):
     return re.search(rf"\b{SNAP}\b", run("pct", "listsnapshot", ct)) is not None
 
@@ -132,7 +155,7 @@ COMMANDS = {
     r"homekit sync": lambda: print(inside(HOMEKIT, "hk-provision", "sync")), r"homekit learn": lambda: print(inside(HOMEKIT, "hk-provision", "learn")),
     r"homekit add ([0-9a-f]{4})": add, r"homekit name ([0-9a-f]{4})": lambda s: print(inside(HOMEKIT, "hk-provision", "name", s, sys.stdin.readline(200).strip())),
     r"homepage tiles ([a-z0-9.-]+)": tiles,
-    rf"proxmox pending {CT}": pending, rf"proxmox snapshot {CT}": snapshot, rf"proxmox upgrade {CT}": upgrade, rf"proxmox rollback {CT}": rollback,
+    rf"proxmox pending {CT}": pending, rf"proxmox snapshot {CT}": snapshot, rf"proxmox upgrade {CT}": upgrade, rf"proxmox setup-debian {CT}": setup, rf"proxmox setup-docker {CT}": setup_docker, rf"proxmox rollback {CT}": rollback,
     rf"proxmox keep {CT}": lambda c: run("pct", "delsnapshot", container(c), SNAP), rf"proxmox status {CT}": lambda c: print(run("pct", "status", container(c))),
     rf"proxmox in-use ({IP})": in_use,
 }

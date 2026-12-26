@@ -4,6 +4,7 @@ One page to see and run a homelab, with the settings behind it kept as code.
 
 - **Home** follows your network from the internet to the house, so the first red stop is where to look. It links to every app and shows whether each one answers.
 - **Jobs** make the common changes: publish a website, add an IoT device, unblock a site, update a container. Each shows what it will do, waits for you, checks the result, and stops at the first problem. Most can undo what they did.
+- **Containers** are built from code in one job, with Debian updated and Docker set up. A link opens any container's shell in Proxmox.
 - **Network** draws a map of what is plugged into what, and shows your firewall rules, DNS names and Wi-Fi as they are now.
 - **Guides** is for your own notes.
 - **Every night** it checks that nothing important changed, such as "Guest is isolated" or "Nothing is open to the internet", and can alert your phone.
@@ -114,7 +115,7 @@ Terraform and OpenTofu work the same way at home as they do at work, whether the
 | **State.** What the tool believes it made | `lab opnsense state list`. The file is encrypted, and never in git |
 | **Drift.** Someone changed it by hand | Edit the description of a published site's DNS override in OPNsense. Run `lab check` and see it fail, then `lab job match-code` to put it back |
 | **Guard rails.** Some things should never be deleted by accident | Find `prevent_destroy`. Remove a policy from `blocklists.json`, plan, read the refusal, then put it back |
-| **Modules.** One recipe, many copies | Read `proxmox/container/`, then build a container with **Create a container** |
+| **Modules.** One recipe, many copies | Read `proxmox/container/`, then build a container with **Create a container**. It picks a free address, installs updates and, if you like, Docker |
 | **Least access.** A login that can't do more than its job | The build login can only touch the Proxmox pool `terraform`. See `bootstrap/install.sh` |
 
 Not everything belongs in Terraform. Restarting Home Assistant is an action, not a state, so it's a job in `app/jobs.py`. Firewall rules, VLANs and Wi-Fi stay in their own consoles, because one mistake there can lock you out of the page that would fix it. The nightly checks watch them instead.
@@ -127,6 +128,7 @@ These go in `config/settings.json` inside the container:
 |---|---|
 | `"apps": {"photos": ["Photos", "Family pictures"]}` | Names and describes a website on Home. A third value picks its icon from `app/static/icons.svg`, such as `"image"` |
 | `"dashboard": {"show": ["sensor.x"], "hide": ["cover.y"]}` | Adds a Home Assistant entity to House, or leaves one out. Entities hidden in Home Assistant are left out already |
+| `"dashboard": {"hide_integrations": ["meross_lan"]}` | Leaves out everything from a Home Assistant integration. Meross LAN is left out unless you set this to `[]`, because it repeats what HomeKit provides |
 | `"network": {"extra": [{"name": "Garage switch", "under": "Main switch", "note": "unmanaged"}]}` | Adds something to the map that no system reports |
 | `notify`, inside `home_assistant`: `"mobile_app_my_phone"` | Where alerts go |
 
