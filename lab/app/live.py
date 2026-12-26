@@ -4,12 +4,15 @@ import concurrent.futures, socket, time, urllib.parse
 import netmap
 from clients import ApiError, HomeAssistant, Omada, OPNsense, Proxmox
 
-_cache, _trend = {"at": 0, "parts": {}}, {"at": 0, "rows": []}
+_cache, _trend, _registry = {"at": 0, "parts": {}}, {"at": 0, "rows": []}, {"at": 0, "entities": {}, "devices": {}}
 
 # What each website is called on Home. "apps" in settings.json adds to this or replaces it, and comes first.
 APPS = {"ha": ["Home Assistant", "Lights, TVs and automations"], "syncthing": ["Syncthing", "File sync"], "backups": ["Backrest", "Offsite backups"],
         "home": ["Homepage", "The old dashboard"], "proxmox": ["Proxmox", "Server and containers"], "firewall": ["OPNsense", "Firewall and DNS"],
         "omada": ["Omada", "Wi-Fi and switch"], "proxymanager": ["Proxy Manager", "Websites and certificates"]}
+# Pictures are in static/icons.svg. A third value in "apps" picks another one: ["Docs", "Family documents", "book-open"]
+ICONS = {"ha": "homeassistant", "syncthing": "syncthing", "backups": "database-backup", "home": "homepage", "proxmox": "proxmox", "firewall": "opnsense", "omada": "tplink",
+         "proxymanager": "nginxproxymanager", "crafty": "blocks", "mcaccess": "user-check", "docs": "file-text", "photos": "image"}
 
 
 def answers(host, port, seconds=3):
@@ -65,9 +68,26 @@ def server(s, k, facts):
             "stopped": sorted(g.get("name", str(g["vmid"])) for g in guests if g["status"] != "running")}
 
 
+def silent(states, name):
+    """What is not responding, one line per device. Settings and diagnostics don't count: a device can work fine without them."""
+    out = set()
+    for x in states:
+        entry = _registry["entities"].get(x["entity_id"], {})
+        if x["state"] == "unavailable" and not entry.get("entity_category"):
+            device = _registry["devices"].get(entry.get("device_id"), {})
+            out.add(device.get("name_by_user") or device.get("name") or name(x))
+    return sorted(out)
+
+
 def house(s, k, facts):
     show, hide = s.get("dashboard", {}).get("show", []), s.get("dashboard", {}).get("hide", [])
-    states = [x for x in HomeAssistant(s, k).get("/api/states") if x["entity_id"] not in hide]
+    ha = HomeAssistant(s, k)
+    if time.time() - _registry["at"] > 300:
+        entities, devices = ha.ws({"type": "config/entity_registry/list"}, {"type": "config/device_registry/list"})
+        _registry.update(at=time.time(), entities={e["entity_id"]: e for e in entities}, devices={d["id"]: d for d in devices})
+    # Something hidden in Home Assistant is hidden here too, unless "show" asks for it.
+    states = [x for x in ha.get("/api/states") if x["entity_id"] in show
+              or x["entity_id"] not in hide and not _registry["entities"].get(x["entity_id"], {}).get("hidden_by")]
     name = lambda x: x["attributes"].get("friendly_name") or x["entity_id"]
     kind = lambda d: [x for x in states if x["entity_id"].startswith(d + ".")]
     by_id = {x["entity_id"]: x for x in states}
@@ -77,7 +97,7 @@ def house(s, k, facts):
             "tvs": [name(by_id[t]) for t in s["home_assistant"]["tvs"] if t in by_id and by_id[t]["state"] not in ("off", "standby", "unavailable", "unknown")],
             "show": [{"name": name(by_id[i]), "value": f"{by_id[i]['state']} {by_id[i]['attributes'].get('unit_of_measurement', '')}".strip().replace(" %", "%")} if i in by_id
                      else {"name": i, "value": "not in Home Assistant"} for i in show],
-            "updates": sum(x["state"] == "on" for x in kind("update")), "unavailable": sum(x["state"] == "unavailable" for x in states)}
+            "updates": sum(x["state"] == "on" for x in kind("update")), "silent": silent(states, name)}
 
 
 def apps(s, k, facts):
@@ -87,8 +107,8 @@ def apps(s, k, facts):
 
     def one(x):
         to, short = urllib.parse.urlsplit(x["target"]), x["names"][0].removesuffix("." + s["domain"])
-        title, about = names.get(short) or [short.replace("-", " ").capitalize(), ""]
-        return {"id": short, "title": title, "about": about, "url": "https://" + x["names"][0], "up": answers(to.hostname, to.port or 443) is not None}
+        title, about, *icon = names.get(short) or [short.replace("-", " ").capitalize(), ""]
+        return {"id": short, "icon": icon[0] if icon else ICONS.get(short, "app-window"), "title": title, "about": about, "url": "https://" + x["names"][0], "up": answers(to.hostname, to.port or 443) is not None}
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         found = list(pool.map(one, sites))
     order = list(names)

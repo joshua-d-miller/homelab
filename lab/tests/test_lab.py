@@ -299,19 +299,22 @@ class Live(unittest.TestCase):
             if name == "OPNsense":
                 return {"total": 3}
             raise clients.ApiError(f"{name} could not be reached: refused")
-        live._cache["at"] = 0
+        registry = [{"entity_id": "light.hidden", "hidden_by": "user"}, {"entity_id": "switch.firmware", "entity_category": "config", "device_id": "d"},
+                    {"entity_id": "switch.plug", "device_id": "d"}, {"entity_id": "sensor.plug", "device_id": "d"}]
+        live._cache["at"] = live._registry["at"] = 0
         facts = {"npm": {"sites": [{"names": [n + ".example.net"], "target": f"http://10.0.0.1:{p}", "enabled": on} for n, p, on in
                                   (("lab", 1, True), ("ha", 2, True), ("my-photos", 3, True), ("gone", 4, False))]}}
-        with mock.patch.object(clients, "request", request), mock.patch.object(live, "answers", lambda h, p, s=3: 5 if up(h, p) else None):
+        with mock.patch.object(clients, "request", request), \
+                mock.patch.object(clients.HomeAssistant, "ws", lambda *a: [registry, [{"id": "d", "name": "Plug", "name_by_user": "Lamp plug"}]]), mock.patch.object(live, "answers", lambda h, p, s=3: 5 if up(h, p) else None):
             return live.read({**SETTINGS, "dashboard": {"show": ["sensor.water", "sensor.typo"], "hide": ["cover.spare"]}}, keys, facts)
 
     def test_home_shows_what_is_there_and_what_is_not(self):
         def s(i, state, **a):
             return {"entity_id": i, "state": state, "attributes": a}
         got = self.read([s("cover.a", "open", device_class="garage", friendly_name="Left"), s("cover.spare", "unavailable", device_class="garage"), s("cover.blind", "open"),
-                         s("light.a", "on", friendly_name="Lamp"), s("light.b", "off"), s("sensor.water", "85", friendly_name="Water", unit_of_measurement="%")], lambda h, p: p != 3)
+                         s("light.a", "on", friendly_name="Lamp"), s("light.b", "off"), s("light.hidden", "on"), s("switch.firmware", "unavailable"), s("switch.plug", "unavailable"), s("sensor.plug", "unavailable"), s("sensor.loose", "unavailable", friendly_name="Loose"), s("sensor.water", "85", friendly_name="Water", unit_of_measurement="%")], lambda h, p: p != 3)
         house = got["house"]["data"]
-        self.assertEqual((house["doors"], house["lights"], house["unavailable"]), ([{"name": "Left", "state": "open"}], ["Lamp"], 0))
+        self.assertEqual((house["doors"], house["lights"], house["silent"]), ([{"name": "Left", "state": "open"}], ["Lamp"], ["Loose", "Lamp plug"][::-1]))
         self.assertEqual(house["show"], [{"name": "Water", "value": "85%"}, {"name": "sensor.typo", "value": "not in Home Assistant"}])
         self.assertEqual([(a["title"], a["up"]) for a in got["apps"]["data"]], [("Home Assistant", True), ("My photos", False)])
         self.assertEqual(got["firewall"], {"data": {"leases": 3}})

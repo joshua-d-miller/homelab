@@ -11,6 +11,13 @@ function el(tag, props, ...children) {
   return node;
 }
 
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), use = document.createElementNS(svg.namespaceURI, "use");
+  svg.setAttribute("class", "icon"); svg.setAttribute("aria-hidden", "true"); use.setAttribute("href", "/static/icons.svg#" + name);
+  svg.append(use);
+  return svg;
+}
+
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : {method: "POST", headers: {"Content-Type": "application/json", "X-Csrf": csrf}, body: JSON.stringify(body)});
   if (r.status === 401) { location.reload(); throw new Error("Sign in again"); }
@@ -62,8 +69,12 @@ function showStatus() {
 }
 
 const COMMON = ["unblock", "add-device", "update-container", "update-ha"];
-const jobButton = (j) => el("button", {type: "button", className: "job", disabled: !!j.unavailable, onclick: () => openJob(j)}, j.title, el("small", {}, j.unavailable || j.about));
-const approve = () => state.minecraft && el("a", {className: "job", href: state.minecraft}, "Approve a player", el("small", {}, "Opens the Minecraft approval page."));
+const JOB_ICONS = {"update-ha": "refresh-cw", "restore-tested": "clipboard-check", "fix-no-response": "wrench", "fix-tv": "tv", "publish-dashboard": "upload", "add-device": "plus", "add-meross": "plus",
+  "pin-meross": "pin", "rename-device": "tag", "publish-site": "globe", "remove-site": "trash-2", "use-wildcard": "badge-check", unblock: "lock-open", "block-again": "shield", "remove-list": "list-x",
+  "match-code": "git-compare", describe: "network", "update-container": "refresh-cw", "create-container": "box", "delete-container": "trash-2"};
+const jobText = (title, about) => el("span", {}, title, el("small", {}, about));
+const jobButton = (j) => el("button", {type: "button", className: "job", disabled: !!j.unavailable, onclick: () => openJob(j)}, icon(JOB_ICONS[j.id] || "wrench"), jobText(j.title, j.unavailable || j.about));
+const approve = () => state.minecraft && el("a", {className: "job", href: state.minecraft}, icon("user-check"), jobText("Approve a player", "Opens the Minecraft approval page."));
 
 function showJobs() {
   const areas = new Map();
@@ -84,13 +95,13 @@ async function refresh() {
 
 const size = (b) => b >= 2 ** 40 ? (b / 2 ** 40).toFixed(1) + " TB" : Math.round(b / 2 ** 30) + " GB";
 const many = (n, one, more = one + "s") => `${n} ${n === 1 ? one : more}`;
-const row = (name, value, look = "") => el("li", {}, el("span", {}, name), el("b", {className: look}, value));
+const row = (name, value, look = "", picture = "gauge") => el("li", {}, el("span", {}, icon(picture), name), el("b", {className: look}, value));
 const down = (p, who) => el("p", {className: "down"}, p.error.startsWith(who) ? p.error : `${who}: ${p.error}`);
 
-function meter(name, used, of, note) {
+function meter(name, used, of, note, picture) {
   const share = Math.round(100 * used / of), bar = el("span", {className: "meter" + (share >= 90 ? " bad" : share >= 75 ? " warn" : "")}, el("i"));
   bar.firstChild.style.width = Math.min(share, 100) + "%";
-  return el("li", {}, el("span", {}, name), el("b", {}, share + "%"), bar, el("small", {}, note));
+  return el("li", {}, el("span", {}, icon(picture), name), el("b", {}, share + "%"), bar, el("small", {}, note));
 }
 
 function trend(points) {
@@ -102,6 +113,9 @@ function trend(points) {
   return el("figure", {}, svg, el("figcaption", {}, `Processor over the last day. Highest ${Math.round(Math.max(...points))}%.`));
 }
 
+// Lists that were opened stay open when the numbers refresh.
+const opened = new Set();
+
 // The network in the order traffic takes, so the first red stop is where to look.
 function showPath(p) {
   const w = p.wifi.data, off = w ? w.devices.filter((d) => !d.up) : [], h = p.house.data;
@@ -111,16 +125,17 @@ function showPath(p) {
     ["Wi-Fi", "#wifi", off.length ? {error: `${off.map((d) => d.name).join(", ")} offline`} : p.wifi, (d) => [many(d.wireless, "device"), `${d.wired} wired, ${d.six} on 6 GHz`]],
     ["Server", "#proxmox", p.server, (d) => [`${d.running} of ${d.guests} running`, d.stopped.length ? `off: ${d.stopped.join(", ")}` : `up ${many(d.days, "day")}`]],
     ["House", "#smarthome", p.house, () => [h.lights.length ? many(h.lights.length, "light") + " on" : "Lights off", h.updates ? many(h.updates, "update") + " waiting" : "up to date"]]];
-  $("path").replaceChildren(...stops.map(([name, href, part, say]) => {
+  const pictures = ["globe", "shield", "wifi", "server", "house"];
+  $("path").replaceChildren(...stops.map(([name, href, part, say], i) => {
     const [main, note] = part.error ? ["Problem", part.error] : say(part.data);
-    return el("li", {className: part.error ? "broken" : "ok"}, el("a", {href}, el("span", {}, name), el("b", {}, main), el("small", {}, note)));
+    return el("li", {className: part.error ? "broken" : "ok"}, el("a", {href}, el("i", {className: "stop"}, icon(pictures[i])), el("span", {}, name), el("b", {}, main), el("small", {}, note)));
   }));
 }
 
 function showApps(p) {
   if (p.apps.error) return $("apps").replaceChildren(down(p.apps, "Apps"));
   $("apps").replaceChildren(...p.apps.data.map((a) => el("a", {href: a.url, className: a.up ? "app" : "app off", target: "_blank", rel: "noopener"},
-    el("b", {}, a.title), el("small", {}, a.up ? a.about : "Not answering"))));
+    icon(a.icon), el("b", {}, a.title), el("small", {}, a.up ? a.about : "Not answering"))));
 }
 
 const said = (s) => s.charAt(0).toUpperCase() + s.slice(1).replaceAll("_", " ");
@@ -128,31 +143,32 @@ function showHouse(p) {
   const out = [], h = p.house.data;
   if (!h) out.push(down(p.house, "Home Assistant"));
   else out.push(el("ul", {className: "facts"},
-    h.doors.map((d) => row(d.name, d.state === "unavailable" ? "No answer" : said(d.state), d.state === "closed" ? "" : "look")),
-    h.climate.map((c) => row(c.name, (c.now == null ? "" : `${c.now}°`) + (c.mode === "off" ? " off" : c.target == null ? "" : `, set to ${c.target}°`) || said(c.mode))),
+    h.doors.map((d) => row(d.name, d.state === "unavailable" ? "No answer" : said(d.state), d.state === "closed" ? "" : "look", "warehouse")),
+    h.climate.map((c) => row(c.name, (c.now == null ? "" : `${c.now}°`) + (c.mode === "off" ? " off" : c.target == null ? "" : `, set to ${c.target}°`) || said(c.mode), "", "thermometer")),
     h.show.map((x) => row(x.name, said(x.value))),
-    row("Lights on", h.lights.length ? h.lights.slice(0, 4).join(", ") + (h.lights.length > 4 ? ` and ${h.lights.length - 4} more` : "") : "None"),
-    row("TVs on", h.tvs.length ? h.tvs.join(", ") : "None"),
-    h.unavailable ? row("Not responding", many(h.unavailable, "entity", "entities")) : null));
-  if (p.minecraft.data) out.push(el("ul", {className: "facts"}, p.minecraft.data.map((m) => row(`Minecraft ${m.name}`, m.up ? "Running" : "Not answering", m.up ? "" : "look"))));
+    row("Lights on", h.lights.length ? h.lights.slice(0, 4).join(", ") + (h.lights.length > 4 ? ` and ${h.lights.length - 4} more` : "") : "None", "", "lightbulb"),
+    row("TVs on", h.tvs.length ? h.tvs.join(", ") : "None", "", "tv"),
+    h.silent.length ? null : row("Not responding", "Nothing", "", "badge-check")));
+  if (h && h.silent.length) out.push(el("details", {className: "silent", open: opened.has("silent"), ontoggle: (e) => opened[e.target.open ? "add" : "delete"]("silent")},
+    el("summary", {}, `${h.silent.length} not responding`), el("ul", {className: "plain"}, h.silent.map((n) => el("li", {}, n)))));
+  if (p.minecraft.data) out.push(el("ul", {className: "facts"}, p.minecraft.data.map((m) => row(`Minecraft ${m.name}`, m.up ? "Running" : "Not answering", m.up ? "" : "look", "blocks"))));
   $("house").replaceChildren(...out);
 }
 
 function showServer(p) {
   const s = p.server.data;
   $("server").replaceChildren(...(!s ? [down(p.server, "Proxmox")] : [el("ul", {className: "facts"},
-    meter("Processor", s.cpu, 100, "right now"), meter("Memory", s.memory.used, s.memory.of, `${size(s.memory.used)} of ${size(s.memory.of)}`),
-    s.disks.map((d) => meter(d.name === "local" ? "Disk for backups" : d.name === "local-lvm" ? "Disk for guests" : d.name, d.used, d.of, `${size(d.used)} of ${size(d.of)}`))), trend(s.trend)].filter(Boolean)));
+    meter("Processor", s.cpu, 100, "right now", "cpu"), meter("Memory", s.memory.used, s.memory.of, `${size(s.memory.used)} of ${size(s.memory.of)}`, "memory-stick"),
+    s.disks.map((d) => meter(d.name === "local" ? "Disk for backups" : d.name === "local-lvm" ? "Disk for guests" : d.name, d.used, d.of, `${size(d.used)} of ${size(d.of)}`, "hard-drive"))), trend(s.trend)].filter(Boolean)));
 }
 
-// Opened device lists stay open when the map is redrawn.
-const opened = new Set();
+const NODE_ICONS = {internet: "globe", modem: "router", router: "shield", switch: "ethernet-port", ap: "wifi", server: "server"};
 function mapNode(n, nets) {
   const groups = nets.map((net, i) => [i, n.clients.filter((c) => c.net === i).length]).filter(([, count]) => count);
   const list = n.clients.length ? el("details", {open: opened.has(n.name), ontoggle: (e) => opened[e.target.open ? "add" : "delete"](n.name)},
     el("summary", {}, many(n.clients.length, n.kind === "server" ? "guest" : "device"), groups.map(([i, count]) => el("span", {className: `count n${i % 4}`, title: nets[i].name}, String(count)))),
     el("ul", {}, n.clients.map((c) => el("li", {className: c.net === null ? "" : `n${c.net % 4}`}, c.name, c.ip ? el("small", {}, " " + c.ip) : null)))) : null;
-  return el("li", {}, el("div", {className: `node ${n.kind}${n.up ? "" : " off"}`}, el("b", {}, n.name), el("small", {}, n.up ? n.note : "Offline"), list),
+  return el("li", {}, el("div", {className: `node ${n.kind}${n.up ? "" : " off"}`}, el("b", {}, icon(NODE_ICONS[n.kind] || "box"), n.name), el("small", {}, n.up ? n.note : "Offline"), list),
     n.children.length ? el("ul", {}, n.children.map((c) => mapNode(c, nets))) : null);
 }
 
@@ -173,7 +189,7 @@ async function showLive() {
   try { p = await api("/api/live"); }
   catch (x) {
     // Old numbers would look current, so take them away.
-    $("path").replaceChildren(el("li", {className: "broken"}, el("a", {href: "#home"}, el("span", {}, "This page"), el("b", {}, "No answer"), el("small", {}, x.message))));
+    $("path").replaceChildren(el("li", {className: "broken"}, el("a", {href: "#home"}, el("i", {className: "stop"}, icon("triangle-alert")), el("span", {}, "This page"), el("b", {}, "No answer"), el("small", {}, x.message))));
     for (const id of ["apps", "house", "server", "map"]) $(id).replaceChildren(el("p", {className: "down"}, "No live numbers right now."));
     return;
   }

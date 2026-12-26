@@ -166,7 +166,7 @@ GUIDES = {"meross", "tvs", "fans", "minecraft", "runbooks", "gotchas", "roadmap"
 
 BAR = """
 <header class="bar"><a class="brand" href="#home">TITLE</a>
-  <nav class="tabs" aria-label="Pages"><a href="#home">Home</a><a href="#jobs">Jobs</a><a href="#network">Network</a><a href="#guides">Guides</a></nav>
+  <nav class="tabs" aria-label="Pages"><a href="#home"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#house"></use></svg>Home</a><a href="#jobs"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#wrench"></use></svg>Jobs</a><a href="#network"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#network"></use></svg>Network</a><a href="#guides"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#book-open"></use></svg>Guides</a></nav>
   <select id="theme" aria-label="Colors"><option value="">Match my device</option><option value="light">Light</option><option value="dark">Dark</option></select>
   <button id="logout" type="button" class="plain">Sign out</button></header>
 <noscript><p>This page needs JavaScript to show live numbers and run jobs.</p></noscript>

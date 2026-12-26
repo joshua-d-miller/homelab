@@ -125,8 +125,8 @@ These go in `config/settings.json` inside the container:
 
 | Setting | What it does |
 |---|---|
-| `"apps": {"photos": ["Photos", "Family pictures"]}` | Names and describes a website on Home |
-| `"dashboard": {"show": ["sensor.x"], "hide": ["cover.y"]}` | Adds a Home Assistant entity to House, or leaves one out |
+| `"apps": {"photos": ["Photos", "Family pictures"]}` | Names and describes a website on Home. A third value picks its icon from `app/static/icons.svg`, such as `"image"` |
+| `"dashboard": {"show": ["sensor.x"], "hide": ["cover.y"]}` | Adds a Home Assistant entity to House, or leaves one out. Entities hidden in Home Assistant are left out already |
 | `"network": {"extra": [{"name": "Garage switch", "under": "Main switch", "note": "unmanaged"}]}` | Adds something to the map that no system reports |
 | `notify`, inside `home_assistant`: `"mobile_app_my_phone"` | Where alerts go |
 
@@ -165,4 +165,4 @@ Enter the same state passphrase when asked.
 
 ## Licence
 
-AGPL-3.0-or-later, like the rest of this repo. See [`LICENSE`](../LICENSE).
+AGPL-3.0-or-later, like the rest of this repo. See [`LICENSE`](../LICENSE). The line icons are from [Lucide](https://lucide.dev) (ISC, `app/static/icons-LICENSE.txt`) and the logos from [Simple Icons](https://simpleicons.org) (CC0). Each logo is a trademark of its owner.

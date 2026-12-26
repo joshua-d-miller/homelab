@@ -5,7 +5,7 @@ import jobs, live, page
 from lab import Busy, Lab, ROOT
 
 APP = ROOT / "app"
-STATIC = {"lab.css": "text/css", "lab.js": "text/javascript", "theme.js": "text/javascript", "login.js": "text/javascript"}
+STATIC = {"lab.css": "text/css", "lab.js": "text/javascript", "theme.js": "text/javascript", "icons.svg": "image/svg+xml", "login.js": "text/javascript"}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
        "connect-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
 HOURS = 12
