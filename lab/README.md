@@ -5,8 +5,9 @@ One page to see and run a homelab, with the settings behind it kept as code.
 - **Home** follows your network from the internet to the house, so the first red stop is where to look. It links to every app and shows whether each one answers.
 - **Jobs** make the common changes: publish a website, add an IoT device, unblock a site, update a container. Each shows what it will do, waits for you, checks the result, and stops at the first problem. Most can undo what they did.
 - **Containers** are built from code in one job, with Debian updated and Docker set up. A link opens any container's shell in Proxmox.
-- **Network** draws a map of what is plugged into what, and shows your firewall rules, DNS names and Wi-Fi as they are now.
-- **Guides** is for your own notes.
+- **Network** draws a map of what is plugged into what, and shows your DNS names and Wi-Fi as they are now. It lists the firewall rules in plain words, and can add, change, move and delete them. The same goes for Tailscale's access rules.
+- **Dashboards** edits Home Assistant dashboards card by card or as YAML, suggests what is missing, and publishes when you are ready.
+- **Roadmap** holds your plans, and **Guides** your own how-to steps.
 - **Every night** it checks that nothing important changed, such as "Guest is isolated" or "Nothing is open to the internet", and can alert your phone.
 
 It is also a small, real example of infrastructure as code. See [Learn from it](#learn-from-it).
@@ -46,10 +47,12 @@ Save each in your password manager. Press Enter at a prompt to skip one for now.
 | Login | Where | What it needs |
 |---|---|---|
 | OPNsense, view | System → Access → Users: `lab-view` | Only *Diagnostics: Configuration History* and *Deny config write*. Create an API key |
-| OPNsense, jobs | The same: `lab-jobs` | Only *Services: Unbound*, *Services: FreeRADIUS* and *Services: DHCP: Kea(v4)*. Create an API key |
+| OPNsense, jobs | The same: `lab-jobs` | Only *Services: Unbound*, *Services: FreeRADIUS*, *Services: DHCP: Kea(v4)* and *Firewall: Rules*. Create an API key |
 | Omada | Global view → Settings → Platform Integration → Open API | A new app in client mode with the **Viewer** role |
 | Nginx Proxy Manager | Users → Add User: `lab` | Not an administrator. Item visibility *All*, Proxy Hosts *Manage*, Access Lists *View*, SSL Certificates *View*, the rest *Hidden* |
 | Home Assistant | Your profile → Security | A long-lived access token. Jobs like restart need an administrator |
+| Crafty, optional | Crafty → your user → API Keys | Shows Minecraft versions and players |
+| Tailscale, optional | Settings → OAuth clients | A new client with only *Policy File: Write* |
 | State passphrase | You make it up | 16 characters or more. **Without it a backup can't be restored** |
 | The page | You make it up | 12 characters or more |
 
@@ -103,6 +106,10 @@ lab job publish-site name=lab title=Lab scheme=http host=10.0.10.21 port=8080
 
 Open it, sign in, and run **Jobs → Describe your network** to give the page a name and add your provider and modem to the map.
 
+Then, if you want to change firewall rules from the page, run **Jobs → Copy the firewall rules into the code** once. It changes nothing in OPNsense.
+
+Firewall and Tailscale changes have extra protection. They are refused when they would break one of the checks or let the internet in. After applying, the page asks if everything still works. Without a yes within two minutes the change goes back by itself. That only works while the container keeps running, so keep a second way into your firewall.
+
 ## Learn from it
 
 Terraform and OpenTofu work the same way at home as they do at work, whether the thing being managed is a cloud, a firewall or an MDM. These exercises are safe on a real network, in this order.
@@ -118,7 +125,7 @@ Terraform and OpenTofu work the same way at home as they do at work, whether the
 | **Modules.** One recipe, many copies | Read `proxmox/container/`, then build a container with **Create a container**. It picks a free address, installs updates and, if you like, Docker |
 | **Least access.** A login that can't do more than its job | The build login can only touch the Proxmox pool `terraform`. See `bootstrap/install.sh` |
 
-Not everything belongs in Terraform. Restarting Home Assistant is an action, not a state, so it's a job in `app/jobs.py`. Firewall rules, VLANs and Wi-Fi stay in their own consoles, because one mistake there can lock you out of the page that would fix it. The nightly checks watch them instead.
+Not everything belongs in Terraform. Restarting Home Assistant is an action, not a state, so it's a job in `app/jobs.py`. VLANs, Wi-Fi and rules on the internet side stay in their own consoles, because one mistake there can lock you out of the page that would fix it. The nightly checks watch them instead.
 
 ## Make it yours
 
@@ -130,9 +137,12 @@ These go in `config/settings.json` inside the container:
 | `"dashboard": {"show": ["sensor.x"], "hide": ["cover.y"]}` | Adds a Home Assistant entity to House, or leaves one out. Entities hidden in Home Assistant are left out already |
 | `"dashboard": {"hide_integrations": ["meross_lan"]}` | Leaves out everything from a Home Assistant integration. Meross LAN is left out unless you set this to `[]`, because it repeats what HomeKit provides |
 | `"network": {"extra": [{"name": "Garage switch", "under": "Main switch", "note": "unmanaged"}]}` | Adds something to the map that no system reports |
+| `"backup_folders": {"HomeAssistant": "Home Assistant copy"}` | Folders under `/srv/syncthing` in the Syncthing container to show under Backups |
+| `"crafty": "https://crafty.example.net"` | Where the Minecraft panel is |
+| `"homepage": false` | No Homepage tiles |
 | `notify`, inside `home_assistant`: `"mobile_app_my_phone"` | Where alerts go |
 
-- **Your notes** go in `app/template/as-built.html`. Keep a copy: updating the code replaces that file.
+- **Your notes** go in `guides.json` and `app/template/as-built.html`. Keep a copy: updating the code replaces both.
 - **A new check** is a short function in `app/rules.py`.
 - **A new job** is a function in `app/jobs.py` that returns what it will do, its steps, and how to undo each one.
 
@@ -140,9 +150,10 @@ These go in `config/settings.json` inside the container:
 
 | Folder | Holds |
 |---|---|
-| `opnsense/`, `proxmox/` | OpenTofu code, and the `.json` lists it reads |
+| `opnsense/`, `proxmox/`, `tailscale/` | OpenTofu code, and the `.json` lists it reads |
 | `app/` | The page (Python standard library and PyYAML, no framework), the jobs and the checks |
 | `config/` | Your settings |
+| `dashboards/`, `roadmap.json`, `guides.json` | What the tabs with those names show |
 | `remote/lab-remote` | The only commands the page may run on the Proxmox host |
 | `bootstrap/` | Installer and backup |
 | `tests/` | `python3 -m unittest discover tests` needs only Python and PyYAML |

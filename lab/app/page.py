@@ -62,28 +62,6 @@ def vlan(v):
     return f'<span class="vl v{int(v)}">{int(v)}</span>' if str(v) in ("10", "20", "30", "40") else e(v)
 
 
-def rule_list(f, s):
-    names = {k: v["name"] for k, v in f["interfaces"].items()}
-
-    def end(net, negated, port):
-        base = re.sub(r"ip$", "", net)
-        shown = f"{names[net]} net" if net in names else f"{names[base]} address" if net.endswith("ip") and base in names else {"(self)": "This firewall"}.get(net, net)
-        return ("not " if negated else "") + e(shown) + (f" · {mono(port)}" if port else "")
-    groups = {}
-    for r in f["rules"]:
-        one = len(r["interfaces"]) == 1 and not r["not_interfaces"]
-        key = r["interfaces"][0] if one else ""
-        groups.setdefault(key, []).append(r)
-    out = ""
-    for key in sorted(groups, key=lambda k: (f["interfaces"].get(k, {}).get("vlan", 0), k)):
-        out += f"<h3>{e(names.get(key, key) if key else 'Floating (several interfaces)')}</h3>" + table(("Rule", "Action", "From", "To", "Version", "State"), [
-            (e(r["description"]), f'<span class="{"pass" if r["action"] == "pass" else "block"}">{e(r["action"])}</span>', end(r["source"], r["source_not"], r["source_port"]),
-             end(r["destination"], r["destination_not"], r["destination_port"]), {"inet": "IPv4", "inet6": "IPv6", "inet46": "both"}.get(r["version"], e(r["version"])),
-             yes(r["enabled"])) for r in groups[key]])
-    return out + "<h3>Aliases</h3>" + table(("Name", "Type", "Contents"), [
-        (e(n), e(a["type"]), '<span class="mono wrap">' + e(", ".join(a["content"])) + "</span>") for n, a in sorted(f["aliases"].items())])
-
-
 def names(f, s):
     return "<h3>Internal names</h3>" + table(("Name", "Goes to", "State"), [(mono(h["name"]), mono(h["address"]), yes(h["enabled"])) for h in f["dns_names"]]) + \
         "<h3>Blocklists</h3>" + table(("Policy", "Lists", "Blocked by you", "Allowed", "State"), [
@@ -115,7 +93,7 @@ def smart(f, s):
 
 # section of the written page -> (where the facts come from, how to show them)
 GENERATED = {"proxmox": ("proxmox", guests), "backups": ("proxmox", backups), "addressing": ("opnsense", reservations), "radius": ("opnsense", radius),
-             "firewall": ("opnsense", rule_list), "dns": ("opnsense", names), "wifi": ("omada", wifi), "services": ("npm", sites), "smarthome": ("home_assistant", smart)}
+             "firewall": ("opnsense", lambda f, s: '<div id="rules"></div>'), "dns": ("opnsense", names), "wifi": ("omada", wifi), "services": ("npm", sites), "smarthome": ("home_assistant", smart)}
 SOURCES = {"opnsense": "OPNsense", "omada": "Omada", "proxmox": "Proxmox", "npm": "Nginx Proxy Manager", "home_assistant": "Home Assistant"}
 
 
@@ -141,6 +119,7 @@ def build(template, lab, csrf):
                 body += f'<div class="callout warn">These facts could not be shown ({e(type(x).__name__)}). Run the checks again.</div>'
         page = put(page, section, body)
     page = put(page, "changes", history(lab.history()))
+    page = put(page, "tailscale", '<div id="access"></div>')
     page = put(page, "topology", '<div id="map"><p class="lead">Drawing the map…</p></div>')
     page = page.replace("<h2>Topology</h2>", "<h2>Network map</h2>").replace('<a href="#topology">Topology</a>', '<a href="#topology">Network map</a>')
     # What changed goes after the network itself, in the page and in the list beside it.
@@ -150,14 +129,13 @@ def build(template, lab, csrf):
         after = re.search(r'<section id="backups">.*?</section>\s*' if "section" in item else r'  <a href="#backups">.*?</a>\n', page, re.S)
         page = page[:after.end()] + moved + page[after.end():]
     for section in re.findall(r'<section id="(\w+)">', page):
-        view = "guides" if section in GUIDES else "network"
-        page = page.replace(f'<section id="{section}">', f'<section id="{section}" data-view="{view}">').replace(f'<a href="#{section}">', f'<a href="#{section}" data-view="{view}">', 1)
+        page = page.replace(f'<section id="{section}">', f'<section id="{section}" data-view="network">')
     page = page.replace("</style>", '</style>\n<link rel="stylesheet" href="/static/lab.css">', 1)
     page = re.sub(r"<title>.*?</title>", lambda m: f"<title>{e(title(lab.settings))}</title>", page, count=1).replace("<small>since v5.8</small>", "")
     page = re.sub(r'<header class="masthead">.*?</header>', lambda m: HOME, page, count=1, flags=re.S)
     page = page.replace('<div class="shell">', BAR.replace("TITLE", e(title(lab.settings))) + '<div class="shell">', 1)
     return ('<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
-            f'<meta name="csrf" content="{e(csrf)}">\n<script src="/static/theme.js"></script>\n<script src="/static/lab.js" defer></script>\n' + page + "\n</html>\n")
+            f'<meta name="csrf" content="{e(csrf)}">\n<script src="/static/theme.js"></script>\n<script src="/static/lab.js" defer></script>\n<script src="/static/more.js" defer></script>\n' + page + "\n</html>\n")
 
 
 def put(page, section, body, notes=True):
@@ -169,11 +147,10 @@ def put(page, section, body, notes=True):
     return page[:m.start()] + m[1] + body + rest + m[3] + page[m.end():]
 
 
-GUIDES = {"meross", "tvs", "fans", "minecraft", "runbooks", "gotchas", "roadmap"}  # how-to pages; every other written section is Network
-
+TABS = (("home", "house", "Home"), ("jobs", "wrench", "Jobs"), ("network", "network", "Network"), ("dashboards", "layout-dashboard", "Dashboards"), ("roadmap", "map", "Roadmap"), ("guides", "book-open", "Guides"))
 BAR = """
 <header class="bar"><a class="brand" href="#home">TITLE</a>
-  <nav class="tabs" aria-label="Pages"><a href="#home"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#house"></use></svg>Home</a><a href="#jobs"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#wrench"></use></svg>Jobs</a><a href="#network"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#network"></use></svg>Network</a><a href="#guides"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#book-open"></use></svg>Guides</a></nav>
+  <nav class="tabs" aria-label="Pages">""" + "".join(f'<a href="#{i}"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#{pic}"></use></svg>{name}</a>' for i, pic, name in TABS) + """</nav>
   <select id="theme" aria-label="Colors"><option value="">Match my device</option><option value="light">Light</option><option value="dark">Dark</option></select>
   <button id="logout" type="button" class="plain">Sign out</button></header>
 <noscript><p>This page needs JavaScript to show live numbers and run jobs.</p></noscript>
@@ -186,16 +163,28 @@ HOME = """
   <div id="results" aria-live="polite"></div>
   <ol id="path" class="path" aria-label="From the internet to the house"></ol>
   <div class="cols">
-    <div class="part"><h2>Apps</h2><div id="apps" class="apps"></div></div>
-    <div class="part"><h2>House</h2><div id="house"></div></div>
-    <div class="part"><h2>Do something</h2><div id="common"></div></div>
-    <div class="part"><h2>Server</h2><div id="server"></div></div>
+    <div class="stack">
+      <div class="part"><h2>Apps</h2><div id="apps" class="apps"></div></div>
+      <div class="part"><h2>Do something</h2><div id="common"></div></div>
+      <div class="part"><h2>Minecraft</h2><div id="worlds" class="worlds"></div></div>
+      <div class="part"><h2>Wi-Fi load</h2><div id="load" class="worlds"></div></div>
+      <div class="part"><h2>Printer</h2><div id="printer"></div></div>
+    </div>
+    <div class="stack">
+      <div class="part first"><h2>House</h2><div id="house"></div></div>
+      <div class="part"><h2>Server</h2><div id="server"></div></div>
+      <div class="part"><h2>Internet speed</h2><div id="speed"></div></div>
+      <div class="part"><h2>Backups</h2><div id="saved"></div></div>
+    </div>
   </div>
 </section>
 <section id="jobs" data-view="jobs"><h2>Jobs</h2><p class="lead">Every job shows what it will do before it changes anything.</p>
   <div id="job-list"></div>
   <h3>Recent jobs</h3><div id="runs"></div>
 </section>
+<section id="dashboards" data-view="dashboards"></section>
+<section id="roadmap" data-view="roadmap"></section>
+<section id="guides" data-view="guides"></section>
 <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
 """
 

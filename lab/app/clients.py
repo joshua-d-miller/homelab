@@ -19,9 +19,9 @@ _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedire
 
 
 def request(name, method, url, headers=None, body=None, timeout=30, raw=False):
-    data = json.dumps(body).encode() if body is not None else None
+    data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers=dict(headers or {}))
-    if data is not None:
+    if data is not None and not isinstance(body, bytes):
         req.add_header("Content-Type", "application/json")
     try:
         with _opener.open(req, timeout=timeout) as r:
@@ -208,6 +208,27 @@ class HomeAssistant:
                     raise ApiError(f"Home Assistant said: {r['error'].get('message')}")
                 results.append(r["result"])
             return results
+
+
+class Tailscale:
+    def __init__(self, settings, secrets):
+        self.url = os.environ.get("TAILSCALE_BASE_URL", "https://api.tailscale.com")  # the tests use their own
+        client, secret = need(secrets, "tailscale_client_id", "tailscale_client_secret")
+        form = urllib.parse.urlencode({"client_id": client, "client_secret": secret, "grant_type": "client_credentials"}).encode()
+        r = request("Tailscale", "POST", self.url + "/api/v2/oauth/token", {"Content-Type": "application/x-www-form-urlencoded"}, form)
+        self.headers = {"Authorization": "Bearer " + r["access_token"], "Accept": "application/hujson"}
+
+    def policy(self):
+        return request("Tailscale", "GET", self.url + "/api/v2/tailnet/-/acl", self.headers, raw=True).decode()
+
+
+class Crafty:
+    def __init__(self, settings, secrets):
+        self.url = settings.get("crafty", "")
+        self.headers = {"Authorization": "Bearer " + need(secrets, "crafty_token")[0]}
+
+    def get(self, path):
+        return request("Crafty", "GET", f"{self.url}/api/v2{path}", self.headers, timeout=10)["data"]
 
 
 class Remote:

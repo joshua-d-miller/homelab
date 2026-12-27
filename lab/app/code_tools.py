@@ -5,6 +5,8 @@ from clients import ApiError
 
 
 class Code:
+    Error = ApiError
+
     def __init__(self, root, state, settings, secrets):
         self.root, self.state, self.settings, self.secrets = pathlib.Path(root), pathlib.Path(state), settings, secrets
 
@@ -12,7 +14,8 @@ class Code:
         s = self.secrets
         login = {"opnsense": {"OPNSENSE_URI": self.settings["urls"]["opnsense"], "OPNSENSE_API_KEY": s.get("opnsense_jobs_key", ""),
                               "OPNSENSE_API_SECRET": s.get("opnsense_jobs_secret", "")},
-                 "proxmox": {"PROXMOX_VE_ENDPOINT": self.settings["urls"]["proxmox"], "PROXMOX_VE_API_TOKEN": s.get("proxmox_build_token", "")}}
+                 "proxmox": {"PROXMOX_VE_ENDPOINT": self.settings["urls"]["proxmox"], "PROXMOX_VE_API_TOKEN": s.get("proxmox_build_token", "")},
+                 "tailscale": {"TAILSCALE_OAUTH_CLIENT_ID": s.get("tailscale_client_id", ""), "TAILSCALE_OAUTH_CLIENT_SECRET": s.get("tailscale_client_secret", "")}}
         if not s.get("state_passphrase") or not all(login[part].values()):
             raise ApiError(f"the {part} login for changes is not set up yet: run 'lab setup'")
         return {**os.environ, **login[part], "TF_VAR_state_passphrase": s["state_passphrase"], "TF_IN_AUTOMATION": "1"}
@@ -25,13 +28,13 @@ class Code:
         return r
 
     def read(self, file):
-        return json.loads((self.root / file).read_text())
+        text = (self.root / file).read_text()
+        return json.loads(text) if file.endswith(".json") else text
 
     def write(self, file, data):
         path = self.root / file
         with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
-            json.dump(data, f, indent=2, sort_keys=True)
-            f.write("\n")
+            f.write(json.dumps(data, indent=2, sort_keys=True) + "\n" if file.endswith(".json") else data)
         os.chmod(f.name, 0o644)
         os.replace(f.name, path)
 
@@ -57,6 +60,7 @@ class Code:
         changes = {c["address"]: "+".join(c["change"]["actions"]) for c in shown.get("resource_changes", [])
                    if c["change"]["actions"] not in (["no-op"], ["read"])}
         plan = Plan(self, part, file, edits, before, changes, text.strip())
+        plan.found = {c["address"]: c["change"]["before"] for c in shown.get("resource_changes", [])}  # how each thing is right now
         if expect is not None and changes != expect:
             plan.discard()
             extra = [f"{v} {k}" for k, v in changes.items() if expect.get(k) != v]
@@ -64,6 +68,12 @@ class Code:
                            "changed outside the code. Run 'Match OPNsense to the code' first" if extra else
                            "OpenTofu sees nothing to change, so this may already be done")
         return plan
+
+    def ids(self, part, kind):
+        """{the other system's ID: our key} for everything of one kind."""
+        shown = json.loads(self.tofu(part, "show", "-json").stdout)
+        rows = shown.get("values", {}).get("root_module", {}).get("resources", [])
+        return {r["values"]["id"]: r["index"] for r in rows if r["type"] == kind}
 
     def differs(self, part):
         return self.tofu(part, "plan", "-input=false", "-no-color", "-lock=false", "-detailed-exitcode", ok=(0, 2)).returncode == 2

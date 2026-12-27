@@ -2,7 +2,7 @@
 import ipaddress
 import xml.etree.ElementTree as ET
 
-from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox
+from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox, Tailscale
 
 
 def text(node, path, default=""):
@@ -154,10 +154,16 @@ def home_assistant(api):
                                for k, s in states.items() if k.startswith("update.") and s["state"] == "on"), key=lambda u: u["id"])}
 
 
+def tailscale(api):
+    return {"policy": api.policy().splitlines()}  # lines, so the history shows what changed
+
+
 def sources(settings, secrets):
+    """Every system to read. Tailscale only once it has a login, since not everyone uses it."""
+    more = {"tailscale": lambda: tailscale(Tailscale(settings, secrets))} if secrets.get("tailscale_client_id") else {}
     return {"opnsense": lambda: opnsense(OPNsense(settings, secrets, "view").config_xml()),
             "omada": lambda: omada(Omada(settings, secrets)), "proxmox": lambda: proxmox(Proxmox(settings, secrets)),
-            "npm": lambda: npm(NPM(settings, secrets)), "home_assistant": lambda: home_assistant(HomeAssistant(settings, secrets))}
+            "npm": lambda: npm(NPM(settings, secrets)), "home_assistant": lambda: home_assistant(HomeAssistant(settings, secrets)), **more}
 
 
 def label(item):

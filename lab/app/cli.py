@@ -7,10 +7,12 @@
   lab import-blocklists     bring OPNsense's current blocklist policies into the code (once)
   lab opnsense <command>    any OpenTofu command, such as: lab opnsense plan
   lab proxmox <command>     the same for containers
+  lab tailscale <command>   the same for Tailscale's access rules
+  lab speed                 test the internet connection now
 """
 import getpass, json, os, pathlib, shutil, subprocess, sys, time
 
-import jobs
+import jobs, speed
 from clients import ApiError
 from lab import Busy, Lab, ROOT, SECRETS, load
 
@@ -21,7 +23,12 @@ LOGINS = [
     ("omada_id", "Omada viewer app: Omada ID", 16), ("omada_client_id", "Omada viewer app: client ID", 16), ("omada_client_secret", "Omada viewer app: client secret", 16),
     ("npm_email", "Nginx Proxy Manager lab user: email", 5), ("npm_password", "Nginx Proxy Manager lab user: password", 8),
     ("ha_token", "Home Assistant long-lived token", 40),
+    ("crafty_token", "Crafty API key, to show worlds and players", 20),
+    ("tailscale_client_id", "Tailscale OAuth client: ID", 8), ("tailscale_client_secret", "Tailscale OAuth client: secret", 20),
     ("proxmox_view_token", "Proxmox view token", 20), ("proxmox_build_token", "Proxmox build token", 20)]
+
+
+PARTS = ("opnsense", "proxmox", "tailscale")
 
 
 def write_secrets(data):
@@ -38,6 +45,8 @@ def write_secrets(data):
 def setup(args):
     from server import hash_password
     data = load(SECRETS, {})
+    if args == ["--ready"]:
+        return ready(data)
     if args == ["--stdin"]:  # the installer hands over the Proxmox tokens it made
         given = json.load(sys.stdin)
         if set(given) - {name for name, _, _ in LOGINS}:
@@ -62,15 +71,20 @@ def setup(args):
             data[name] = hash_password(v) if name == "page_password" else v
             write_secrets(data)
             break
+    ready(data)
+    print("\nReady. Now run: lab check")
+
+
+def ready(data):
+    """Download the parts OpenTofu needs. Safe to run again; an update can bring new ones."""
     if data.get("state_passphrase"):
-        print("\nSaved. Getting OpenTofu ready...")
-        for part in ("opnsense", "proxmox"):
+        print("Getting OpenTofu ready...")
+        for part in PARTS:
             as_lab = ["runuser", "-u", "lab", "--"] if os.geteuid() == 0 and "LAB_ROOT" not in os.environ else []
             r = subprocess.run([*as_lab, "tofu", f"-chdir={ROOT / part}", "init", "-input=false", "-no-color"], text=True, capture_output=True,
                                env={**os.environ, "TF_VAR_state_passphrase": data["state_passphrase"]})
             if r.returncode:
                 sys.exit(f"OpenTofu could not get ready for {part}. Run 'lab setup' again to retry.\n{r.stderr.strip()[-800:]}")
-    print("\nReady. Now run: lab check")
 
 
 def check(lab, title="Check run by hand", tell=False, wait=60):
@@ -91,10 +105,13 @@ def run_job(lab, name, pairs):
     for f in job.fields:
         if f.name in given:
             continue
+        if f.kind == "textarea":
+            sys.exit("This one needs the page, or edit the file and run the matching job")
         if f.kind == "select":
             print(f"{f.label}: " + ", ".join(f"{v} ({t})" if v != t else v for v, t in f.choices(ctx)))
         ask = getpass.getpass if f.kind == "password" else input
-        given[f.name] = ask(f"{f.label}" + (f" ({f.hint})" if f.hint else "") + (f" [{f.default}]" if f.default else "") + ": ").strip() or f.default
+        default = f.default(ctx) if callable(f.default) else f.default
+        given[f.name] = ask(f"{f.label}" + (f" ({f.hint})" if f.hint else "") + (f" [{default}]" if default else "") + ": ").strip() or default
     key, plan = lab.preview(name, given)
     print("\nThis will:\n" + "\n".join(f"  - {l}" for l in plan.lines) + (f"\n\nNote: {plan.warning}" if plan.warning else ""))
     if input("\nApply? Type yes: ").strip() != "yes":
@@ -122,6 +139,9 @@ def follow(lab, run_id):
             if shown.get(i) != s["state"] and s["state"] != "waiting":
                 print(f"  {s['label']}: {s['state']}" + (f" ({s['note']})" if s["note"] else ""))
                 shown[i] = s["state"]
+        if run.get("ask") and run_id in lab.answers:
+            print(f"  {run['ask']}")
+            (lab.keep if input("  Does everything still work? Type yes to keep it: ").strip() == "yes" else lab.revert)(run_id)
         if run["state"] not in ("running", "undoing"):
             if run["error"] and run["state"] == "failed":
                 print(f"\nStopped: {run['error']}")
@@ -165,8 +185,13 @@ def main(argv):
     if command == "check":
         return check(lab)
     if command == "nightly":
+        speed.measure(lab.state)
         check(lab, "Nightly check", tell=True, wait=3600)
         return 0  # a failed check is news for the page and phone, not a broken service
+    if command == "speed":
+        r = speed.measure(lab.state)
+        print(r.get("error") or f"{r['down']} Mbps down, {r['up']} Mbps up, {r['ping']} ms")
+        return 0
     if command == "jobs":
         for j in jobs.JOBS.values():
             print(f"{j.id:18} {j.title}: {j.about}")
@@ -175,7 +200,7 @@ def main(argv):
         return run_job(lab, args[0], args[1:])
     if command == "import-blocklists":
         return import_blocklists(lab)
-    if command in ("opnsense", "proxmox") and args:
+    if command in PARTS and args:
         os.execvpe("tofu", ["tofu", f"-chdir={ROOT / command}", *args], lab.context().code.env(command))
     print(__doc__.strip())
     return 1

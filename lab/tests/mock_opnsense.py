@@ -48,6 +48,12 @@ S = {
     "mdns": "10.0.10.20/32,10.0.20.20/32", "nat": "", "upnp": "0", "fail": "", "calls": [],
 }
 
+S["rules"] = {f"00000000-0000-4000-8000-{i:012d}": r for i, r in enumerate(S["rules"])}
+# What OPNsense fills in for a rule, and the fields it returns as {option: {value, selected}}.
+PICKS = ("interface categories action direction ipprotocol protocol icmptype tcpflags1 tcpflags2 sched statetype state-policy overload shaper1 shaper2 gateway replyto prio set-prio set-prio-low tos").split()
+RULE = {**dict.fromkeys(PICKS, ""), "statetype": "keep", "nosync": "0", "allowopts": "0", "log": "0", "nopfsync": "0", "disablereplyto": "0", "tcpflags_any": "0", "interfacenot": "0", "source_not": "0", "destination_not": "0",
+        **dict.fromkeys("sort_order source_port destination_port statetimeout adaptivestart adaptiveend max max-src-nodes max-src-states max-src-conn max-src-conn-rate max-src-conn-rates tag tagged".split(), "")}
+
 
 def xml(tag, value, attr=""):
     if isinstance(value, dict):
@@ -64,14 +70,13 @@ def many(tag, rows):
 def config():
     VLAN = {"lan": 10, "opt1": 20, "opt2": 30, "opt3": 40}
     faces = {"wan": ("igb0", ""), "lan": ("vtnet0", "LAN"), "opt1": ("vtnet0_vlan20", "IoT"), "opt2": ("vtnet0_vlan30", "Guest"), "opt3": ("vtnet0_vlan40", "Work")}
-    rules = {f"00000000-0000-4000-8000-{i:012d}": r for i, r in enumerate(S["rules"])}
     aliases = {f"00000000-0000-4000-9000-{i:012d}": dict(enabled="1", name=n, type=t, content=c, description="") for i, (n, (t, c)) in enumerate(S["alias"].items())}
     subnets = {u: dict(subnet=n, description="", pools=n.replace("0/24", "100-") + n.replace("0/24", "199")) for u, n in SUBNETS.items()}
     return ("<?xml version=\"1.0\"?>\n<opnsense><system><user><name>root</name><password>SECRET-hash</password><otp_seed>SECRET-otp</otp_seed></user></system>"
             "<interfaces>" + "".join(xml(k, {"if": i, "descr": d, "enable": "1", **({"ipaddr": "dhcp"} if k == "wan" else {"ipaddr": f"10.0.{VLAN[k]}.1", "subnet": "24"})}) for k, (i, d) in faces.items()) + "</interfaces>"
             "<vlans>" + "".join(xml("vlan", {"if": "vtnet0", "tag": t, "vlanif": f"vtnet0_vlan{t}"}) for t in (20, 30, 40)) + "</vlans>"
             "<nat><outbound><mode>automatic</mode></outbound>" + S["nat"] + "</nat><filter><rule><type>pass</type><interface>lan</interface><disabled>1</disabled></rule></filter>"
-            "<OPNsense><Firewall><Filter><rules>" + many("rule", rules) + "</rules></Filter><Alias><aliases>" + many("alias", aliases) + "</aliases></Alias></Firewall>"
+            "<OPNsense><Firewall><Filter><rules>" + many("rule", S["rules"]) + "</rules></Filter><Alias><aliases>" + many("alias", aliases) + "</aliases></Alias></Firewall>"
             "<freeradius><general>" + "".join(xml(k, v) for k, v in S["radius"].items()) + "</general><client><clients><client><secret>SECRET-radius</secret></client></clients></client>"
             "<user><users>" + many("user", S["user"]) + "</users></user></freeradius>"
             "<Kea><dhcp4><subnets>" + many("subnet4", subnets) + "</subnets><reservations>" + many("reservation", S["reservation"]) + "</reservations></dhcp4></Kea>"
@@ -82,6 +87,9 @@ def config():
 
 def shown(kind, row):
     """OPNsense returns choice fields as {option: {value, selected}}."""
+    if kind == "rules":
+        row = {**RULE, **row}
+        return {"rule": {k: {o: {"value": o, "selected": 1} for o in v.split(",")} if k in PICKS else v for k, v in row.items()}}
     out = dict(row)
     for key in CHOICES & row.keys():
         chosen = [v for v in row[key].split(",") if v]
@@ -133,11 +141,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply({"rows": [{"uuid": u, **r} for u, r in S["user"].items()]})
         if path == "/api/unbound/settings/searchdnsbl":
             return self.reply({"rows": [{"uuid": u, **r} for u, r in S["blocklist"].items()]})
-        m = re.fullmatch(r"/api/(?:unbound/settings|kea/dhcpv4|freeradius/user)/(add|get|set|del)(hostoverride|dnsbl|reservation|user)(?:/([\w-]+))?", path)
+        if path == "/api/firewall/filter/apply":
+            return self.reply({"status": "OK\n\n"})
+        m = re.fullmatch(r"/api/(?:unbound/settings|kea/dhcpv4|freeradius/user|firewall/filter)/(add|get|set|del)(hostoverride|dnsbl|reservation|user|rule)(?:/([\w-]+))?", path)
         if not m:
             print("NOT FOUND", self.command, self.path, flush=True)
             return self.reply({"message": "Not found"}, 404)
         action, kind, key = m[1], {"hostoverride": "host", "dnsbl": "blocklist"}.get(m[2], m[2]), m[3]
+        body = {("rules" if k == "rule" else k): v for k, v in body.items()}
+        kind = "rules" if kind == "rule" else kind
         rows = S[kind]
         if action == "add":
             if kind == "reservation" and any(r["ip_address"] == body[kind]["ip_address"] for r in rows.values()):

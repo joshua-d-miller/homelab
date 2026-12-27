@@ -289,10 +289,10 @@ RULES = [
     ("lists", "Blocklists still download", list_downloads), ("bridges", "HomeKit bridges are running", bridges)]
 
 
-def run(facts, settings, extra=()):
+def run(facts, settings, extra=(), only=None):
     """Settings can list checks to leave out under "skip_checks", for things this network doesn't have."""
     results = []
-    for key, name, check in [r for r in [*RULES, *extra] if r[0] not in settings.get("skip_checks", [])]:
+    for key, name, check in [r for r in [*RULES, *extra] if r[0] not in settings.get("skip_checks", []) and (only is None or r[0] in only)]:
         try:
             outcome, detail = "pass", check(facts, settings)
         except Broken as e:

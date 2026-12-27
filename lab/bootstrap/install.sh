@@ -73,10 +73,14 @@ if more:
         pct exec "$CTID" -- rm /root/new-settings.json
     fi
     tar -C "$HERE" --exclude=.git --exclude=.terraform --exclude='*.tfstate*' --exclude=./config/settings.json --exclude='./opnsense/*.json' \
-        --exclude=./proxmox/containers.json --exclude=./facts --exclude=./dashboards -cf "$TMP/repo.tar" .
+        --exclude=./proxmox/containers.json --exclude=./facts --exclude=./dashboards \
+        --exclude=./roadmap.json --exclude='./tailscale/*.json' --exclude=./tailscale/policy.hujson -cf "$TMP/repo.tar" .
     pct push "$CTID" "$TMP/repo.tar" /root/repo.tar
+    # Lists this version adds. One you already have is never replaced.
+    (cd "$HERE" && tar -cf "$TMP/lists.tar" ./roadmap.json ./opnsense/*.json ./tailscale/*.json ./tailscale/policy.hujson)
+    pct push "$CTID" "$TMP/lists.tar" /root/lists.tar
     # The lock waits for a running job.
-    pct exec "$CTID" -- flock -w 1200 /var/lib/lab/lock sh -c "tar -C $REPO --no-same-owner -xf /root/repo.tar && rm /root/repo.tar"
+    pct exec "$CTID" -- flock -w 1200 /var/lib/lab/lock sh -c "tar -C $REPO --no-same-owner -xf /root/repo.tar && tar -C $REPO --no-same-owner --skip-old-files -xf /root/lists.tar && rm /root/repo.tar /root/lists.tar"
 fi
 
 step "Installing inside infra (a few minutes)"
@@ -114,7 +118,9 @@ install -m 755 "$HERE/bootstrap/infra-backup.sh" /usr/local/sbin/infra-backup
 echo "30 1 * * * root CTID=$CTID /usr/local/sbin/infra-backup" > /etc/cron.d/infra-backup
 
 step "Your logins"
-if pct exec "$CTID" -- grep -qs state_passphrase /etc/lab/secrets.json; then echo "Already saved. To change one: pct exec $CTID -- lab setup"
+if pct exec "$CTID" -- grep -qs state_passphrase /etc/lab/secrets.json; then
+    pct exec "$CTID" -- lab setup --ready
+    echo "Already saved. To add or change one: pct enter $CTID, then lab setup"
 elif [ -t 0 ]; then pct exec "$CTID" -- lab setup; else echo "Skipped (no terminal). Run: pct exec $CTID -- lab setup"; fi
 
 cat <<TXT

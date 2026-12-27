@@ -6,6 +6,8 @@ locals {
   reservations = jsondecode(file("${path.module}/reservations.json"))
   policies     = jsondecode(file("${path.module}/blocklists.json"))
   allowed      = jsondecode(file("${path.module}/allowed.json"))
+  rules        = jsondecode(file("${path.module}/rules.json"))
+  adopt        = jsondecode(file("${path.module}/adopt.json"))
 }
 
 # Internal names. Each points at Nginx Proxy Manager, never at the service itself.
@@ -52,4 +54,29 @@ resource "opnsense_unbound_dnsbl" "policy" {
   lifecycle {
     prevent_destroy = true
   }
+}
+
+# Firewall rules. "Copy the firewall rules into the code" fills rules.json from OPNsense, and
+# adopt.json for the moment it takes OpenTofu to take over the rules that were already there.
+import {
+  for_each = local.adopt # our key => OPNsense's own ID
+  to       = opnsense_firewall_filter.rule[each.key]
+  id       = each.value
+}
+
+resource "opnsense_firewall_filter" "rule" {
+  for_each = local.rules
+
+  enabled           = try(each.value.enabled, null)
+  sequence          = try(each.value.sequence, null)
+  description       = try(each.value.description, null)
+  categories        = try(each.value.categories, null)
+  no_xmlrpc_sync    = try(each.value.no_xmlrpc_sync, null)
+  interface         = try(each.value.interface, {})
+  filter            = each.value.filter
+  stateful_firewall = try(each.value.stateful_firewall, null)
+  traffic_shaping   = try(each.value.traffic_shaping, null)
+  source_routing    = try(each.value.source_routing, null)
+  priority          = try(each.value.priority, null)
+  internal_tagging  = try(each.value.internal_tagging, null)
 }

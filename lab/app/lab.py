@@ -1,13 +1,13 @@
 """The lab: collects facts, runs the checks, runs jobs and keeps the git history."""
 import contextlib, datetime, fcntl, json, os, pathlib, secrets as random, subprocess, threading, time
 
-import collect, jobs, rules
+import collect, firewall, jobs, roadmap, rules, speed, tailnet
 from clients import ApiError, HomeAssistant
 
 ROOT = pathlib.Path(os.environ.get("LAB_ROOT") or pathlib.Path(__file__).resolve().parent.parent)
 STATE = pathlib.Path(os.environ.get("LAB_STATE") or "/var/lib/lab")
 SECRETS = pathlib.Path(os.environ.get("LAB_SECRETS") or "/etc/lab/secrets.json")
-SOURCES = {"opnsense": "OPNsense", "omada": "Omada", "proxmox": "Proxmox", "npm": "Nginx Proxy Manager", "home_assistant": "Home Assistant"}
+SOURCES = {"opnsense": "OPNsense", "omada": "Omada", "proxmox": "Proxmox", "npm": "Nginx Proxy Manager", "home_assistant": "Home Assistant", "tailscale": "Tailscale"}
 now = lambda: int(time.time())
 
 
@@ -32,7 +32,8 @@ def save(path, data):
 class Lab:
     def __init__(self, poll=5):
         self.root, self.state, self.poll = ROOT, STATE, poll
-        self.plans, self.undos, self.previews, self.checking = {}, {}, {}, False
+        self.plans, self.undos, self.previews, self.checking, self.answers = {}, {}, {}, False, {}
+        self.notes = threading.Lock()
         for folder in (STATE / "runs", ROOT / "facts"):
             folder.mkdir(exist_ok=True)
 
@@ -75,7 +76,9 @@ class Lab:
                 facts[key] = None  # old facts stay in git, but no check may pass on them
                 error = str(e) if isinstance(e, ApiError) else f"its answer was not as expected ({type(e).__name__}: {e})"
                 status["sources"][key] = {"at": status["sources"].get(key, {}).get("at", 0), "error": error}
-        status["results"] = rules.run(facts, self.settings, [("code", "OPNsense matches the code", self.check_code),
+        self.remember_rules()
+        mine = [("tailscale", "Tailscale matches the code", self.check_tailscale)] if self.code("tailscale/policy.hujson").strip() else []
+        status["results"] = rules.run(facts, self.settings, [("code", "OPNsense matches the code", self.check_code), *mine,
                                                             ("hours", "Hour-long unblocks end on time", self.check_hours)])
         for r in status["results"]:
             for key in SOURCES:
@@ -96,7 +99,55 @@ class Lab:
             raise rules.Unknown(str(e)) from None
         if differs:
             raise rules.Broken("a setting managed here was changed somewhere else. 'Match OPNsense to the code' shows what")
-        return "names, reservations and blocklists match git"
+        return "names, reservations, blocklists and firewall rules match git" if self.code("opnsense/rules.json") else "names, reservations and blocklists match git"
+
+    def check_tailscale(self, facts, settings):
+        if not tailnet.same("\n".join(rules.fact(facts, "tailscale", "policy")), self.code("tailscale/policy.hujson")):
+            raise rules.Broken("someone changed the rules outside the code. 'Match Tailscale to the code' shows what")
+        return "the policy file matches git"
+
+    def code(self, file):
+        try:
+            return jobs.Code(ROOT, STATE, self.settings, self.secrets).read(file)
+        except FileNotFoundError:
+            return ""
+
+    def remember_rules(self):
+        """OPNsense numbers a rule itself when it is made, so keep which number is which of ours."""
+        if self.code(firewall.FILE):
+            try:
+                save(STATE / "rule-ids.json", jobs.Code(ROOT, STATE, self.settings, self.secrets).ids("opnsense", firewall.KIND))
+            except ApiError as e:
+                print(f"rule numbers not read: {e}", flush=True)
+
+    # ---- pages that are read from the facts and the code
+    def firewall_view(self):
+        facts = self.facts()
+        return firewall.view(facts, self.code(firewall.FILE) or {}, load(STATE / "rule-ids.json", {})) if facts["opnsense"] else {"networks": [], "aliases": [], "gone": [], "taken_over": False}
+
+    def tailscale_view(self):
+        facts = self.facts()["tailscale"]
+        return {**(tailnet.view("\n".join(facts["policy"]), self.code(tailnet.FILE)) if facts else {"rules": []}), "ready": bool(self.secrets.get("tailscale_client_id")),
+                "problem": self.status()["sources"].get("tailscale", {}).get("error", "")}
+
+    def plans_list(self):
+        return load(ROOT / roadmap.FILE, [])
+
+    def change_plan(self, body):
+        with self.notes:  # not the job lock: a plan can be written down while a job runs
+            plans, what = roadmap.change(self.plans_list(), body)
+            save(ROOT / roadmap.FILE, plans)
+            try:
+                with self.lock():
+                    self.git("add", "--", roadmap.FILE)
+                    if self.git("status", "--porcelain", "--", roadmap.FILE).strip():
+                        self.git("commit", "-q", "-m", what, "--", roadmap.FILE)
+            except Busy:
+                pass  # a job is running; its commit takes this along
+        return plans
+
+    def measure_later(self):
+        threading.Thread(target=speed.measure, args=(STATE,), daemon=True).start()
 
     def check_hours(self, facts, settings):
         late = [d for d, a in load(ROOT / "opnsense/allowed.json", {}).items() if a["until"] and a["until"] < now() - 900]
@@ -162,7 +213,7 @@ class Lab:
             try:
                 key, p = self.preview(job_id, values)
                 out = {"state": "ready", "key": key, "lines": p.lines, "steps": [{"label": s.label, "undo": bool(s.undo)} for s in p.steps],
-                       "warning": p.warning, "detail": p.detail[:200000]}
+                       "warning": p.warning, "confirm": bool(p.confirm), "detail": p.detail[:200000]}
             except Busy as e:
                 out = {"state": "error", "error": str(e)}
             except Exception as e:
@@ -242,13 +293,44 @@ class Lab:
                     run["can_undo"] = any(s.undo for s, r in zip(plan.steps, run["steps"]) if r["state"] in ("done", "failed"))
                     self.save_run(run)
                     break
-            self.after(run, run["title"] + ("" if end == "done" else " (stopped partway)"))
+            if plan.confirm and (end == "failed" or not self.confirmed(run, plan)):
+                run["error"] = run["error"] or "Nobody said it still works, so everything was put back"
+                end = "undo failed" if self.put_back(run, plan) else "undone"
+                if end == "undone":
+                    self.undos.pop(run["id"], None)
+                run["can_undo"] = end == "undo failed"
+            self.after(run, run["title"] + {"done": "", "undone": " (put back)"}.get(end, " (stopped partway)"))
             run["state"] = end
             self.save_run(run)
         finally:
             if plan.discard:
                 plan.discard()
             lock.__exit__(None, None, None)
+
+    def confirmed(self, run, plan, seconds=120):
+        """Like a screen resolution change: without a yes in two minutes it goes back, because no yes may mean you lost contact."""
+        yes = self.answers[run["id"]] = threading.Event()
+        yes.keep = False
+        run.update(ask=plan.confirm, ask_until=now() + seconds)
+        self.save_run(run)
+        yes.wait(seconds)
+        del self.answers[run["id"]]
+        run.update(ask="", ask_until=0)
+        self.save_run(run)
+        return yes.keep
+
+    def answer(self, run_id, keep):
+        waiting = self.answers.get(run_id)
+        if not waiting:
+            raise jobs.Stop("That job is no longer waiting for an answer")
+        waiting.keep = keep
+        waiting.set()
+
+    def keep(self, run_id):
+        self.answer(run_id, True)
+
+    def revert(self, run_id):
+        self.answer(run_id, False)
 
     def reason(self, e):
         return str(e) if isinstance(e, (ApiError, jobs.Stop)) else f"unexpected problem ({type(e).__name__}: {e})"
@@ -270,19 +352,25 @@ class Lab:
         self.save_run(run)
         threading.Thread(target=self.work_undo, args=(run, plan, lock), daemon=True).start()
 
-    def work_undo(self, run, plan, lock):
+    def put_back(self, run, plan):
+        """Undo what was done, last step first. Returns the steps that could not be undone."""
         problems = []
+        self.undos = {run["id"]: plan}
+        for step, row in reversed(list(zip(plan.steps, run["steps"]))):
+            if row["state"] not in ("done", "failed", "undo failed") or not step.undo:
+                continue
+            try:
+                step.undo()
+                row["state"] = "undone"
+            except Exception as e:
+                row["state"], row["note"] = "undo failed", self.reason(e)
+                problems.append(row["label"])
+            self.save_run(run)
+        return problems
+
+    def work_undo(self, run, plan, lock):
         try:
-            for step, row in reversed(list(zip(plan.steps, run["steps"]))):
-                if row["state"] not in ("done", "failed", "undo failed") or not step.undo:
-                    continue
-                try:
-                    step.undo()
-                    row["state"] = "undone"
-                except Exception as e:
-                    row["state"], row["note"] = "undo failed", self.reason(e)
-                    problems.append(row["label"])
-                self.save_run(run)
+            problems = self.put_back(run, plan)
             run["state"] = "undo failed" if problems else "undone"
             run["can_undo"] = bool(problems)
             if not problems:

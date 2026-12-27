@@ -33,13 +33,21 @@ const LOOK = {pass: ["ok", "pass"], fail: ["bad", "fail"], unknown: ["warn", "no
 const pill = (s) => el("span", {className: "pill " + (LOOK[s] || ["dim"])[0]}, (LOOK[s] || [0, s])[1]);
 const checkRow = (r) => el("li", {}, pill(r.outcome), el("span", {}, el("b", {}, r.name), r.detail));
 
-// The page has four tabs. A link to any section opens the tab that holds it.
+// Each tab is a view. A link to any section opens the tab that holds it; #guides/something opens one thing in a tab.
+let arriving = false;  // what loads above a section pushes it down, so go back to it until the person scrolls
+for (const move of ["wheel", "touchmove", "keydown", "mousedown"]) addEventListener(move, () => { arriving = false; }, {passive: true});
+function settle() {
+  const target = $(location.hash.slice(1));
+  if (arriving && target && target.dataset.view === "network") target.scrollIntoView({behavior: "instant"});
+}
+const VIEWS = ["network", "dashboards", "roadmap", "guides"];
 function showView() {
-  const target = $(location.hash.slice(1)), view = ["network", "guides"].find((v) => location.hash === "#" + v) || (target && target.closest("[data-view]") || {dataset: {}}).dataset.view || "home";
+  const first = location.hash.slice(1).split("/")[0], target = $(first), view = VIEWS.find((v) => first === v) || (target && target.closest("[data-view]") || {dataset: {}}).dataset.view || "home";
   document.body.dataset.view = view;
   for (const x of document.querySelectorAll("main > [data-view], .index [data-view]")) x.hidden = x.dataset.view !== view;
   for (const a of document.querySelectorAll(".tabs a")) a.toggleAttribute("aria-current", a.hash === "#" + view);
   if (target && target.dataset.view !== "home" && target.id !== view) target.scrollIntoView(); else scrollTo(0, 0);
+  arriving = true;
 }
 
 const FIX = {code: "match-code", certificates: "use-wildcard"};  // checks that one job can put right
@@ -71,7 +79,8 @@ function showStatus() {
 const COMMON = ["unblock", "add-device", "create-container", "update-container", "update-ha"];
 const JOB_ICONS = {"update-ha": "refresh-cw", "restore-tested": "clipboard-check", "fix-no-response": "wrench", "fix-tv": "tv", "publish-dashboard": "upload", "add-device": "plus", "add-meross": "plus",
   "pin-meross": "pin", "rename-device": "tag", "publish-site": "globe", "remove-site": "trash-2", "use-wildcard": "badge-check", unblock: "lock-open", "block-again": "shield", "remove-list": "list-x",
-  "match-code": "git-compare", describe: "network", "update-container": "refresh-cw", "create-container": "box", "delete-container": "trash-2"};
+  "match-code": "git-compare", describe: "network", "update-container": "refresh-cw", "create-container": "box", "delete-container": "trash-2",
+  "copy-rules": "shield", "copy-tailscale": "network", "match-tailscale": "git-compare"};
 const jobText = (title, about) => el("span", {}, title, el("small", {}, about));
 const jobButton = (j) => el("button", {type: "button", className: "job", disabled: !!j.unavailable, onclick: () => openJob(j)}, icon(JOB_ICONS[j.id] || "wrench"), jobText(j.title, j.unavailable || j.about));
 const shells = () => el("a", {className: "job", href: "#proxmox"}, icon("square-terminal"), jobText("Open a shell", "Pick a container. Opens in Proxmox."));
@@ -79,7 +88,7 @@ const approve = () => state.minecraft && el("a", {className: "job", href: state.
 
 function showJobs() {
   const areas = new Map();
-  for (const j of state.jobs) areas.set(j.area, [...(areas.get(j.area) || []), j]);
+  for (const j of state.jobs.filter((x) => !x.hidden)) areas.set(j.area, [...(areas.get(j.area) || []), j]);
   const groups = [...areas].map(([area, list]) => el("div", {}, el("h3", {}, area), list.map(jobButton)));
   if (state.minecraft) groups.push(el("div", {}, el("h3", {}, "Minecraft"), approve()));
   $("common").replaceChildren(...COMMON.map((id) => state.jobs.find((j) => j.id === id)).filter(Boolean).map(jobButton), shells(), approve(), el("a", {className: "more", href: "#jobs"}, "All jobs"));
@@ -99,19 +108,19 @@ const many = (n, one, more = one + "s") => `${n} ${n === 1 ? one : more}`;
 const row = (name, value, look = "", picture = "gauge") => el("li", {}, el("span", {}, icon(picture), name), el("b", {className: look}, value));
 const down = (p, who) => el("p", {className: "down"}, p.error.startsWith(who) ? p.error : `${who}: ${p.error}`);
 
-function meter(name, used, of, note, picture) {
-  const share = Math.round(100 * used / of), bar = el("span", {className: "meter" + (share >= 90 ? " bad" : share >= 75 ? " warn" : "")}, el("i"));
+function meter(name, used, of, note, picture, [bad, warn] = [90, 75]) {
+  const share = Math.round(100 * used / of), bar = el("span", {className: "meter" + (share >= bad ? " bad" : share >= warn ? " warn" : "")}, el("i"));
   bar.firstChild.style.width = Math.min(share, 100) + "%";
   return el("li", {}, el("span", {}, icon(picture), name), el("b", {}, share + "%"), bar, el("small", {}, note));
 }
 
-function trend(points) {
+function trend(points, caption) {
   if (points.length < 2) return null;
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"), line = document.createElementNS(svg.namespaceURI, "polyline"), top = Math.max(25, ...points);
   svg.setAttribute("viewBox", "0 0 300 48"); svg.setAttribute("preserveAspectRatio", "none"); svg.setAttribute("aria-hidden", "true");
   line.setAttribute("points", points.map((v, i) => `${(300 * i / (points.length - 1)).toFixed(1)},${(46 - 44 * v / top).toFixed(1)}`).join(" "));
   svg.append(line);
-  return el("figure", {}, svg, el("figcaption", {}, `Processor over the last day. Highest ${Math.round(Math.max(...points))}%.`));
+  return el("figure", {}, svg, el("figcaption", {}, caption));
 }
 
 // Lists that were opened stay open when the numbers refresh.
@@ -184,15 +193,57 @@ function showHouse(p) {
     h.show.map((x) => row(x.name, said(x.value))),
     row("TVs on", h.tvs.length ? h.tvs.join(", ") : "None", "", "tv")));
   if (h) out.push(...lightsOn(h.lights), ...notAnswering(h.silent));
-  if (p.minecraft.data) out.push(el("ul", {className: "facts"}, p.minecraft.data.map((m) => row(`Minecraft ${m.name}`, m.up ? "Running" : "Not answering", m.up ? "" : "look", "blocks"))));
   $("house").replaceChildren(...out);
+}
+
+function showWorlds(p) {
+  const m = p.minecraft.data;
+  if (!m) return $("worlds").replaceChildren(down(p.minecraft, "Minecraft"));
+  const say = (w) => !w.up ? w.crashed ? "Crashed" : "Not running" : w.updating ? "Updating" : !m.detail ? "Running" : w.players ? `${many(w.players, "player")} on now` : "Running, nobody on";
+  $("worlds").replaceChildren(...m.worlds.map((w) => el("div", {className: "world" + (w.up ? "" : " off")}, el("b", {}, icon("blocks"), `${w.name} world`), el("span", {className: "say"}, say(w)),
+    el("dl", {}, [["Join", w.join && `${w.join}, port 443`], ["Version", w.version], ["Room for", w.most ? many(w.most, "player") : ""], ["Up for", w.since && since(w.since.replace(" ", "T") + "Z")]].filter(([, v]) => v).map(([k, v]) => el("div", {}, el("dt", {}, k), el("dd", {}, v)))))),
+    el("p", {className: "hint"}, m.problem ? m.problem + " " : "", m.detail ? "" : "Add a Crafty API key with lab setup to see players and versions. ", m.url ? el("a", {href: m.url, target: "_blank", rel: "noopener"}, "Open Crafty") : ""));
+}
+
+function showLoad(p) {
+  const w = p.wifi.data;
+  if (!w) return $("load").replaceChildren(down(p.wifi, "Omada"));
+  const busy = (n) => n >= 75 ? "very busy" : n >= 50 ? "busy" : "quiet";
+  $("load").replaceChildren(...w.load.map((a) => el("div", {className: "world"}, el("b", {}, icon("wifi"), a.name), el("span", {className: "say"}, a.error || many(a.clients, "device")),
+    el("ul", {className: "facts"}, a.radios.map((r) => meter(r.band, r.busy, 100, `${busy(r.busy)}${r.channel ? `, channel ${r.channel}` : ""}${r.others == null ? "" : `, neighbors ${r.others}%`}`, "gauge", [75, 50]))))),
+    el("p", {className: "hint"}, "How much of the time the air is in use. Above 75%, things get slow."));
+}
+
+function showSpeed(p) {
+  const d = p.speed.data;
+  if (!d) return $("speed").replaceChildren(down(p.speed, "Speed test"));
+  const good = d.rows.filter((r) => !r.error), last = d.rows[d.rows.length - 1], top = good[good.length - 1];
+  const go = el("button", {type: "button", className: "quiet turn-off", disabled: d.running, onclick: async () => {
+    go.disabled = true; go.textContent = "Testing…";
+    try { await api("/api/speed", {}); do { await pause(4000); p = await api("/api/live"); } while (p.speed.data && p.speed.data.running); showSpeed(p); } catch (x) { go.after(el("span", {className: "error"}, x.message)); }
+  }}, d.running ? "Testing…" : "Test now");
+  $("speed").replaceChildren(...[last && last.error ? el("p", {className: "down"}, `The last test failed: ${last.error}`) : null,
+    top ? el("ul", {className: "facts"}, row("Download", `${top.down} Mbps`, "", "arrow-down"), row("Upload", `${top.up} Mbps`, "", "arrow-up"), row("Delay", `${top.ping} ms`, "", "gauge")) : el("p", {className: "lead"}, "Not tested yet."),
+    trend(good.map((r) => r.down), `Download, last ${good.length} tests.`), el("p", {className: "hint"}, top ? `Tested ${time(top.at)}, and every night. ` : "Runs every night. ", go)].filter(Boolean));
+}
+
+function showSaved(p) {
+  if (!p.backups.data) return $("saved").replaceChildren(down(p.backups, "Backups"));
+  $("saved").replaceChildren(el("ul", {className: "facts"}, p.backups.data.map((b) => el("li", {}, el("span", {}, icon("database-backup"), b.name), el("b", {className: b.ok ? "" : "look"}, b.at ? since(b.at * 1000) + " ago" : "Unknown"), b.note ? el("small", {}, b.note) : null))));
+}
+
+function showPrinter(p) {
+  const h = p.house.data;
+  $("printer").replaceChildren(...(!h ? [down(p.house, "Home Assistant")] : !h.printers.length ? [el("p", {className: "lead"}, "Add your printer in Home Assistant with the IPP integration.")] : h.printers.map((x) => el("ul", {className: "facts"},
+    row(x.name, {idle: "Ready", printing: "Printing", stopped: "Stopped", unavailable: "Asleep or off", unknown: "Unknown"}[x.state] || said(x.state), x.state === "stopped" ? "look" : "", "printer"),
+    x.ink.map((i) => { const m = meter(i.name, i.level, 100, i.level <= 10 ? "Buy ink" : "", "tag", [101, 101]); if (i.level <= 10) m.querySelector(".meter").classList.add("bad"); return m; })))));
 }
 
 function showServer(p) {
   const s = p.server.data;
   $("server").replaceChildren(...(!s ? [down(p.server, "Proxmox")] : [el("ul", {className: "facts"},
     meter("Processor", s.cpu, 100, "right now", "cpu"), meter("Memory", s.memory.used, s.memory.of, `${size(s.memory.used)} of ${size(s.memory.of)}`, "memory-stick"),
-    s.disks.map((d) => meter(d.name === "local" ? "Disk for backups" : d.name === "local-lvm" ? "Disk for guests" : d.name, d.used, d.of, `${size(d.used)} of ${size(d.of)}`, "hard-drive"))), trend(s.trend)].filter(Boolean)));
+    s.disks.map((d) => meter(d.name === "local" ? "Disk for backups" : d.name === "local-lvm" ? "Disk for guests" : d.name, d.used, d.of, `${size(d.used)} of ${size(d.of)}`, "hard-drive"))), trend(s.trend, `Processor over the last day. Highest ${Math.round(Math.max(...s.trend))}%.`)].filter(Boolean)));
 }
 
 const NODE_ICONS = {internet: "globe", modem: "router", router: "shield", switch: "ethernet-port", ap: "wifi", server: "server"};
@@ -223,10 +274,11 @@ async function showLive() {
   catch (x) {
     // Old numbers would look current, so take them away.
     $("path").replaceChildren(el("li", {className: "broken"}, el("a", {href: "#home"}, el("i", {className: "stop"}, icon("triangle-alert")), el("span", {}, "This page"), el("b", {}, "No answer"), el("small", {}, x.message))));
-    for (const id of ["apps", "house", "server", "map"]) $(id).replaceChildren(el("p", {className: "down"}, "No live numbers right now."));
+    for (const id of ["apps", "house", "server", "map", "worlds", "load", "speed", "saved", "printer"]) $(id).replaceChildren(el("p", {className: "down"}, "No live numbers right now."));
     return;
   }
-  for (const f of [showPath, showApps, showHouse, showServer, showMap]) f(p);
+  for (const f of [showPath, showApps, showHouse, showServer, showMap, showWorlds, showLoad, showSpeed, showSaved, showPrinter]) f(p);
+  settle();
 }
 
 function show(title, ...parts) {
@@ -240,7 +292,8 @@ function openJob(job, values = {}, error = "") {
   const fields = job.fields.map((f) => {
     const id = "field-" + f.name;
     const input = f.kind === "select"
-      ? el("select", {id, name: f.name}, f.choices.map(([v, t]) => el("option", {value: v, selected: v === (values[f.name] || f.default)}, t)))
+      ? el("select", {id, name: f.name}, f.choices.map(([v, t]) => el("option", {value: v, selected: v === (values[f.name] ?? f.default)}, t)))
+      : f.kind === "textarea" ? el("textarea", {id, name: f.name, className: "yaml", rows: 18, spellcheck: false, value: values[f.name] ?? f.default})
       : el("input", {id, name: f.name, type: f.kind, value: (f.kind === "password" ? "" : values[f.name]) || f.default, required: !f.optional, autocomplete: "off", spellcheck: false});
     if (f.kind !== "select") input.setAttribute("autocapitalize", "off");
     if (f.hint) input.setAttribute("aria-describedby", id + "-hint");
@@ -248,6 +301,12 @@ function openJob(job, values = {}, error = "") {
   });
   const go = el("button", {type: "submit"}, "Preview");
   const form = el("form", {className: "fields"}, fields, error ? el("p", {className: "error", role: "alert"}, error) : null, el("div", {className: "row"}, go, closer("Cancel")));
+  // A box for a typed address only shows when its list says so.
+  for (const box of form.querySelectorAll('[name$="_typed"]')) {
+    const list = form.elements[box.name.replace("_typed", "")], fit = () => { box.parentNode.hidden = !list.value.endsWith("typed"); if (box.parentNode.hidden) box.value = ""; };
+    list.addEventListener("change", fit);
+    fit();
+  }
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const filled = Object.fromEntries(new FormData(form));
@@ -274,7 +333,7 @@ function showPreview(job, p, values) {
   show(job.title, el("p", {}, el("b", {}, "This will:")), el("ul", {className: "plain"}, p.lines.map((l) => el("li", {}, l))),
     p.warning ? el("div", {className: "callout warn"}, p.warning) : null,
     el("p", {className: "hint"}, "Steps: " + p.steps.map((s) => s.label).join(" → ") + ". " +
-      (p.steps.some((s) => s.undo) ? "If one fails, it stops there and offers to undo." : "If one fails, it stops there. There is no automatic undo.")),
+      (p.confirm ? "Then you have two minutes to say it still works. Without a yes, everything goes back by itself." : p.steps.some((s) => s.undo) ? "If one fails, it stops there and offers to undo." : "If one fails, it stops there. There is no automatic undo.")),
     p.detail ? el("details", {className: "notes"}, el("summary", {}, "Full details"), el("pre", {className: "plan", tabIndex: 0}, p.detail)) : null,
     problem, el("div", {className: "row"}, apply, el("button", {type: "button", className: "quiet", onclick: () => openJob(job, values)}, "Back"), closer("Cancel")));
 }
@@ -288,25 +347,28 @@ async function watch(id) {
     if (mine !== watching) return;
     if (r) showRun(r);
     if (r && !["running", "undoing"].includes(r.state)) break;
-    if (misses > 30) { show("Lost contact", el("p", {}, "The job may still be running. Reload the page to see it."), closer()); break; }
+    if (misses > 200) { show("Lost contact", el("p", {}, "The job may still be running. Reload the page to see it."), closer()); break; }
     await pause(1500);
   }
   refresh();
+  dispatchEvent(new Event("changed"));  // what the job changed is shown on the page behind it
 }
 
 function showRun(r) {
   const busy = ["running", "undoing"].includes(r.state);
   const act = (what) => async (event) => {
     event.target.disabled = true;
-    try { await api(`/api/runs/${r.id}/${what}`, {}); if (what === "undo") watch(r.id); else { dialog.close(); refresh(); } }
+    try { await api(`/api/runs/${r.id}/${what}`, {}); if (["undo", "keep", "revert"].includes(what)) watch(r.id); else { dialog.close(); refresh(); } }
     catch (x) { event.target.after(el("p", {className: "error", role: "alert"}, x.message)); }
   };
   const stuck = ["failed", "undo failed", "interrupted"].includes(r.state);
-  const checking = r.steps.every((s) => s.state === "done") ? "Done. Running the checks…" : r.steps.some((s) => s.state === "failed") ? "It stopped. Running the checks…" : "Working…";
+  const checking = r.ask ? "Applied. Waiting for you." : r.steps.every((s) => s.state === "done") ? "Done. Running the checks…" : r.steps.some((s) => s.state === "failed") ? "It stopped. Running the checks…" : "Working…";
   const words = {done: "Done.", undone: "Undone. Everything is back as it was.", undoing: "Undoing…", running: checking, failed: "It stopped partway.",
     "undo failed": "Some of it could not be undone.", interrupted: "It was interrupted.", "dealt with": "Marked as dealt with."};
   show(r.title, el("p", {role: "status"}, el("b", {}, words[r.state] || r.state)), r.error ? el("p", {className: "error"}, r.error) : null,
     el("ul", {className: "steps-now"}, r.steps.map((s) => el("li", {}, pill(s.state), el("span", {}, s.label, s.note ? el("span", {className: "hint"}, " · " + s.note) : null)))),
+    r.ask ? el("div", {className: "callout warn"}, el("b", {}, "Does everything still work?"), r.ask, el("span", {}, ` It goes back by itself in ${r.left} seconds.`),
+      el("div", {className: "row"}, el("button", {type: "button", onclick: act("keep")}, "Yes, keep it"), el("button", {type: "button", className: "quiet", onclick: act("revert")}, "No, put it back"))) : null,
     !busy && !stuck && r.state === "done" && r.after ? el("div", {className: "callout"}, el("b", {className: "k"}, "Now you"), r.after) : null,
     el("div", {className: "row"}, stuck && r.can_undo ? el("button", {type: "button", onclick: act("undo")}, "Undo what it did") : null,
       stuck ? el("button", {type: "button", className: "quiet", onclick: act("dismiss")}, "I'll deal with it") : null, closer(busy ? "Close (it keeps going)" : "Close")));
@@ -326,6 +388,6 @@ $("theme").onchange = () => {
 $("logout").onclick = async () => { await api("/api/logout", {}); location.reload(); };
 addEventListener("hashchange", () => { showView(); showLive(); });
 showView();
-refresh().then(showLive);
+const ready = refresh().then(showLive);
 setInterval(showLive, 30000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { showLive(); if (!dialog.open) refresh(); } });

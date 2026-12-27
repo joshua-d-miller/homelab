@@ -1,0 +1,89 @@
+{
+ "guides": [
+  {
+   "id": "restore-ha",
+   "group": "do",
+   "title": "Restore Home Assistant",
+   "about": "An example. Replace it with your own.",
+   "jobs": [
+    "restore-tested"
+   ],
+   "parts": [
+    {
+     "title": "",
+     "steps": [
+      {
+       "text": "Start the new VM."
+      },
+      {
+       "text": "Upload the latest backup on the welcome screen."
+      },
+      {
+       "text": "Enter the backup encryption key."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "page-wont-load",
+   "group": "fix",
+   "title": "An internal page won't load",
+   "about": "403, 502, or the wrong page.",
+   "jobs": [],
+   "parts": [
+    {
+     "title": "",
+     "steps": [
+      {
+       "text": "The name must point at the proxy.",
+       "code": "nslookup name.example.net 10.0.10.1"
+      },
+      {
+       "text": "`403` means the access list said no."
+      },
+      {
+       "text": "`502` means the proxy got no answer. Check the address and port of the app."
+      }
+     ]
+    },
+    {
+     "title": "",
+     "note": "Notes look like this."
+    }
+   ]
+  },
+  {
+   "id": "how-pages",
+   "group": "how",
+   "title": "How a page is reached",
+   "about": "An example with a table.",
+   "jobs": [],
+   "parts": [
+    {
+     "title": "What happens",
+     "points": [
+      "The name points at the proxy.",
+      "The proxy checks who may come in and passes it on."
+     ]
+    },
+    {
+     "title": "Where things are",
+     "rows": [
+      [
+       "Names",
+       "`opnsense/sites.json`"
+      ]
+     ]
+    }
+   ]
+  }
+ ],
+ "facts": [
+  {
+   "topic": "Home Assistant",
+   "title": "Restart it instead of reloading the HomeKit bridge",
+   "text": "An example. Write down the things that cost you an evening."
+  }
+ ]
+}

@@ -1,10 +1,12 @@
 """Live numbers for Home. Each part comes from its own system, so one that is down says so instead of showing old data."""
-import collections, concurrent.futures, socket, time, urllib.parse
+import collections, concurrent.futures, datetime, os, pathlib, socket, time, urllib.parse
 
-import netmap
-from clients import ApiError, HomeAssistant, Omada, OPNsense, Proxmox
+import netmap, speed as speedtest
+from clients import ApiError, Crafty, HomeAssistant, Omada, OPNsense, Proxmox, Remote
 
 _cache, _trend, _registry = {"at": 0, "parts": {}}, {"at": 0, "rows": []}, {"at": 0, "entities": {}, "devices": {}, "areas": {}}
+_saved = {"until": 0, "rows": []}
+STATE = pathlib.Path(os.environ.get("LAB_STATE") or "/var/lib/lab")
 
 # What each website is called on Home. "apps" in settings.json adds to this or replaces it, and comes first.
 APPS = {"ha": ["Home Assistant", "Lights, TVs and automations"], "syncthing": ["Syncthing", "File sync"], "backups": ["Backrest", "Offsite backups"],
@@ -39,6 +41,18 @@ def firewall(s, k, facts):
     return {"leases": OPNsense(s, k, "jobs").call("kea/leases4/search", {"current": 1, "rowCount": 1})["total"]}
 
 
+def radios(o, ap):
+    """How busy the air is on each band of one access point, in percent. Neighbors count too."""
+    r, out = o.get(f"{o.site}/aps/{ap['mac']}/radios"), []
+    for field, band in (("wp2g", "2.4 GHz"), ("wp5g", "5 GHz"), ("wp5g2", "5 GHz (second)"), ("wp6g", "6 GHz")):
+        w = r.get(field) or {}
+        parts = [w.get(x) for x in ("txUtil", "rxUtil", "interUtil")]
+        busy = min(100, sum(x or 0 for x in parts)) if any(x is not None for x in parts) else w.get("busyUtil")
+        if busy is not None:
+            out.append({"band": band, "channel": str(w.get("actualChannel") or "").split("/")[0].strip(), "busy": busy, "others": w.get("interUtil")})
+    return out
+
+
 def wifi(s, k, facts):
     o, clients, page = Omada(s, k), [], 1
     while True:
@@ -46,12 +60,20 @@ def wifi(s, k, facts):
         clients, stat, page = clients + r["data"], r["clientStat"], page + 1
         if not r["data"] or len(clients) >= r["totalRows"]:
             break
-    return {"wireless": stat["wireless"], "wired": stat["wired"], "six": stat["num6g"],
+    devices = o.pages(o.site + "/devices")
+    load = []
+    for d in devices:
+        if d.get("type") == "ap" and d.get("status") != 0:
+            try:
+                load.append({"name": d.get("name") or d["mac"], "clients": sum(c.get("apMac") == d["mac"] for c in clients), "radios": radios(o, d)})
+            except ApiError as e:
+                load.append({"name": d.get("name") or d["mac"], "clients": 0, "radios": [], "error": str(e)})
+    return {"load": load, "wireless": stat["wireless"], "wired": stat["wired"], "six": stat["num6g"],
             "clients": [{"name": c.get("name") or c.get("hostName") or c.get("mac") or "Unnamed", "ip": c.get("ip") or "", "port": c.get("port"),
                          "at": c.get("apMac") or c.get("switchMac") or ""} for c in clients],
             # 0 is Omada's code for a device that is disconnected.
             "devices": [{"name": d.get("name") or d["mac"], "mac": d["mac"], "type": d.get("type") or "other", "model": d.get("modelName") or d.get("model") or "",
-                         "uplink": d.get("uplinkDeviceMac") or "", "up": d.get("status") != 0} for d in o.pages(o.site + "/devices")]}
+                         "uplink": d.get("uplinkDeviceMac") or "", "up": d.get("status") != 0} for d in devices]}
 
 
 def server(s, k, facts):
@@ -117,6 +139,23 @@ def lights_off(settings, secrets, ids):
     _cache["at"] = 0
 
 
+def printers(states, name):
+    """Printers Home Assistant knows through IPP, with their ink. A sleeping printer keeps its last levels."""
+    groups = {}
+    for x in states:
+        if entry(x).get("platform") == "ipp" and x["entity_id"].startswith("sensor."):
+            groups.setdefault(entry(x).get("device_id"), []).append(x)
+    out = []
+    for rows in groups.values():
+        d = device(rows[0])
+        title = d.get("name_by_user") or d.get("name") or "Printer"
+        status = next((x for x in rows if "marker_type" not in x["attributes"] and x["attributes"].get("unit_of_measurement") != "%" and x["attributes"].get("device_class") != "timestamp"), None)
+        ink = [{"name": name(x).removeprefix(title).strip() or name(x), "level": round(float(x["state"]))} for x in rows
+               if x["attributes"].get("unit_of_measurement") == "%" and x["state"].replace(".", "", 1).isdigit()]
+        out.append({"name": title, "state": status["state"] if status else "unknown", "ink": sorted(ink, key=lambda i: i["name"])})
+    return sorted(out, key=lambda p: p["name"])
+
+
 def house(s, k, facts):
     mine = s.get("dashboard", {})
     show, hide = mine.get("show", []), mine.get("hide", [])
@@ -138,7 +177,7 @@ def house(s, k, facts):
             "tvs": [name(by_id[t]) for t in s["home_assistant"]["tvs"] if t in by_id and by_id[t]["state"] not in ("off", "standby", "unavailable", "unknown")],
             "show": [{"name": name(by_id[i]), "value": f"{by_id[i]['state']} {by_id[i]['attributes'].get('unit_of_measurement', '')}".strip().replace(" %", "%")} if i in by_id
                      else {"name": i, "value": "not in Home Assistant"} for i in show],
-            "updates": sum(x["state"] == "on" for x in kind("update")), "silent": silent(states, name, ha.url)}
+            "updates": sum(x["state"] == "on" for x in kind("update")), "silent": silent(states, name, ha.url), "printers": printers(states, name)}
 
 
 def apps(s, k, facts):
@@ -157,10 +196,72 @@ def apps(s, k, facts):
 
 
 def minecraft(s, k, facts):
-    return [{"name": n, "up": answers(s["minecraft_address"], p) is not None} for n, p in s.get("minecraft_worlds", {}).items()]
+    """Each world, from Crafty when it has a login here. Without one, only whether it answers."""
+    names, join = {p: n for n, p in s.get("minecraft_worlds", {}).items()}, s.get("minecraft_join", {})
+    basic = lambda: [{"name": n, "up": answers(s["minecraft_address"], p) is not None, "join": join.get(n, "")} for p, n in names.items()]
+    if not k.get("crafty_token") or not s.get("crafty"):
+        return {"worlds": basic(), "detail": False, "url": s.get("crafty", "")}
+    try:
+        c, worlds = Crafty(s, k), []
+        for x in c.get("/servers"):
+            r = c.get(f"/servers/{x['server_id']}/stats")
+            title = names.get(x.get("server_port")) or x["server_name"]
+            worlds.append({"name": title, "server": x["server_name"], "up": bool(r.get("running")), "version": r.get("version") if r.get("running") else "", "players": r.get("online") or 0,
+                           "most": r.get("max") or 0, "world": r.get("world_name") or "", "since": r.get("started") if r.get("running") and str(r.get("started"))[:2] == "20" else "",
+                           "updating": bool(r.get("updating")), "crashed": bool(r.get("crashed")), "join": join.get(title, "")})
+        return {"worlds": sorted(worlds, key=lambda w: w["name"]), "detail": True, "url": s["crafty"]}
+    except (ApiError, KeyError, TypeError) as e:  # Crafty being down doesn't mean the worlds are
+        return {"worlds": basic(), "detail": False, "url": s["crafty"], "problem": str(e) if isinstance(e, ApiError) else "Crafty gave an unexpected answer"}
 
 
-PARTS = {f.__name__: f for f in (internet, firewall, wifi, server, house, apps, minecraft)}
+def stamp(t):
+    return int(datetime.datetime.fromisoformat(t).timestamp()) if t else 0
+
+
+def backups(s, k, facts):
+    """When each backup last finished. Read every ten minutes, since backups run once a day."""
+    if time.time() < _saved["until"]:
+        return _saved["rows"]
+
+    def proxmox():
+        p, tasks = Proxmox(s, k), []
+        for node in {g["node"] for g in (facts.get("proxmox") or {}).get("guests", [])}:
+            tasks += [t for t in p.get(f"/nodes/{node}/tasks?typefilter=vzdump&limit=20") if t.get("endtime")]
+        last = max(tasks, key=lambda t: t["endtime"], default=None)
+        good = last and (last.get("status") == "OK" or str(last.get("status")).startswith("WARNINGS"))
+        return [{"name": "Containers and VMs", "at": last["endtime"] if last else 0, "ok": bool(good), "note": "" if good else str(last.get("status"))[:120] if last else "no backup found"}]
+
+    def home_assistant():
+        r = HomeAssistant(s, k).ws({"type": "backup/info"})[0]
+        done, tried = stamp(r.get("last_completed_automatic_backup")), stamp(r.get("last_attempted_automatic_backup"))
+        return [{"name": "Home Assistant", "at": done, "ok": done >= tried - 60 and done > 0, "note": "" if done >= tried - 60 else "the last try did not finish"}]
+
+    def folders():
+        want, found = s.get("backup_folders", {}), {}
+        if want:
+            for line in Remote(s, STATE).run("sync", "ages").splitlines():
+                folder, _, at = line.partition("\t")
+                found[folder] = int(at) if at.isdigit() else 0
+        return [{"name": label, "at": found.get(f, 0), "ok": found.get(f, 0) > 0, "note": "" if f in found else f"the folder {f} is not there"} for f, label in want.items()]
+    rows, problem = [], False
+    for label, read_one in (("Containers and VMs", proxmox), ("Home Assistant", home_assistant), ("Copies for offsite", folders)):
+        try:
+            rows += read_one()
+        except (ApiError, KeyError, ValueError) as e:
+            problem = True
+            rows.append({"name": label, "at": 0, "ok": False, "note": str(e) if isinstance(e, ApiError) else "gave an unexpected answer"})
+    for r in rows:
+        if r["ok"] and time.time() - r["at"] > 50 * 3600:
+            r.update(ok=False, note="nothing new for two days")
+    _saved.update(until=time.time() + (60 if problem else 600), rows=rows)
+    return rows
+
+
+def speed(s, k, facts):
+    return {"running": speedtest.running.locked(), "rows": speedtest.read(STATE)[-30:]}
+
+
+PARTS = {f.__name__: f for f in (internet, firewall, wifi, server, house, apps, minecraft, backups, speed)}
 
 
 def read(settings, secrets, facts):

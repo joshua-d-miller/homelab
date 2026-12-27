@@ -1,11 +1,10 @@
 """Every job the page can run. A job first makes a Plan (what will happen); Apply then runs its steps in order."""
-import dataclasses, datetime, difflib, ipaddress, json, re, socket, ssl, time
+import datetime, ipaddress, json, re, socket, ssl, time
 
-import yaml
-
-import collect, netmap
-from clients import ApiError, HomeAssistant, NPM, OPNsense, Proxmox, Remote
+import boards, collect, firewall, netmap, tailnet
+from clients import ApiError, HomeAssistant, NPM, OPNsense, Proxmox, Remote, Tailscale
 from code_tools import Code
+from jobkit import Field, Job, Plan, Step, Stop
 from rules import RESTART
 
 SITE = r"[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?"
@@ -13,49 +12,6 @@ HOSTNAME = r"(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-
 DOMAIN = r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}"
 MAC = r"([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}"
 NAME = r"[A-Za-z0-9][A-Za-z0-9 '&()+.-]{0,38}"
-
-
-class Stop(Exception):
-    """The job can't go ahead, for a reason worth telling the person."""
-
-
-@dataclasses.dataclass
-class Step:
-    label: str
-    do: object            # returns a short note or None
-    undo: object = None   # None: nothing to put back
-
-
-@dataclasses.dataclass
-class Plan:
-    lines: list
-    steps: list
-    warning: str = ""
-    detail: str = ""      # the full OpenTofu plan or a diff
-    after: str = ""       # what is left for the person to do
-    discard: object = None
-
-
-@dataclasses.dataclass
-class Field:
-    name: str
-    label: str
-    pattern: str = ""
-    kind: str = "text"    # text, password, select
-    choices: object = None
-    hint: str = ""
-    optional: bool = False
-    default: object = ""  # text, or a function that looks it up
-
-
-@dataclasses.dataclass
-class Job:
-    id: str
-    title: str
-    area: str
-    about: str
-    plan: object
-    fields: tuple = ()
 
 
 class Context:
@@ -73,6 +29,7 @@ class Context:
     npm = property(lambda s: NPM(s.settings, s.secrets))
     opnsense = property(lambda s: OPNsense(s.settings, s.secrets, "jobs"))
     proxmox = property(lambda s: Proxmox(s.settings, s.secrets))
+    tailscale = property(lambda s: Tailscale(s.settings, s.secrets))
 
     def wait(self, what, check, minutes):
         end, last = time.monotonic() + minutes * 60, ""
@@ -243,35 +200,6 @@ def fix_tv(ctx, v):
                 after="Give Apple Home a minute, then check the TV's inputs.")
 
 
-def dashboard_choices(ctx):
-    return [(p.stem, p.stem) for p in sorted((ctx.root / "dashboards").glob("*.yaml"))]
-
-
-def publish_dashboard(ctx, v):
-    url = v["dashboard"]
-    try:
-        new = yaml.safe_load((ctx.root / "dashboards" / f"{url}.yaml").read_text())
-        new = json.loads(json.dumps(new, default=str))
-    except yaml.YAMLError as e:
-        raise Stop(f"dashboards/{url}.yaml has a mistake: {e}") from None
-    if not isinstance(new, dict) or not ("views" in new or "strategy" in new):
-        raise Stop(f"dashboards/{url}.yaml has no views, so it isn't a dashboard")
-    old = ctx.ha.ws({"type": "lovelace/config", "url_path": url, "force": True})[0]
-    if old == new:
-        raise Stop("Home Assistant already has this version")
-    dump = lambda d: yaml.safe_dump(d, sort_keys=False, allow_unicode=True).splitlines()
-    diff = list(difflib.unified_diff(dump(old), dump(new), "in Home Assistant", "in git", lineterm="", n=2))
-    save = lambda c: ctx.ha.ws({"type": "lovelace/config/save", "url_path": url, "config": c}) and None
-
-    def check():
-        if ctx.ha.ws({"type": "lovelace/config", "url_path": url, "force": True})[0] != new:
-            raise Stop("Home Assistant saved something different")
-    added = sum(d.startswith("+") for d in diff[2:])
-    return Plan([f"Replace the '{url}' dashboard with dashboards/{url}.yaml", f"{added} lines added, {sum(d.startswith('-') for d in diff[2:])} removed"],
-                [Step("Send it to Home Assistant", lambda: save(new), lambda: save(old)), Step("Read it back", check)], detail="\n".join(diff),
-                after="Check it as the kid's Home Assistant user, not your own.")
-
-
 # ---- Devices --------------------------------------------------------------------------------------------------------
 
 def norm_mac(mac):
@@ -408,6 +336,8 @@ def load_site(ctx, name):
 
 
 def tiles(ctx, sites):
+    if not ctx.settings.get("homepage", True):
+        return "skipped: Homepage is retired"
     data = "".join(f"{json.dumps(n)}\t{json.dumps(s['title'])}\t{json.dumps(s['description'])}\n" for n, s in sorted(sites.items()))
     ctx.remote.run("homepage", f"tiles {ctx.settings['domain']}", data)
 
@@ -453,7 +383,7 @@ def publish_site(ctx, v):
         for i in ids:
             ctx.npm.call("DELETE", f"proxy-hosts/{i}")
     return Plan([f"Publish https://{full}, going to {scheme}://{host}:{port}", f"DNS: {full} → {ctx.settings['npm']['address']} (NPM)",
-                 f"NPM: wildcard certificate, HTTPS only, '{ctx.settings['npm']['access_list']}' access list", f"Homepage: a tile named {v['title']}"],
+                 f"NPM: wildcard certificate, HTTPS only, '{ctx.settings['npm']['access_list']}' access list", *([f"Homepage: a tile named {v['title']}"] if ctx.settings.get("homepage", True) else [])],
                 [Step("Add the DNS name", tf.apply, tf.undo), Step("Add the site to NPM", add, remove),
                  Step("Add the Homepage tile", lambda: tiles(ctx, new), lambda: tiles(ctx, old)),
                  Step("Load it over HTTPS", lambda: ctx.wait("The site loading", lambda: load_site(ctx, full), 1))],
@@ -584,7 +514,9 @@ def match_code(ctx, v):
     if not tf.changes:
         tf.discard()
         raise Stop("OPNsense already matches the code")
-    return Plan(["Make OPNsense match what is in git:"] + [f"{a} {k}" for k, a in tf.changes.items()],
+    code = ctx.code.read(firewall.FILE)
+    title = lambda k: next((f"firewall rule '{r.get('description') or n}'" for n, r in code.items() if k == f'{firewall.KIND}.rule["{n}"]'), k)
+    return Plan(["Make OPNsense match what is in git:"] + [f"{a.capitalize()} {title(k)}" for k, a in tf.changes.items()],
                 [Step("Apply", tf.apply)], detail=tf.text, discard=tf.discard, warning="Read the full plan. If the change in OPNsense was the one you wanted, "
                 "cancel and put it in the code instead. This job has no undo.")
 
@@ -725,8 +657,7 @@ JOBS = {j.id: j for j in [
         (Field("date", "Date tested", r"20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])", hint="like 2026-12-23"),)),
     Job("fix-no-response", "Fix No Response", "Home Assistant", "Saves the evidence, restarts Home Assistant, checks HomeKit.", fix_no_response),
     Job("fix-tv", "Fix a TV with no inputs", "Home Assistant", "Rebuilds the TV's Apple Home accessory.", fix_tv, (Field("tv", "TV", kind="select", choices=tv_choices),)),
-    Job("publish-dashboard", "Publish a kid dashboard", "Home Assistant", "Sends the commented master from git.", publish_dashboard,
-        (Field("dashboard", "Dashboard", kind="select", choices=dashboard_choices),)),
+    *boards.JOBS,
     Job("add-device", "Add a device to IoT", "Devices", "RADIUS, address, DNS name and Omada name.", add_device, (
         mac, area, device, Field("wifi", "Joins", kind="select", choices=lambda c: [("main", c.settings["wifi"]["main"] + " (needs RADIUS)"), ("iot", c.settings["wifi"]["iot"])]),
         Field("address", "Reserved address", r"\d{1,3}(\.\d{1,3}){3}", optional=True, hint="an address in the IoT network, or leave blank"))),
@@ -746,7 +677,7 @@ JOBS = {j.id: j for j in [
         Field("how_long", "Allow it", kind="select", choices=lambda c: [("hour", "For one hour"), ("good", "For good")]))),
     Job("block-again", "Stop allowing a site", "DNS", "Puts the blocklists back in charge of it.", block_again, (Field("domain", "Site", kind="select", choices=allowed_choices),)),
     Job("remove-list", "Remove a blocklist", "DNS", "For the lists HaGeZi already covers.", remove_list, (Field("list", "List", kind="select", choices=list_choices),)),
-    Job("match-code", "Match OPNsense to the code", "DNS", "Puts back settings changed outside the code.", match_code),
+    Job("match-code", "Match OPNsense to the code", "Firewall", "Puts back settings changed outside the code.", match_code),
     Job("describe", "Describe your network", "This page", "Its name, your provider and your modem.", describe, (
         Field("title", "Page name", NAME, default=lambda c: c.settings.get("title", ""), hint="letters and numbers, like Smith Family Homelab"),
         Field("provider", "Internet provider", NAME, optional=True, default=lambda c: c.settings.get("network", {}).get("provider", ""), hint="like Comcast"),
@@ -762,4 +693,5 @@ JOBS = {j.id: j for j in [
         Field("ssh_key", "SSH public key", r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256) [A-Za-z0-9+/=]+( [\w@.-]+)?", optional=True, default=last_key, hint="the .pub line, starting with ssh-. Blank means its shell only opens through Proxmox"))),
     Job("delete-container", "Delete a container", "Containers", "Only ones created from here.", delete_container, (
         Field("container", "Container", kind="select", choices=built), Field("confirm", "Type its name to confirm", SITE))),
+    *firewall.JOBS, *tailnet.JOBS,
 ]}

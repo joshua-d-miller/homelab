@@ -1,5 +1,5 @@
 <!-- Your own notes. Write inside any section and it appears under that section's live tables, folded away.
-     Keep the ids: app/page.py fills them. New sections need a link in the list at the top; put how-to ones in GUIDES in app/page.py. -->
+     Keep the ids: app/page.py fills them. New sections need a link in the list at the top. Guides live in guides.json. -->
 <title>Homelab</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Sans+Condensed:wght@600;700&display=swap">
@@ -151,13 +151,12 @@ html { scroll-behavior: smooth; }
   <a href="#wifi">Wi-Fi &amp; APs</a>
   <a href="#radius">RADIUS</a>
   <a href="#firewall">Firewall</a>
+  <a href="#tailscale">Tailscale</a>
   <a href="#dns">DNS</a>
   <a href="#smarthome">Smart home</a>
   <a href="#services">Services</a>
   <a href="#backups">Backups</a>
   <a href="#changes">What changed</a>
-  <a href="#runbooks">Runbooks</a>
-  <a href="#gotchas">Gotchas</a>
 </nav>
 <main>
 <header class="masthead"></header>
@@ -191,6 +190,11 @@ html { scroll-behavior: smooth; }
   
 </section>
 
+<section id="tailscale">
+  <h2>Tailscale</h2>
+  
+</section>
+
 <section id="dns">
   <h2>DNS</h2>
   
@@ -214,17 +218,6 @@ html { scroll-behavior: smooth; }
 <section id="changes">
   <h2>What changed</h2>
   
-</section>
-
-<section id="runbooks">
-  <h2>Runbooks</h2>
-  <div class="runbook"><header><h3>Restore Home Assistant</h3><span class="when">An example. Replace it with your own.</span></header>
-    <ol class="steps"><li>Start the new VM.</li><li>Upload the latest backup on the welcome screen.</li><li>Enter the backup encryption key.</li></ol></div>
-</section>
-
-<section id="gotchas">
-  <h2>Gotchas</h2>
-  <div class="gotcha"><h3>Restart Home Assistant instead of reloading the HomeKit bridge</h3><p>An example. Write down the things that cost you an evening.</p></div>
 </section>
 
 </main>

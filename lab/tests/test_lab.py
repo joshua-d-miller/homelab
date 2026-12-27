@@ -2,7 +2,7 @@
 
 Run: python3 -m unittest discover tests
 """
-import copy, datetime, http.client, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, time, unittest
+import copy, datetime, http.client, http.server, json, os, pathlib, re, shutil, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 TMP = pathlib.Path(tempfile.mkdtemp())
@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(TMP / "repo/app"))
 from unittest import mock
 
-import clients, collect, jobs, lab as labs, live, netmap, page, rules, server  # noqa: E402
+import boards, clients, collect, firewall, jobs, lab as labs, live, netmap, page, roadmap, rules, server, speed, tailnet  # noqa: E402
 
 subprocess.run(["git", "init", "-q", "-b", "main", TMP / "repo"], check=True)
 subprocess.run(["git", "-C", TMP / "repo", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "Start"], check=True)
@@ -468,6 +468,329 @@ class Runner(unittest.TestCase):
         self.wait(self.lab.start(key))
         self.assertRaises(jobs.Stop, self.lab.start, key)
         self.assertEqual(self.log, ["a"])
+
+    def confirmed(self, answer, *steps):
+        self.lab.confirmed = lambda run, plan: labs.Lab.confirmed(self.lab, run, plan, .4)
+        jobs.JOBS["test"] = jobs.Job("test", "Test", "", "", lambda c, v: jobs.Plan(["x"], list(steps), confirm="Try it."))
+        self.addCleanup(jobs.JOBS.pop, "test", None)
+        run = self.lab.start(self.lab.preview("test", {})[0])
+        while answer and not self.lab.answers:
+            time.sleep(.005)
+        if answer:
+            answer(run)
+        return self.wait(run)
+
+    def test_a_change_goes_back_unless_someone_says_it_works(self):
+        self.assertEqual(self.confirmed(self.lab.keep, self.step("a"))["state"], "done")
+        for answer in (None, self.lab.revert):
+            self.log.clear()
+            r = self.confirmed(answer, self.step("a"), self.step("b", undo=False))
+            self.assertEqual((r["state"], r["can_undo"], self.log), ("undone", False, ["a", "b", "undo a"]))
+        self.assertRaises(jobs.Stop, self.lab.keep, r["id"])
+        self.log.clear()
+        r = self.confirmed(None, self.step("a"), self.step("b", fails=True))
+        self.assertEqual((r["state"], r["error"], self.log), ("undone", "broke", ["a", "b", "undo b", "undo a"]))
+        self.lab.drop(self.lab.preview("test", {})[0])  # nothing is left in the way
+
+
+class Firewall(unittest.TestCase):
+    def setUp(self):
+        self.facts = good()["opnsense"]
+        self.code = {r["id"]: {"enabled": r["enabled"], "sequence": r["sequence"], "description": r["description"], "interface": {"interface": r["interfaces"], "invert": r["not_interfaces"]},
+                               "filter": {"action": r["action"], "direction": r["direction"], "quick": r["quick"], "ip_protocol": r["version"], "protocol": r["protocol"],
+                                          "source": {"net": r["source"], "invert": r["source_not"], "port": r["source_port"]},
+                                          "destination": {"net": r["destination"], "invert": r["destination_not"], "port": r["destination_port"]}}} for r in self.facts["rules"]}
+        self.code = {k: firewall.compact(r) for k, r in self.code.items()}
+        self.form = dict(description="Printer", network="opt3", action="pass", source="opt3", source_typed="", source_port="", destination="typed", destination_typed="10.0.0.9", protocol="TCP", port="631", version="inet")
+
+    def test_every_rule_survives_the_form(self):
+        for k, r in self.code.items():
+            self.assertEqual(firewall.built(firewall.form(firewall.as_fact(k, r), self.facts), self.facts, r), r)
+            self.assertFalse(firewall.differs(firewall.as_fact(k, r), next(x for x in self.facts["rules"] if x["id"] == k)))
+
+    def test_what_the_form_does_not_show_is_kept(self):
+        old = {**next(iter(self.code.values())), "stateful_firewall": {"type": "sloppy", "max": 5}}
+        self.assertEqual(firewall.built({**firewall.form(firewall.as_fact("", old), self.facts), "description": "New"}, self.facts, old), {**old, "description": "New"})
+
+    def test_mistakes_are_refused(self):
+        for wrong in ({"version": "inet46"}, {"destination_typed": "10.0.0.900"}, {"destination_typed": ""}, {"destination": "any"}, {"port": "70000"}, {"port": "20-10"}, {"port": "Home_TVs"}, {"protocol": "any"}, {"network": ""}):
+            with self.subTest(wrong):
+                self.assertRaises(jobs.Stop, firewall.built, {**self.form, **wrong}, self.facts)
+        self.assertEqual(firewall.built(self.form, self.facts)["filter"]["destination"], {"net": "10.0.0.9", "port": "631"})
+
+    def ctx(self):
+        code = mock.Mock()
+        code.read.side_effect = lambda f: copy.deepcopy(self.code)
+        code.ids.return_value = {k: k for k in self.code}
+        return mock.Mock(facts={"opnsense": self.facts}, code=code, settings=SETTINGS, fresh=lambda s: self.facts)
+
+    def test_house_rules_hold(self):
+        key = lambda text: next(k for k, r in self.code.items() if r["description"] == text)
+        ctx = self.ctx()
+        for job, v in ((firewall.remove_rule, {"rule": key("Block TVs from Internet")}), (firewall.switch_rule, {"rule": key("Minecraft no direct internet")}),
+                       (firewall.move_rule, {"rule": key("Minecraft no direct internet"), "way": "down"}), (firewall.add_rule, {**self.form, "before": ""})):
+            with self.subTest(job.__name__), self.assertRaisesRegex(jobs.Stop, "would break a house rule"):
+                job(ctx, v)
+        open_door = {"x": {"filter": {"action": "pass", "direction": "in", "protocol": "any"}, "interface": {"interface": ["wan"]}}}
+        self.assertRaisesRegex(jobs.Stop, "let the internet in", firewall.change, ctx, self.code, {**self.code, **open_door}, [])
+        ctx.code.plan.assert_not_called()
+
+    def test_a_new_rule_lands_where_asked(self):
+        ctx, tv = self.ctx(), next(k for k, r in self.code.items() if r["description"] == "Block TVs from Internet")
+        line = firewall.neighbours(self.code, "opt1")
+        plan = firewall.add_rule(ctx, {**self.form, "network": "opt1", "source": "opt1", "before": tv})
+        (_, edits, expect), _ = ctx.code.plan.call_args
+        after = firewall.neighbours(edits[firewall.FILE], "opt1")
+        new = after[line.index(tv)]
+        self.assertEqual([k for k in after if k != new], line)
+        self.assertEqual(expect[f'opnsense_firewall_filter.rule["{new}"]'], "create")
+        self.assertTrue(plan.confirm)
+
+    def test_the_view_says_what_is_not_in_the_code(self):
+        first, second, *_ = self.code
+        gone = {**self.code, "gone": {**self.code[first], "description": "Gone"}}
+        gone.pop(first)
+        gone[second] = {**gone[second], "description": "Other"}
+        rows = {r["key"]: r for n in firewall.view({"opnsense": self.facts}, gone, {})["networks"] for r in n["rules"]}
+        self.assertEqual((rows[first]["managed"], rows[second]["differs"], firewall.view({"opnsense": self.facts}, gone, {})["gone"]), (False, True, ["Gone"]))
+
+
+class TailscaleRules(unittest.TestCase):
+    TEXT = """// Family
+{
+	"groups": {"group:kids": ["a@example.com"]}, // both
+	"grants": [
+		// admins
+		{"src": ["autogroup:admin"], "dst": ["*"], "ip": ["*"]},
+		/* games */ {"src": ["group:kids"], "dst": ["10.0.0.1"], "ip": ["tcp:443"], "via": ["tag:x"]},
+	],
+}
+"""
+    NEW = {"who": "group:kids, b@example.com", "to": "tag:tv", "ports": ""}
+
+    def test_changes_leave_the_rest_alone(self):
+        said = lambda text: [tailnet.sentence(r) for r in tailnet.rows(text)]
+        self.assertEqual(said(self.TEXT), ["Admins can reach everything", "The group 'kids' can reach 10.0.0.1 on port tcp:443"])
+        for text in (tailnet.added(self.TEXT, self.NEW), tailnet.replaced(self.TEXT, "grants-1", self.NEW), tailnet.removed(self.TEXT, "grants-1")):
+            for kept in ("// Family", "// both", "// admins"):
+                self.assertIn(kept, text)
+        self.assertEqual(said(tailnet.added(self.TEXT, self.NEW))[2], "The group 'kids' and b@example.com can reach devices tagged 'tv'")
+        self.assertEqual(tailnet.rows(tailnet.replaced(self.TEXT, "grants-1", self.NEW))[1]["value"]["via"], ["tag:x"])
+        self.assertEqual(said(tailnet.removed(self.TEXT, "grants-1")), said(self.TEXT)[:1])
+        self.assertNotIn("admins", tailnet.removed(self.TEXT, "grants-0"))
+        self.assertEqual(said(tailnet.removed(tailnet.removed(self.TEXT, "grants-0"), "grants-0")), [])
+
+    def test_the_older_kind_and_an_empty_policy(self):
+        old = '{"acls": [{"action": "accept", "src": ["*"], "dst": ["[fd7a::1]:22,80"]}]}'
+        self.assertEqual(tailnet.sentence(tailnet.rows(old)[0]), "Everyone and everything can reach [fd7a::1] on port 22, 80")
+        self.assertEqual(tailnet.rows(tailnet.added(old, self.NEW))[1]["value"], {"action": "accept", "src": ["group:kids", "b@example.com"], "dst": ["tag:tv:*"]})
+        self.assertEqual(len(tailnet.rows(tailnet.added("{}", self.NEW))), 1)
+        self.assertEqual(len(tailnet.rows(tailnet.added('{"grants": []}', self.NEW))), 1)
+
+    def test_jobs(self):
+        now, files = {"text": self.TEXT}, {tailnet.FILE: "", tailnet.ADOPT: {}}
+        ctx = mock.Mock(tailscale=mock.Mock(policy=lambda: now["text"]), wait=lambda what, check, *a: check())
+        ctx.code.read.side_effect = files.get
+        ctx.code.write.side_effect = files.__setitem__
+        def plan(part, edits, expect):
+            old = dict(files)
+            files.update(edits)
+            def undo():
+                files.update(old)
+                now["text"] = old[tailnet.FILE]
+            return mock.Mock(text="", apply=lambda: now.update(text=files[tailnet.FILE]), undo=undo, discard=lambda: files.update(old))
+        ctx.code.plan.side_effect = plan
+        self.assertRaisesRegex(jobs.Stop, "not in the code yet", tailnet.add_access, ctx, self.NEW)
+        copy_it = tailnet.copy_policy(ctx, {})
+        self.assertEqual(ctx.code.plan.call_args[0][1:], ({tailnet.FILE: self.TEXT, tailnet.ADOPT: {"policy": "acl"}}, {}))
+        copy_it.steps[0].do()
+        self.assertEqual((files[tailnet.ADOPT], now["text"]), ({}, self.TEXT))
+        with mock.patch.object(live, "internet"):
+            p = tailnet.add_access(ctx, self.NEW)
+            for s in p.steps:
+                s.do()
+            self.assertIn("tag:tv", now["text"])
+            self.assertTrue(p.confirm)
+            p.steps[0].undo()
+            self.assertEqual((now["text"], files[tailnet.FILE]), (self.TEXT, self.TEXT))
+        now["text"] = self.TEXT.replace("10.0.0.1", "10.0.0.2")
+        self.assertRaisesRegex(jobs.Stop, "changed somewhere else", tailnet.add_access, ctx, self.NEW)
+        self.assertTrue(tailnet.view(now["text"], self.TEXT)["differs"])
+        with mock.patch.object(live, "internet"):
+            for s in tailnet.match_policy(ctx, {}).steps:
+                s.do()
+        self.assertEqual(now["text"], self.TEXT)
+        self.assertRaisesRegex(jobs.Stop, "Nothing is different", tailnet.edit_policy, ctx, {"text": self.TEXT})
+
+    def test_mistakes_name_the_line(self):
+        for text, line in (('{\n"a": 1\n"b": 2}', 3), ("{\n", 2), ("[]", 1), ('{"a": "x\ny"}', 1), ("{} x", 1)):
+            with self.assertRaisesRegex(jobs.Stop, f"Line {line} "):
+                tailnet.parse(text)
+        self.assertTrue(tailnet.same('{"a": 1}', '{ "a": 1, } // same'))
+
+
+class Dashboards(unittest.TestCase):
+    TEXT = """# Mine
+title: Kid
+views:
+  - title: Den   # first
+    cards:
+      # the big one
+      - type: custom:button-card
+        entity: light.lamp
+        name: Lamp
+
+      - type: horizontal-stack
+        cards:
+          - {type: tile, entity: light.gone}
+  - title: Empty
+"""
+    CARDS = "views.0.cards"
+
+    def names(self, text, path="views.0.cards"):
+        at = boards.read(text)
+        for k in path.split("."):
+            at = at[int(k)] if k.isdigit() else at[k]
+        return [c.get("name") or c["type"] for c in at]
+
+    def test_one_card_changes_and_the_rest_stays(self):
+        t = boards.move(self.TEXT, self.CARDS + ".0", "down")
+        self.assertEqual(self.names(t), ["horizontal-stack", "Lamp"])
+        self.assertLess(t.index("horizontal"), t.index("# the big one"))
+        t = boards.replace(self.TEXT, self.CARDS + ".0", "type: tile\nname: New # why\n")
+        self.assertEqual((self.names(t)[0], "# why" in t, "# the big one" in t, "# first" in t), ("New", True, True, True))
+        t = boards.remove(self.TEXT, self.CARDS + ".1.cards.0")
+        self.assertEqual(self.names(t, self.CARDS + ".1.cards"), [])
+        self.assertEqual(self.names(boards.add(t, self.CARDS + ".1.cards", ["type: a"]), self.CARDS + ".1.cards"), ["a"])
+        self.assertEqual(self.names(boards.add(self.TEXT, "views.1.cards", ["type: a", "type: b"]), "views.1.cards"), ["a", "b"])
+        self.assertRaises(jobs.Stop, boards.move, self.TEXT, self.CARDS + ".0", "up")
+        self.assertRaises(jobs.Stop, boards.remove, self.TEXT, self.CARDS + ".7")
+
+    def test_suggestions(self):
+        s = lambda i, state="on": {"entity_id": i, "state": state, "attributes": {"friendly_name": i.split(".")[1]}}
+        states = {x["entity_id"]: x for x in (s("light.lamp"), s("light.other"), s("light.kitchen"), s("lock.door"), s("light.dead", "unavailable"))}
+        reg = {"entities": {e: {"area_id": "k" if "kitchen" in e else "d"} for e in states}, "devices": {}, "areas": {"d": "Den", "k": "Kitchen"}}
+        got = boards.suggestions(boards.read(self.TEXT), states, reg)[0]
+        self.assertEqual(([x["entity"] for x in got["add"]], got["gone"]), (["light.other"], ["light.gone"]))
+        self.assertIn("custom:button-card", got["add"][0]["yaml"])  # looks like the card that is there
+
+    def test_draft_publish_and_undo(self):
+        ctx = labs.Lab().context()
+        shown = {"views": [{"title": "Old", "cards": []}]}
+        class HA:
+            url = "https://ha"
+            def get(self, path): return []
+            def ws(self, m):
+                if m["type"].endswith("save"):
+                    shown.clear()
+                    shown.update(copy.deepcopy(m["config"]))
+                return [copy.deepcopy(shown)]
+        with mock.patch.object(jobs.Context, "ha", HA()):
+            boards.change(ctx, "kid-room", {"op": "fetch"})
+            boards.change(ctx, "kid-room", {"op": "add", "path": "views.0.cards", "yaml": "- type: tile\n  name: A\n- type: tile\n  name: B\n"})
+            self.assertEqual(shown["views"][0]["cards"], [])
+            for bad in ({"op": "text", "yaml": "views: ["}, {"op": "text", "yaml": "a: 1"}, {"op": "remove", "path": "title"}, {"op": "x", "path": "views.0"}):
+                self.assertRaises(jobs.Stop, boards.change, ctx, "kid-room", bad)
+            self.assertRaises(jobs.Stop, boards.change, ctx, "../x", {"op": "text", "yaml": "views: []"})
+            plan = boards.publish(ctx, {"dashboard": "kid-room"})
+            for step in plan.steps:
+                step.do()
+            self.assertEqual((len(shown["views"][0]["cards"]), boards.draft_file(ctx, "kid-room").exists()), (2, False))
+            self.assertRaises(jobs.Stop, boards.publish, ctx, {"dashboard": "kid-room"})
+            plan.steps[0].undo()
+            self.assertEqual((shown["views"][0]["title"], len(shown["views"][0]["cards"]), boards.published(ctx, "kid-room"), boards.draft_file(ctx, "kid-room").exists()), ("Old", 0, "", True))
+            boards.change(ctx, "kid-room", {"op": "discard"})
+
+
+class Written(unittest.TestCase):
+    def test_guides_point_at_jobs_that_exist(self):
+        g = json.loads((HERE.parent / "guides.json").read_text())
+        ids = [x["id"] for x in g["guides"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        for x in g["guides"]:
+            self.assertLessEqual(set(x["jobs"]), set(jobs.JOBS), x["id"])
+            self.assertIn(x["group"], ("fix", "do", "how"))
+        links = set(re.findall(r'href="#guides/([\w-]+)"', (HERE.parent / "app/template/as-built.html").read_text()))
+        self.assertLessEqual(links, {*ids, "good-to-know"})
+
+    def test_plans(self):
+        a = {"title": " Do  it ", "why": "", "status": "idea", "steps": [{"text": "one", "done": True}, {"text": " "}]}
+        plans, what = roadmap.change([], a)
+        self.assertEqual((plans[0]["title"], plans[0]["steps"], what), ("Do it", [{"text": "one", "done": True}], "Roadmap: add 'Do it'"))
+        plans, what = roadmap.change(plans, {**plans[0], "status": "now"})
+        self.assertEqual((len(plans), what), (1, "Roadmap: revise 'Do it', now under Doing now"))
+        for bad in ({"title": ""}, {"status": "x"}, {"steps": "x"}, {"steps": ["x"]}, {"id": "gone"}, {"title": "a\x00"}):
+            self.assertRaises(roadmap.Wrong, roadmap.change, plans, {**a, **bad})
+        self.assertRaises(roadmap.Wrong, roadmap.change, plans, {"delete": True})
+        self.assertEqual(roadmap.change(plans, {"id": plans[0]["id"], "delete": True})[0], [])
+        for p in json.loads((HERE.parent / "roadmap.json").read_text()):
+            roadmap.clean(p, p)
+
+
+class Numbers(unittest.TestCase):
+    def test_printer_and_its_ink(self):
+        live._registry["entities"] = {f"sensor.{n}": {"platform": "ipp", "device_id": "p"} for n in ("epson", "black", "up")}
+        live._registry["devices"] = {"p": {"name": "Epson"}}
+        s = lambda i, state, **a: {"entity_id": i, "state": state, "attributes": a}
+        got = live.printers([s("sensor.up", "2026", device_class="timestamp"), s("sensor.black", "8", unit_of_measurement="%", friendly_name="Epson Black ink", marker_type="ink"), s("sensor.epson", "idle", friendly_name="Epson")],
+                            lambda x: x["attributes"].get("friendly_name") or x["entity_id"])
+        self.assertEqual(got, [{"name": "Epson", "state": "idle", "ink": [{"name": "Black ink", "level": 8}]}])
+
+    def test_backups_that_stopped_are_flagged(self):
+        now = int(time.time())
+        def request(name, method, url, *a, **k):
+            return {"data": [{"endtime": now - 3600, "status": "job errors"}, {"endtime": now - 90000, "status": "OK"}]}
+        old = datetime.datetime.fromtimestamp(now - 60 * 3600, datetime.timezone.utc).isoformat()
+        live._saved["until"] = 0
+        with mock.patch.object(clients, "request", request), mock.patch.object(clients.HomeAssistant, "ws", lambda *a: [{"last_completed_automatic_backup": old}]), \
+                mock.patch.object(clients.Remote, "run", lambda *a: f"One\t{now - 100}\nEmpty\t\n"):
+            rows = live.backups({**SETTINGS, "backup_folders": {"One": "First", "Empty": "Second", "No": "Third"}}, {"proxmox_view_token": "x", "ha_token": "x"}, {"proxmox": {"guests": [{"node": "a"}]}})
+        live._saved["until"] = 0
+        self.assertEqual([(r["name"], r["ok"], r["note"]) for r in rows], [("Containers and VMs", False, "job errors"), ("Home Assistant", False, "nothing new for two days"), ("First", True, ""), ("Second", False, ""),
+                                                                         ("Third", False, "the folder No is not there")])
+
+    def test_minecraft_falls_back_when_crafty_is_down(self):
+        def request(*a, **k):
+            raise clients.ApiError("Crafty could not be reached: refused")
+        with mock.patch.object(clients, "request", request), mock.patch.object(live, "answers", lambda *a: 1):
+            got = live.minecraft({**SETTINGS, "crafty": "https://c"}, {"crafty_token": "x"}, {})
+        self.assertTrue(got["worlds"] and all(w["up"] for w in got["worlds"]) and not got["detail"] and "refused" in got["problem"])
+
+    def test_wifi_load(self):
+        o = mock.Mock(site="/s")
+        o.get.return_value = {"wp2g": {"actualChannel": "6 / 2437MHz", "txUtil": 60, "rxUtil": 30, "interUtil": 20}, "wp5g": {"busyUtil": 7}, "wp6g": None}
+        self.assertEqual([(r["band"], r["channel"], r["busy"]) for r in live.radios(o, {"mac": "a"})], [("2.4 GHz", "6", 100), ("5 GHz", "", 7)])
+
+    def test_speed(self):
+        class Site(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def do_GET(self):
+                n = int(self.path.split("=")[1])
+                self.send_response(200)
+                self.send_header("Content-Length", str(n))
+                self.end_headers()
+                try:
+                    self.wfile.write(bytes(n))
+                except OSError:
+                    pass
+            def do_POST(self):
+                left = int(self.headers["Content-Length"])
+                while left > 0 and (got := self.rfile.read(min(left, 65536))):
+                    left -= len(got)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            def log_message(self, *a): pass
+        site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        with mock.patch.object(speed, "SECONDS", 1.3), mock.patch.object(speed, "connect", lambda: http.client.HTTPConnection("127.0.0.1", site.server_port, timeout=5)):
+            r = speed.measure(TMP / "state")
+            self.assertTrue(r.get("down", 0) > 0 and r.get("up", 0) > 0 and "error" not in r, r)
+        site.shutdown()
+        site.server_close()
+        with mock.patch.object(speed, "connect", lambda: http.client.HTTPConnection("127.0.0.1", site.server_port, timeout=1)):
+            self.assertIn("error", speed.measure(TMP / "state"))
+        self.assertEqual(len(speed.read(TMP / "state")), 2)
 
 
 if __name__ == "__main__":

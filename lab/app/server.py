@@ -1,12 +1,12 @@
 """The web server. Only Nginx Proxy Manager may connect, and nothing is shown before signing in."""
 import collections, hashlib, hmac, http.server, json, re, secrets, threading, time, traceback, urllib.parse
 
-import jobs, live, page
+import boards, jobs, live, page, roadmap
 from clients import ApiError
 from lab import Busy, Lab, ROOT
 
 APP = ROOT / "app"
-STATIC = {"lab.css": "text/css", "lab.js": "text/javascript", "theme.js": "text/javascript", "icons.svg": "image/svg+xml", "login.js": "text/javascript"}
+STATIC = {"lab.css": "text/css", "lab.js": "text/javascript", "more.js": "text/javascript", "theme.js": "text/javascript", "icons.svg": "image/svg+xml", "login.js": "text/javascript"}
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
        "connect-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'")
 HOURS = 12
@@ -45,7 +45,7 @@ def job_list(lab):
             if choices == []:
                 unavailable = "Nothing to choose from right now"
             fields.append({"name": f.name, "label": f.label, "kind": f.kind, "hint": f.hint, "optional": f.optional, "default": f.default(ctx) if callable(f.default) else f.default, "choices": choices})
-        out.append({"id": j.id, "title": j.title, "area": j.area, "about": j.about, "fields": fields, "unavailable": unavailable})
+        out.append({"id": j.id, "title": j.title, "area": j.area, "about": j.about, "fields": fields, "unavailable": unavailable, "hidden": j.hidden})
     return out
 
 
@@ -113,15 +113,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                    "minecraft": self.lab.settings["urls"].get("minecraft", ""), "now": int(time.time()), "domain": self.lab.settings["domain"]})
         if path == "/api/live":
             return self.send(200, live.read(self.lab.settings, self.lab.secrets, self.lab.facts()))
+        views = {"/api/firewall": self.lab.firewall_view, "/api/tailscale": self.lab.tailscale_view, "/api/plans": self.lab.plans_list}
+        if path in views:
+            return self.send(200, views[path]())
+        if path.startswith("/api/dashboards"):
+            try:
+                ctx, url = self.lab.context(), path[16:]
+                return self.send(200, boards.show(ctx, url) if url else boards.listing(ctx))
+            except (jobs.Stop, ApiError) as x:
+                return self.send(409, {"error": str(x)})
+        if path == "/api/guides":
+            return self.send(200, (self.lab.root / "guides.json").read_bytes())
         if path.startswith("/api/previews/"):
             return self.send(200, self.lab.previews.get(path[14:]) or {"state": "error", "error": "That preview was replaced by a newer one"})
         if path.startswith("/api/runs/") and self.lab.run(path[10:]):
-            return self.send(200, self.lab.run(path[10:]))
+            r = self.lab.run(path[10:])
+            return self.send(200, {**r, "left": max(0, int(r.get("ask_until", 0) - time.time()))})
         self.send(404, {"error": "Not found"})
 
     def post(self):
         size = self.headers.get("Content-Length", "")
-        if not size.isdigit() or int(size) > 65536:
+        if not size.isdigit() or int(size) > (2**20 if self.session() else 65536):
             self.close_connection = True
             return self.send(400, {"error": "That request is not valid"})
         raw = self.rfile.read(int(size))
@@ -154,17 +166,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/lights/off":
                 live.lights_off(self.lab.settings, self.lab.secrets, body.get("lights"))
                 return self.send(200, {})
+            if path.startswith("/api/dashboards/"):
+                with self.lab.notes:
+                    boards.change(self.lab.context(), path[16:], body)
+                return self.send(200, {})
+            if path == "/api/plans":
+                return self.send(200, self.lab.change_plan(body))
+            if path == "/api/speed":
+                self.lab.measure_later()
+                return self.send(200, {})
             if path == "/api/apply":
                 return self.send(200, {"run": self.lab.start(str(body.get("key", "")))})
             m = re.fullmatch(r"/api/jobs/([a-z-]+)", path)
             if m:
                 return self.send(200, {"preview": self.lab.preview_later(m[1], body)})
-            m = re.fullmatch(r"/api/runs/([0-9a-f-]+)/(undo|dismiss)", path)
+            m = re.fullmatch(r"/api/runs/([0-9a-f-]+)/(undo|dismiss|keep|revert)", path)
             if m:
                 getattr(self.lab, m[2])(m[1])
                 return self.send(200, {})
             self.send(404, {"error": "Not found"})
-        except (jobs.Stop, Busy, ApiError) as x:
+        except (jobs.Stop, Busy, ApiError, roadmap.Wrong) as x:
             self.send(409, {"error": str(x)})
 
 
