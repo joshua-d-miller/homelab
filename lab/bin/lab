@@ -1,0 +1,35 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+#
+#   lab
+#
+#   Version:   1.0.0
+#   Author:    Joshua Miller
+#   Created:   2026-12-26
+#   Updated:   2026-12-27
+#
+#   Purpose:   Runs the lab's command line as its own user.
+#
+#   Runs as:   anyone who may become the lab user. Only "lab setup" stays
+#              root, to write the logins.
+#
+#   Usage:     lab <command>. "lab help" lists them.
+#
+#   Returns:   Whatever the command returns.
+#
+#   CHANGELOG
+#   | Version | Date       | Author        | Description                     |
+#   |---------|------------|---------------|---------------------------------|
+#   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
+#
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# "pct exec" leaves out /usr/local.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+APP="$(dirname "$(readlink -f "$0")")/../app"
+# The lab user may not be allowed into the folder this was started from.
+cd /
+if [ "$(id -u)" = 0 ] && [ "${1:-}" != setup ] && [ -z "${LAB_ROOT:-}" ]; then
+    exec runuser -u lab -- "$0" "$@"
+fi
+exec python3 -B "$APP/cli.py" "$@"

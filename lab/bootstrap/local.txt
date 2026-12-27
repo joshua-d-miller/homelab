@@ -1,0 +1,15 @@
+./config/settings.json
+./opnsense/*.json
+./omada/*.json
+./tailscale/*.json
+./tailscale/policy.hujson
+./proxmox/containers.json
+./*/.terraform.lock.hcl
+./dashboards
+./facts
+./roadmap.json
+# From here on: written by hand, so a private copy may bring newer ones.
+./guides.json
+./app/template/as-built.html
+./rebuild/opnsense.json
+./rebuild/recipes.json

@@ -1,0 +1,27 @@
+[Unit]
+Description=Nightly homelab check
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=lab
+ExecStart=/usr/bin/lab nightly
+Environment=PYTHONUNBUFFERED=1
+
+# Sandbox: it can write its own state and the repo, nothing else.
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/opt/homelab-private /var/lib/lab
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+

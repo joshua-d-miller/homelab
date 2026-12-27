@@ -1,0 +1,3025 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+#
+#   test_lab.py
+#
+#   Version:   1.0.0
+#   Author:    Joshua Miller
+#   Created:   2026-12-26
+#   Updated:   2026-12-27
+#
+#   Purpose:   Checks that need nothing but Python: the house rules, what is
+#              kept from each system, the host helper, the jobs and the page.
+#
+#   Usage:     python3 -m unittest discover tests
+#
+#   CHANGELOG
+#   | Version | Date       | Author        | Description                     |
+#   |---------|------------|---------------|---------------------------------|
+#   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
+#
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+import copy, datetime, http.client, http.server, json, os, pathlib, re, shutil, socket
+import ssl, subprocess, sys, tempfile, threading, time, unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+TMP = pathlib.Path(tempfile.mkdtemp())
+unittest.addModuleCleanup(shutil.rmtree, TMP)
+shutil.copytree(
+    HERE.parent, TMP / "repo", ignore=shutil.ignore_patterns(".git", ".terraform", "local")
+)
+(TMP / "state").mkdir()
+os.environ.update(
+    LAB_ROOT=str(TMP / "repo"),
+    LAB_STATE=str(TMP / "state"),
+    LAB_SECRETS=str(TMP / "secrets.json"),
+    CTROOT=str(TMP / "ct"),
+    PATH=f"{HERE / 'stubs'}:{os.environ['PATH']}",
+    PYTHONDONTWRITEBYTECODE="1",
+)
+sys.dont_write_bytecode = True
+sys.path[:0] = [str(TMP / "repo/app"), str(HERE)]
+from unittest import mock
+
+# noqa: E402
+import addons, boards, clients, collect, containers, firewall, jobs, lab as labs
+import lists, live, modules, netmap, page, rebuild, roadmap, rules, server, source
+import speed, tailnet, updates, upgrade, wifi
+from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
+
+subprocess.run(["git", "init", "-q", "-b", "main", TMP / "repo"], check=True)
+subprocess.run(
+    [
+        "git",
+        "-C",
+        TMP / "repo",
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "Start",
+    ],
+    check=True,
+)
+# every module on
+(TMP / "repo/config/settings.json").write_text(
+    json.dumps(
+        {
+            k: v
+            for k, v in json.loads((TMP / "repo/config/settings.example.json").read_text()).items()
+            if k != "modules"
+        }
+    )
+)
+SETTINGS = json.loads((TMP / "repo/config/settings.json").read_text())
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | simulator | ###
+### ------------- ###
+# The OPNsense simulator's config, without starting its server.
+def simulator():
+    source = (HERE / "mock_opnsense.py").read_text().rsplit("\n\nhttp.server", 1)[0]
+    space = {"__name__": "mock"}
+    exec(compile(source, "mock_opnsense", "exec"), space)
+    return space
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | good | ###
+### -------- ###
+# Facts from a network where every check passes.
+def good():
+    ap = {"name": "Basement", "type": "ap", "mac": "a", "load_balancing": []}
+    net = {
+        "group": "Default",
+        "enabled": True,
+        "hidden": False,
+        "bands": ["5"],
+        "guest": False,
+        "roaming_11r": False,
+        "security": 3,
+    }
+    return {
+        "opnsense": collect.opnsense(simulator()["config"]()),
+        "omada": {
+            "devices": [ap],
+            "networks": [
+                {**net, "name": "HomeWiFi", "vlan": None, "wpa": 4, "pmf": 2},
+                {**net, "name": "HomeWiFi-IoT", "vlan": 20, "wpa": 2, "pmf": 3},
+            ],
+        },
+        "proxmox": {
+            "guests": [
+                {"id": 104, "name": "dns", "kind": "LXC", "node": "pve", "running": True},
+                {"id": 107, "name": "old", "kind": "LXC", "node": "pve", "running": False},
+            ],
+            "jobs": [{"id": "b", "enabled": True}],
+            "not_backed_up": [107],
+        },
+        "npm": {
+            "certificates": {
+                "1": {"name": "One", "domains": ["a.example.net"], "expires": "2099-01-01"}
+            },
+            "sites": [{"names": ["a.example.net"], "certificate_id": 1, "enabled": True}],
+        },
+        "home_assistant": {
+            "version": "1",
+            "bridges": [{"title": "HASS Bridge", "state": "loaded"}],
+            "updates": [],
+        },
+    }
+
+real_served = rules.served
+rules.served = lambda address, name: datetime.date(2099, 1, 1)  # no test asks a real site
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | outcome | ###
+### ----------- ###
+# The result of one check.
+def outcome(facts, key):
+    return next((r["outcome"], r["detail"]) for r in rules.run(facts, SETTINGS) if r["id"] == key)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | Rules | ###
+### --------- ###
+# The house rules: each passes on a good network and fails for the right
+# reason.
+class Rules(unittest.TestCase):
+    def test_all_pass_on_a_good_network(self):
+        self.assertEqual(
+            {r["name"]: r["detail"] for r in rules.run(good(), SETTINGS) if r["outcome"] != "pass"},
+            {},
+        )
+
+    def test_each_rule_catches_its_problem(self):
+        def rule(f, text):
+            return next(r for r in f["opnsense"]["rules"] if r["description"] == text)
+
+        def first(f, text):
+            rule(f, text)["sequence"] = 0
+            f["opnsense"]["rules"].sort(key=lambda r: r["sequence"])
+
+        any_pass = {
+            "id": "x",
+            "enabled": True,
+            "sequence": 0,
+            "interfaces": ["opt3"],
+            "not_interfaces": False,
+            "action": "pass",
+            "direction": "in",
+            "quick": True,
+            "version": "inet",
+            "protocol": "any",
+            "source": "any",
+            "source_not": False,
+            "source_port": "",
+            "destination": "any",
+            "destination_not": False,
+            "destination_port": "",
+            "description": "Test",
+        }
+        o, w = lambda f: f["opnsense"], lambda f: f["omada"]["networks"]
+        cases = [
+            ("radius", lambda f: o(f)["radius"]["users"][0].update(vlan="10")),
+            ("radius", lambda f: o(f)["radius"].update(fallback_vlan="20")),
+            ("radius", lambda f: o(f)["radius"].update(fallback=False)),
+            ("radius", lambda f: o(f)["radius"].update(enabled=False)),
+            ("main-wifi", lambda f: w(f)[0].update(vlan=10)),
+            ("iot-wifi", lambda f: w(f)[1].update(wpa=4)),
+            ("iot-wifi", lambda f: w(f)[1].update(pmf=2)),
+            ("iot-wifi", lambda f: w(f)[1].update(vlan=None)),
+            (
+                "load-balancing",
+                lambda f: f["omada"]["devices"][0].update(load_balancing=["maxClientsEnable2g"]),
+            ),
+            ("tvs", lambda f: rule(f, "Block TVs from Internet").update(enabled=False)),
+            ("tvs", lambda f: first(f, "IoT cloud")),
+            ("tvs", lambda f: o(f)["aliases"]["Home_TVs"].update(content=[])),
+            ("minecraft", lambda f: rule(f, "Minecraft no direct internet").update(enabled=False)),
+            ("minecraft", lambda f: first(f, "Default allow LAN")),
+            (
+                "minecraft",
+                lambda f: rule(f, "Minecraft no direct internet").update(destination_not=False),
+            ),
+            ("tvs", lambda f: rule(f, "Block TVs from Internet").update(version="inet")),
+            ("work", lambda f: o(f)["rules"].insert(0, any_pass)),
+            ("work", lambda f: o(f)["rules"].insert(0, {**any_pass, "interfaces": []})),
+            (
+                "work",
+                lambda f: o(f)["rules"].insert(0, {**any_pass, "interfaces": ["opt1", "opt3"]}),
+            ),
+            (
+                "work",
+                lambda f: [
+                    r.update(enabled=False)
+                    for r in o(f)["rules"]
+                    if r["description"] == "Block Firewall Access"
+                ],
+            ),
+            ("work", lambda f: o(f)["aliases"]["Internal_All"]["content"].remove("10.0.0.0/8")),
+            ("guest", lambda f: rule(f, "Guest internet").update(destination_not=False)),
+            (
+                "open",
+                lambda f: o(f)["port_forwards"].append(
+                    {"description": "Game", "interfaces": ["wan"]}
+                ),
+            ),
+            ("open", lambda f: o(f).update(upnp=True)),
+            ("mdns", lambda f: o(f)["mdns_blocklist"].pop()),
+            ("backups", lambda f: f["proxmox"].update(not_backed_up=[104])),
+            ("backups", lambda f: f["proxmox"]["jobs"][0].update(enabled=False)),
+            ("certificates", lambda f: f["npm"]["certificates"]["1"].update(expires="2020-01-01")),
+            (
+                "certificates",
+                lambda f: f["npm"]["sites"].append(
+                    {"names": ["b.x"], "certificate_id": 0, "enabled": True}
+                ),
+            ),
+            ("bridges", lambda f: f["home_assistant"]["bridges"][0].update(state="setup_error")),
+        ]
+        for key, breaks in cases:
+            with self.subTest(key):
+                f = copy.deepcopy(good())
+                breaks(f)
+                self.assertEqual(outcome(f, key)[0], "fail", outcome(f, key))
+
+    def test_old_rules_only_matter_when_they_are_on(self):
+        xml = simulator()["config"]()
+        self.assertEqual(collect.opnsense(xml)["old_rules"], 0)
+        self.assertEqual(
+            collect.opnsense(xml.replace(b"<disabled>1</disabled>", b""))["old_rules"], 1
+        )
+
+    def test_6_ghz_settings_do_not_touch_iot(self):
+        f = good()
+        f["omada"]["devices"][0]["load_balancing"] = ["rssiEnable6g"]
+        self.assertEqual(outcome(f, "load-balancing")[0], "pass")
+
+    def test_missing_or_odd_data_is_never_a_pass(self):
+        for source in good():
+            for r in rules.run({**good(), source: None}, SETTINGS):
+                self.assertIn(r["outcome"], ("pass", "unknown"))
+        self.assertEqual({r["outcome"] for r in rules.run({}, SETTINGS)}, {"unknown"})
+        self.assertEqual(
+            {r["outcome"] for r in rules.run({k: {} for k in good()}, SETTINGS)}, {"unknown"}
+        )
+        for change in (
+            lambda f: f["opnsense"].update(old_rules=3),
+            lambda f: f["opnsense"].update(rules=[]),
+            lambda f: f["opnsense"]["interfaces"].clear(),
+        ):
+            f = good()
+            change(f)
+            self.assertEqual(outcome(f, "work")[0], "unknown")
+
+    def test_wildcard_rule_waits_for_the_first_site_to_move(self):
+        f = good()
+        f["npm"]["certificates"]["2"] = {
+            "name": "Wild",
+            "domains": ["*.example.net"],
+            "expires": "2099-01-01",
+        }
+        self.assertEqual(outcome(f, "certificates")[0], "pass")
+        f["npm"]["sites"].append({"names": ["b.example.net"], "certificate_id": 2, "enabled": True})
+        self.assertEqual(outcome(f, "certificates")[0], "fail")
+
+    def test_a_renewed_certificate_that_is_not_live_is_caught(self):
+        with mock.patch.object(rules, "served", lambda a, n: datetime.date(2098, 11, 2)):
+            self.assertIn(
+                "still serving an old certificate: a.example.net",
+                outcome(good(), "certificates")[1],
+            )
+        with mock.patch.object(rules, "served", real_served):
+            f = {**SETTINGS, "npm": {**SETTINGS["npm"], "https": "127.0.0.1:1"}}
+            got = next(r for r in rules.run(good(), f) if r["id"] == "certificates")
+            self.assertEqual(got["outcome"], "unknown")
+
+    def test_names_the_wildcard_cannot_cover_keep_their_own(self):
+        f = good()
+        f["npm"]["certificates"]["2"] = {
+            "name": "Wild",
+            "domains": ["*.example.net"],
+            "expires": "2099-01-01",
+        }
+        old = f["npm"]["sites"][0]["certificate_id"]
+        f["npm"]["sites"] = [
+            {"names": [n], "certificate_id": c, "enabled": True}
+            for n, c in (("b.example.net", 2), ("example.net", old), ("x.y.example.net", old))
+        ]
+        self.assertEqual(outcome(f, "certificates")[0], "pass")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | Collector | ###
+### ------------- ###
+# What is kept from each system. Never a secret.
+class Collector(unittest.TestCase):
+    def test_no_secret_is_kept(self):
+        raw = simulator()["config"]()
+        self.assertIn(b"SECRET", raw)
+        self.assertNotIn("SECRET", json.dumps(collect.opnsense(raw)))
+        self.assertNotIn("password", " ".join(collect.opnsense(raw)["radius"]["users"][0]))
+
+    def test_wifi_password_and_load_balancing(self):
+        class Fake:
+            site, answer = "/s", {"enable": True, "maxClients2g": 30}
+
+            def get(self, path):
+                if path.endswith("load-balance"):
+                    return self.answer
+                if path.endswith("wlans"):
+                    return [{"wlanId": "w", "name": "Default"}]
+                return {
+                    "name": "HomeWiFi",
+                    "broadcast": True,
+                    "band": 3,
+                    "guestNetEnable": False,
+                    "vlanEnable": False,
+                    "security": 3,
+                    "pskSetting": {"versionPsk": 4, "securityKey": "hunter2hunter2"},
+                }
+
+            def pages(self, path):
+                return (
+                    [{"ssidId": "x"}]
+                    if path.endswith("ssids")
+                    else [{"name": "AP", "mac": "m", "type": "ap"}]
+                )
+
+        got = collect.omada(Fake())
+        self.assertNotIn("hunter2", json.dumps(got))
+        self.assertEqual(got["devices"][0]["load_balancing"], ["enable"])
+        Fake.answer = {"maxClientsEnable2g": False, "rssiEnable2g": False}
+        self.assertEqual(collect.omada(Fake())["devices"][0]["load_balancing"], [])
+        Fake.answer = {"something": 1}
+        self.assertRaises(clients.ApiError, collect.omada, Fake())
+
+    def test_differences_read_plainly(self):
+        a = good()["opnsense"]
+        b = copy.deepcopy(a)
+        b["rules"][1]["enabled"] = False
+        b["radius"]["users"].pop()
+        b["setting_names"]["radius"].append("new_option")
+        self.assertEqual(
+            collect.differences(a, b),
+            [
+                "radius › users: removed Kitchen Island",
+                "rules › Default allow LAN › enabled: True → False",
+                "setting_names › radius: added new_option",
+            ],
+        )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------------- ###
+### | Containers | ###
+### -------------- ###
+# Building and deleting containers.
+class Containers(unittest.TestCase):
+    def plan(self, address="", on=(), stopped="10.0.10.21"):
+        guests = [
+            {"vmid": 104, "name": "dns", "type": "lxc", "node": "pve"},
+            {"vmid": 100, "name": "fw", "type": "qemu", "node": "pve"},
+        ]
+        answers = {
+            "/cluster/resources?type=vm": guests,
+            "/nodes": [{"node": "pve"}],
+            "/nodes/pve/status": {"memory": {"used": 1, "total": 2**34}},
+            "/nodes/pve/lxc/104/config": {
+                "net0": f"name=eth0,gw=10.0.10.1,ip={stopped}/24,ip6=auto"
+            },
+            "/nodes/pve/storage/local/content?content=vztmpl": [
+                {"volid": "local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst"}
+            ],
+        }
+        net = {
+            **good()["opnsense"],
+            "reservations": [{"address": "10.0.10.22"}],
+            "dns_names": [{"address": "10.0.10.23"}],
+        }
+        made = {}
+
+        class Ctx:
+            settings, proxmox, code, remote = (
+                SETTINGS,
+                mock.Mock(get=answers.get),
+                mock.Mock(),
+                mock.Mock(),
+            )
+            fresh = staticmethod(lambda source: net)
+
+        Ctx.code.read = lambda p: {}
+        Ctx.code.plan = lambda folder, files, only: made.update(
+            files["proxmox/containers.json"]["app"]
+        ) or mock.Mock(text="", apply=None)
+        Ctx.remote.run = lambda where, command: "yes" if command.split()[1] in on else "no"
+        containers.create_container(
+            Ctx,
+            {
+                "name": "app",
+                "install": "docker",
+                "address": address,
+                "cores": "1",
+                "memory": "512",
+                "disk": "8",
+                "ssh_key": "",
+            },
+        )
+        return made["address"]
+
+    def test_picks_a_free_address(self):
+        self.assertEqual(self.plan(), "10.0.10.24/24")
+        self.assertEqual(self.plan(on=["10.0.10.24"]), "10.0.10.25/24")
+        self.assertEqual(self.plan(stopped="10.0.10.99"), "10.0.10.200/24")
+
+    def test_refuses_a_taken_address(self):
+        for a, why in (
+            ("10.0.10.21", "something else"),
+            ("10.0.10.1", "something else"),
+            ("10.0.10.22", "reserved"),
+            ("10.0.10.23", "has a name"),
+            ("10.0.10.150", "hands out"),
+            ("10.0.20.9", "main network"),
+        ):
+            with self.subTest(a), self.assertRaisesRegex(jobs.Stop, why):
+                self.plan(a)
+
+    def test_one_with_source_code_starts_empty_the_first_time(self):
+        answers = {
+            "/cluster/resources?type=vm": [
+                {"vmid": 101, "name": "omada", "type": "lxc", "node": "pve"}
+            ],
+            "/nodes": [{"node": "pve"}],
+            "/nodes/pve/status": {"memory": {"used": 1, "total": 2**34}},
+            "/nodes/pve/storage/local/content?content=vztmpl": [
+                {"volid": "local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst"}
+            ],
+        }
+        files, asked, busy = (
+            {
+                containers.FILE: {},
+                rebuild.RECIPES: {
+                    "diary": {
+                        "about": "x",
+                        "id": 209,
+                        "address": "10.0.10.9",
+                        "cores": 1,
+                        "memory_mb": 512,
+                        "disk_gb": 4,
+                        "source": True,
+                        "starts_empty": True,
+                    }
+                },
+                "rebuild/diary.sh": "script",
+            },
+            [],
+            ["no"],
+        )
+        root = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        (root / "rebuild").mkdir()
+        (root / "rebuild/diary.sh").write_text("")
+        ctx = mock.Mock(
+            root=root,
+            settings=SETTINGS,
+            state=TMP / "nothing",
+            code=mock.Mock(read=lambda f: copy.deepcopy(files[f])),
+        )
+        ctx.proxmox.get = lambda path: answers.get(path, {})
+        ctx.remote.run = lambda where, command, stdin="", timeout=0: asked.append(command) or (
+            busy[0] if "in-use" in command else ""
+        )
+        plan = rebuild.rebuild(ctx, {"container": "diary"})
+        for s in plan.steps[1:]:
+            s.do()
+        self.assertEqual(
+            asked[1:],
+            [
+                "setup-debian 209",
+                "source 209 diary",
+                "recipe 209 install",
+                "recipe 209 start real",
+                "recipe 209 check",
+            ],
+        )
+        self.assertIn("starts empty", plan.warning)
+        busy[0] = "yes"
+        self.assertRaisesRegex(
+            jobs.Stop, "Stop that one first", rebuild.rebuild, ctx, {"container": "diary"}
+        )
+
+    # Plan a rebuild of the dns container with everything around it made
+    # up.
+    def rebuild(self, gone=False, made="", age=0, code={}):
+        guests = (
+            [{"vmid": 101, "name": "omada", "type": "lxc", "node": "pve"}]
+            + [{"vmid": 104, "name": "dns", "type": "lxc", "node": "pve"}] * (not gone)
+            + [{"vmid": 300, "name": made, "type": "lxc", "node": "pve"}] * bool(made)
+        )
+        answers = {
+            "/cluster/resources?type=vm": guests,
+            "/nodes": [{"node": "pve"}],
+            "/nodes/pve/status": {"memory": {"used": 1, "total": 2**34}},
+            "/nodes/pve/storage/local/content?content=vztmpl": [
+                {"volid": "local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst"}
+            ],
+        }
+        asked, files = [], {
+            containers.FILE: dict(code),
+            **{f: json.loads((TMP / "repo" / f).read_text()) for f in (rebuild.RECIPES,)},
+            "rebuild/dns.sh": "script",
+        }
+        self.address = files[rebuild.RECIPES]["dns"]["address"]
+
+        def run(where, command, stdin="", timeout=0):
+            asked.append(command)
+            return (
+                "no"
+                if "in-use" in command
+                else (
+                    "files\t/a\nfiles\t/b"
+                    if command == "contents 104"
+                    else (
+                        "files\t/a"
+                        if "contents" in command
+                        else "fine" if "check" in command else ""
+                    )
+                )
+            )
+
+        ctx = mock.Mock(
+            root=TMP / "repo",
+            settings=SETTINGS,
+            state=TMP / "state",
+            fresh=lambda s: good()["opnsense"],
+            code=mock.Mock(read=lambda f: copy.deepcopy(files[f])),
+        )
+        ctx.proxmox.get = lambda path: answers.get(path, {})
+        ctx.remote.run = run
+        ctx.code.plan.side_effect = lambda part, edits, expect: mock.Mock(
+            text="", apply=lambda: files.update(edits), undo=None, expect=expect
+        )
+        kept = TMP / "state/data/dns.tgz.enc"
+        kept.parent.mkdir(exist_ok=True)
+        kept.touch()
+        os.utime(kept, (time.time() - age,) * 2)
+        self.addCleanup(kept.unlink, missing_ok=True)
+        plan = rebuild.rebuild(ctx, {"container": "dns"})
+        return (
+            plan,
+            [s.do() for s in plan.steps],
+            asked,
+            files[containers.FILE],
+            ctx.code.plan.call_args_list,
+        )
+
+    def test_a_rebuild_is_tried_on_a_copy(self):
+        plan, notes, asked, left, plans = self.rebuild()
+        self.assertEqual((left, len(plans), plan.warning), ({}, 2, ""))
+        self.assertEqual(
+            [a for a in asked if "in-use" not in a],
+            [
+                "setup-debian 208",
+                "recipe 208 install",
+                "restore 208 dns",
+                "recipe 208 start test",
+                "recipe 208 check",
+                "contents 104",
+                "contents 208",
+            ],
+        )
+        self.assertIn("Only the real one has: files: /b", notes[5])
+        self.assertIn("more than two days", self.rebuild(age=3 * 86400)[0].warning)
+
+    def test_a_missing_container_is_built_for_real(self):
+        plan, _, asked, left, plans = self.rebuild(gone=True, code={"photos": {"id": 209}})
+        self.assertEqual((left["dns"]["id"], left["dns"]["address"]), (104, self.address + "/24"))
+        self.assertIn("recipe 104 start real", asked)
+        self.assertEqual(
+            plans[0].args[2], {containers.address(n): "create" for n in ("dns", "photos")}
+        )
+
+    def test_the_firewall_is_rebuilt_on_the_host(self):
+        kept = TMP / "state/data/opnsense.tgz.enc"
+        kept.parent.mkdir(exist_ok=True)
+        ctx, asked = mock.Mock(settings=SETTINGS, state=TMP / "state", root=TMP / "repo"), []
+        ctx.remote.run = lambda where, command, **k: asked.append(command) or "ok"
+        vm = json.loads((TMP / "repo/rebuild/opnsense.json").read_text())
+
+        def plan(*ids):
+            answers = {
+                "/cluster/resources?type=vm": [
+                    {"vmid": i, "name": "x", "type": "qemu", "node": "pve"} for i in ids
+                ],
+                "/nodes": [{"node": "pve"}],
+                "/nodes/pve/status": {"memory": {"used": 1, "total": 2**34}},
+            }
+            ctx.proxmox.get = answers.get
+            return rebuild.rebuild(ctx, {"container": "opnsense"})
+
+        self.assertRaisesRegex(jobs.Stop, "no copy of OPNsense", plan, vm["id"])
+        kept.touch()
+        self.addCleanup(kept.unlink)
+        for s in plan(vm["id"]).steps:
+            s.do()
+        self.assertEqual(
+            asked, ["opnsense new test", "opnsense check test", "opnsense delete test"]
+        )
+        asked.clear()
+        for s in plan().steps:
+            s.do()
+        self.assertEqual(asked, ["opnsense new real", "opnsense check real"])
+        self.assertRaisesRegex(jobs.Stop, "earlier try", plan, vm["id"], vm["test_id"])
+
+    def test_a_rebuild_stops_early(self):
+        self.assertRaisesRegex(jobs.Stop, "still a dns-test", self.rebuild, made="dns-test")
+        self.assertRaisesRegex(jobs.Stop, "disagrees", self.rebuild, gone=True, made="dns")
+        kept = mock.Mock(
+            root=TMP / "repo", state=TMP / "nothing", code=mock.Mock(read=lambda f: {"dns": {}})
+        )
+        self.assertRaisesRegex(jobs.Stop, "no backup", rebuild.rebuild, kept, {"container": "dns"})
+
+    def test_every_recipe_has_a_script_and_a_backup(self):
+        backup = (TMP / "repo/bootstrap/infra-backup.sh").read_text()
+        for name, r in json.loads((TMP / "repo" / rebuild.RECIPES).read_text()).items():
+            with self.subTest(name):
+                self.assertEqual(
+                    subprocess.run(["bash", "-n", TMP / f"repo/rebuild/{name}.sh"]).returncode, 0
+                )
+                self.assertRegex(backup, rf"(?m)^ *data {name} {r['id']} /")
+
+    def test_shell_link(self):
+        g = {"id": 104, "name": "a&b", "kind": "LXC", "node": "pve", "running": True}
+        self.assertIn(
+            f'href="{SETTINGS["urls"]["proxmox"]}/?console=lxc&amp;xtermjs=1&amp;vmid=104&amp;vmname=a%26b&amp;node=pve&amp;cmd="',
+            page.shell(g, SETTINGS),
+        )
+        self.assertEqual(page.shell({**g, "running": False}, SETTINGS), "—")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | Helper | ###
+### ---------- ###
+# The helper on the Proxmox host.
+class Helper(unittest.TestCase):
+    def ask(self, command, stdin="", fails=False):
+        r = subprocess.run(
+            [TMP / "repo/remote/lab-remote"],
+            input=stdin,
+            text=True,
+            capture_output=True,
+            env={**os.environ, "SSH_ORIGINAL_COMMAND": command},
+        )
+        self.assertEqual(bool(r.returncode), fails, r.stderr)
+        return r.stdout
+
+    def setUp(self):
+        shutil.rmtree(TMP / "ct", ignore_errors=True)
+        for ct in ("104", "105", "106", "206"):
+            (TMP / "ct" / ct).mkdir(parents=True)
+            (TMP / "ct" / ct / "data").write_text("old")
+        self.names, self.tiles = (
+            TMP / "ct/104/etc/dns-sync/names.ini",
+            TMP / "ct/206/opt/homepage/config/services.yaml",
+        )
+        for p in (self.names, self.tiles):
+            p.parent.mkdir(parents=True)
+        self.names.write_text("# keep\n02:00:00:00:00:01 = A | One")
+        self.tiles.write_text("- Mine:\n    - X:\n        href: y\n")
+
+    def test_refuses_anything_else(self):
+        for c in (
+            "",
+            "bash",
+            "dns name-get x",
+            "proxmox snapshot 206; reboot",
+            "proxmox snapshot 206\nreboot",
+            "proxmox status 106 ",
+            "proxmox in-use $(id)",
+            "homepage tiles a b",
+            "homekit add zzzz",
+        ):
+            self.ask(c, fails=True)
+        self.ask("proxmox upgrade 106", fails=True)
+        self.ask("proxmox upgrade 100", fails=True)
+
+    def test_set_up_only_reaches_containers_the_page_built(self):
+        self.ask("proxmox setup-debian 104", fails=True)
+        (TMP / "ct/208").mkdir()
+        (TMP / "ct/208/pool").touch()
+        (TMP / "ct/208/data").write_text("old")
+        self.ask("proxmox setup-debian 208")
+        self.assertNotIn("docker", (TMP / "ct/log").read_text())
+        self.assertIn("2.26.1", self.ask("proxmox setup-docker 208"))
+        self.assertIn("ran check", self.ask("proxmox recipe 208 check", "echo ran $1"))
+        for c in (
+            "proxmox recipe 104 install",
+            "proxmox restore 104 dns",
+            "proxmox recipe 208 other",
+            "proxmox source 104 dns",
+            "proxmox source 208 ../x",
+            "proxmox restore 208 ../x",
+            "proxmox contents 208; id",
+        ):
+            self.ask(c, "echo ran > " + str(TMP / "bad"), fails=True)
+        self.assertFalse((TMP / "bad").exists())
+
+    def test_the_firewall_is_the_only_vm_it_may_snapshot(self):
+        for vm in ("100", "102"):
+            (TMP / "ct/vm" / vm).mkdir(parents=True)
+            (TMP / "ct/vm" / vm / "data").write_text("old")
+        data = TMP / "ct/vm/100/data"
+        self.ask("proxmox snapshot 100")
+        data.write_text("broken")
+        self.ask("proxmox rollback 100")
+        self.assertEqual(
+            (
+                data.read_text(),
+                (TMP / "ct/vm/100/snap").exists(),
+                (TMP / "ct/vm/100/down").exists(),
+            ),
+            ("old", False, False),
+        )
+        for c in (
+            "snapshot 102",
+            "rollback 102",
+            "keep 102",
+            "upgrade 100",
+            "app-update 100",
+            "opnsense new",
+            "opnsense new real; id",
+            "app 101 ../x",
+        ):
+            self.ask("proxmox " + c, fails=True)
+
+    def test_names(self):
+        self.ask("dns name-set", "02:00:00:00:00:02 = B | Two\n")
+        self.ask("dns name-set", "02:00:00:00:00:01 = A | Uno ; one.a\n")
+        self.assertEqual(
+            self.names.read_text(),
+            "# keep\n02:00:00:00:00:01 = A | Uno ; one.a\n02:00:00:00:00:02 = B | Two\n",
+        )
+        self.assertEqual(
+            self.ask("dns name-get 02:00:00:00:00:01").strip(),
+            "02:00:00:00:00:01 = A | Uno ; one.a",
+        )
+        self.ask("dns name-remove 02:00:00:00:00:02")
+        self.assertNotIn("Two", self.names.read_text())
+        for bad in ("junk\n", "02:00:00:00:00:02 = Two\n", "02:00:00:00:00:02 = B | T#wo\n", ""):
+            self.ask("dns name-set", bad, fails=True)
+
+    def test_tiles(self):
+        before = self.tiles.read_text()
+        self.ask("homepage tiles example.net", '"photos"\t"Photos & \\"more\\""\t"Pictures"\n')
+        import yaml
+
+        self.assertEqual(
+            yaml.safe_load(self.tiles.read_text())[1],
+            {
+                "Lab sites": [
+                    {
+                        'Photos & "more"': {
+                            "href": "https://photos.example.net",
+                            "description": "Pictures",
+                        }
+                    }
+                ]
+            },
+        )
+        self.ask("homepage tiles example.net", "")
+        self.assertEqual(self.tiles.read_text(), before)
+        self.ask("homepage tiles example.net", '"x"\t"a\n- evil: 1"\t"b"\n', fails=True)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | Page | ###
+### -------- ###
+# Signing in, and what the page gives away before that.
+class Page(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        s = copy.deepcopy(SETTINGS)
+        s["page"].update(allow_from=["127.0.0.1"])
+        (TMP / "repo/config/settings.json").write_text(json.dumps(s))
+        (TMP / "secrets.json").write_text(
+            json.dumps({"page_password": server.hash_password("correct horse battery")})
+        )
+        for k, v in good().items():
+            (TMP / f"repo/facts/{k}.json").parent.mkdir(exist_ok=True)
+        (TMP / "repo/facts/opnsense.json").write_text(json.dumps(good()["opnsense"]))
+        server.Handler.lab = labs.Lab(poll=0.01)
+        server.Handler.log_message = lambda *a: None
+        cls.http = server.http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=cls.http.serve_forever, daemon=True).start()
+        cls.addClassCleanup(cls.http.server_close)
+        cls.addClassCleanup(cls.http.shutdown)
+
+    def call(self, method, path, body=None, host="lab.example.net", **headers):
+        c = http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=10)
+        self.addCleanup(c.close)
+        c.request(
+            method,
+            path,
+            json.dumps(body) if body is not None else None,
+            {
+                "Host": host,
+                **({"Content-Type": "application/json"} if body is not None else {}),
+                **headers,
+            },
+        )
+        r = c.getresponse()
+        return r.status, r.read().decode(), r.headers
+
+    def sign_in(self):
+        server.failures.clear()
+        cookie = self.call("POST", "/api/login", {"password": "correct horse battery"})[2][
+            "Set-Cookie"
+        ]
+        for part in ("HttpOnly", "Secure", "SameSite=Strict"):
+            self.assertIn(part, cookie)
+        cookie = cookie.split(";")[0]
+        csrf = (
+            self.call("GET", "/", Cookie=cookie)[1].split('name="csrf" content="')[1].split('"')[0]
+        )
+        return {"Cookie": cookie, "X-Csrf": csrf}
+
+    def test_nothing_without_signing_in(self):
+        self.assertNotIn("10.0", self.call("GET", "/")[1])
+        for path in (
+            "/api/state",
+            "/api/live",
+            "/api/runs/x",
+            "/app/server.py",
+            "/static/../server.py",
+            "/static/%2e%2e/server.py",
+        ):
+            self.assertEqual(self.call("GET", path)[0], 401, path)
+        for path in ("/api/check", "/api/apply", "/api/jobs/update-ha", "/api/logout"):
+            self.assertEqual(self.call("POST", path, {})[0], 401, path)
+
+    def test_only_through_its_own_address(self):
+        self.assertEqual(self.call("GET", "/", host="evil.example")[0], 403)
+        settings = labs.load(TMP / "repo/config/settings.json", {})
+        blocked = copy.deepcopy(settings)
+        blocked["page"]["allow_from"] = ["10.0.10.13"]
+        labs.save(TMP / "repo/config/settings.json", blocked)
+        self.addCleanup(labs.save, TMP / "repo/config/settings.json", settings)
+        self.assertEqual(self.call("GET", "/")[0], 403)
+
+    def test_other_sites_cannot_start_a_job(self):
+        ok = self.sign_in()
+        self.assertEqual(self.call("POST", "/api/check", {}, Cookie=ok["Cookie"])[0], 403)
+        self.assertEqual(self.call("POST", "/api/check", {}, **{**ok, "X-Csrf": "x"})[0], 403)
+        self.assertEqual(
+            self.call("POST", "/api/check", {}, **{**ok, "Content-Type": "text/plain"})[0], 400
+        )
+        self.assertEqual(self.call("POST", "/api/apply", {"key": "guess"}, **ok)[0], 409)
+
+    def test_lockout_and_sign_out(self):
+        ok = self.sign_in()
+        self.assertEqual(self.call("GET", "/api/state", **ok)[0], 200)
+        for _ in range(5):
+            self.assertEqual(
+                self.call("POST", "/api/login", {"password": "wrong"})[1],
+                '{"error": "Wrong password"}',
+            )
+        self.assertIn(
+            "five minutes",
+            self.call("POST", "/api/login", {"password": "correct horse battery"})[1],
+        )
+        self.call("POST", "/api/logout", {}, **ok)
+        self.assertEqual(self.call("GET", "/api/state", **ok)[0], 401)
+
+    def test_names_from_devices_cannot_become_code(self):
+        f = good()["opnsense"]
+        f["radius"]["users"][0]["name"] = "<script>alert(1)</script>"
+        f["rules"][0]["description"] = '"><img src=x onerror=alert(1)>'
+        labs.save(TMP / "repo/facts/opnsense.json", f)
+        out = self.call("GET", "/", **self.sign_in())[1]
+        self.assertIn("&lt;script&gt;alert(1)", out)
+        self.assertNotIn("<script>alert", out)
+        self.assertNotIn("<img src=x", out)
+
+    def test_bad_requests(self):
+        self.assertEqual(self.call("POST", "/api/login", [1])[0], 400)
+        self.assertEqual(self.call("POST", "/api/login", {"password": "x" * 70000})[0], 400)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | Live | ###
+### -------- ###
+# The live numbers on Home.
+class Live(unittest.TestCase):
+    def read(self, states, up=lambda host, port: True):
+        keys = dict.fromkeys(
+            (
+                "opnsense_jobs_key",
+                "opnsense_jobs_secret",
+                "omada_id",
+                "omada_client_id",
+                "omada_client_secret",
+                "proxmox_view_token",
+                "ha_token",
+            ),
+            "x",
+        )
+
+        def request(name, method, url, *a, **k):
+            if name == "Home Assistant":
+                return states
+            if name == "OPNsense":
+                return {"total": 3}
+            raise clients.ApiError(f"{name} could not be reached: refused")
+
+        registry = [
+            {"entity_id": "light.hidden", "hidden_by": "user"},
+            {"entity_id": "switch.firmware", "entity_category": "config", "device_id": "d"},
+            {"entity_id": "switch.plug", "device_id": "d"},
+            {"entity_id": "sensor.plug", "device_id": "d"},
+            {"entity_id": "light.a", "device_id": "l"},
+            {"entity_id": "cover.copy", "platform": "meross_lan"},
+            {"entity_id": "switch.half", "device_id": "h"},
+            {"entity_id": "sensor.half", "device_id": "h"},
+        ]
+        live._cache["at"] = live._registry["at"] = 0
+        facts = {
+            "npm": {
+                "sites": [
+                    {"names": [n + ".example.net"], "target": f"http://10.0.0.1:{p}", "enabled": on}
+                    for n, p, on in (
+                        ("lab", 1, True),
+                        ("ha", 2, True),
+                        ("my-photos", 3, True),
+                        ("gone", 4, False),
+                        ("crafty", 5, True),
+                    )
+                ]
+            }
+        }
+        with (
+            mock.patch.object(clients, "request", request),
+            mock.patch.object(
+                clients.HomeAssistant,
+                "ws",
+                lambda *a: [
+                    registry,
+                    [
+                        {"id": "d", "name": "Plug", "name_by_user": "Lamp plug"},
+                        {"id": "l", "name": "Lamp", "area_id": "den"},
+                        {"id": "h", "name": "Half"},
+                    ],
+                    [{"area_id": "den", "name": "Den"}],
+                ],
+            ),
+            mock.patch.object(live, "answers", lambda h, p, s=3: 5 if up(h, p) else None),
+        ):
+            return live.read(
+                {
+                    **SETTINGS,
+                    "hidden_apps": ["crafty"],
+                    "dashboard": {"show": ["sensor.water", "sensor.typo"], "hide": ["cover.spare"]},
+                },
+                keys,
+                facts,
+            )
+
+    def test_home_shows_what_is_there_and_what_is_not(self):
+        def s(i, state, **a):
+            return {"entity_id": i, "state": state, "attributes": a}
+
+        got = self.read(
+            [
+                s("cover.a", "open", device_class="garage", friendly_name="Left"),
+                s("cover.spare", "unavailable", device_class="garage"),
+                s("cover.blind", "open"),
+                s("light.a", "on", friendly_name="Lamp Dimmer Switch"),
+                s("light.all", "on", entity_id=["light.a"]),
+                s("cover.copy", "open", device_class="garage"),
+                s("switch.half", "on"),
+                s("sensor.half", "unavailable"),
+                s("automation.old", "unavailable", friendly_name="Old", restored=True),
+                s("light.b", "off"),
+                s("light.hidden", "on"),
+                s("switch.firmware", "unavailable"),
+                s("switch.plug", "unavailable"),
+                s("sensor.plug", "unavailable"),
+                s("sensor.loose", "unavailable", friendly_name="Loose"),
+                s("sensor.water", "85", friendly_name="Water", unit_of_measurement="%"),
+            ],
+            lambda h, p: p != 3,
+        )
+        house = got["house"]["data"]
+        self.assertEqual(
+            (house["doors"], house["lights"]),
+            (
+                [{"name": "Left", "state": "open"}],
+                [{"id": "light.a", "name": "Lamp", "room": "Den", "since": ""}],
+            ),
+        )
+        self.assertEqual(
+            [(d["name"], d["left_over"]) for d in house["silent"]],
+            [("Lamp plug", False), ("Loose", False), ("Old", True)],
+        )
+        with mock.patch.object(clients.HomeAssistant, "service") as service:
+            live.lights_off(SETTINGS, {"ha_token": "x"}, ["light.a", "light.b", "lock.front"])
+            service.assert_called_once_with("light/turn_off", {"entity_id": ["light.a"]})
+            for bad in (["lock.front"], [], "light.a", None, [{}]):
+                self.assertRaises(
+                    clients.ApiError, live.lights_off, SETTINGS, {"ha_token": "x"}, bad
+                )
+        self.assertEqual(
+            house["show"],
+            [
+                {"name": "Water", "value": "85%"},
+                {"name": "sensor.typo", "value": "not in Home Assistant"},
+            ],
+        )
+        self.assertEqual(
+            [(a["title"], a["up"]) for a in got["apps"]["data"]],
+            [("Home Assistant", True), ("My photos", False)],
+        )
+        self.assertEqual(got["firewall"], {"data": {"leases": 3}})
+        for part, who in (("server", "Proxmox"), ("wifi", "Omada")):
+            self.assertIn(who + " could not be reached", got[part]["error"])
+
+    def test_no_internet_is_reported(self):
+        self.assertEqual(
+            self.read([], lambda h, p: p != 443)["internet"],
+            {"error": "nothing on the internet answers"},
+        )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | Upgrade | ###
+### ----------- ###
+# The page's updater, against real git repositories.
+class Upgrade(unittest.TestCase):
+    FORMAT = "sha1"
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = pathlib.Path(d.name)
+        self.public, self.root, state = self.dir / "public", self.dir / "own", self.dir / "state"
+        state.mkdir()
+        for folder in (self.public / "lab", self.root):
+            shutil.copytree(
+                TMP / "repo",
+                folder,
+                ignore=shutil.ignore_patterns(
+                    ".git", ".terraform", "facts", "local", "settings.json"
+                ),
+            )
+        (self.root / "config/settings.json").write_text(
+            json.dumps({**SETTINGS, "code": {"repo": str(self.public)}})
+        )
+        (self.root / "roadmap.json").write_text("[]")
+        (self.root / "opnsense/.terraform.lock.hcl").write_text("# made here")
+        (self.root / "local").mkdir()
+        (self.root / "local/own.py").write_text("COMMON = ['x']\n")
+        for folder in (self.public, self.root):
+            self.git(
+                folder,
+                "init",
+                "-q",
+                "-b",
+                "main",
+                f"--object-format={self.FORMAT if folder == self.public else 'sha1'}",
+            )
+            self.save(folder, "Start")
+        self.ctx = mock.Mock(
+            root=self.root,
+            state=state,
+            settings=json.loads((self.root / "config/settings.json").read_text()),
+        )
+
+    def git(self, folder, *args):
+        return subprocess.run(
+            ["git", "-C", folder, "-c", "user.name=t", "-c", "user.email=t@t", *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+
+    def save(self, folder, title):
+        self.git(folder, "add", "-A")
+        self.git(folder, "commit", "-qm", title)
+
+    def run_job(self, plan, title):
+        self.addCleanup(plan.discard)
+        for s in plan.steps:
+            s.do()
+        self.save(self.root, title)
+
+    def test_there_and_back(self):
+        self.assertRaisesRegex(jobs.Stop, "newest", upgrade.update, self.ctx, {})
+        self.assertRaisesRegex(jobs.Stop, "not updated itself", upgrade.go_back, self.ctx, {})
+        self.assertEqual(upgrade.row(self.ctx)["latest"], "")
+        lab, old = self.public / "lab", (self.root / "app/speed.py").read_text()
+        (lab / "app/speed.py").write_text(old + "# newer\n")
+        (lab / "app/fresh.py").write_text("x = 1\n")
+        (lab / "app/static/theme.js").unlink()
+        (lab / "bin/more").write_text("#!/bin/sh\n")
+        (lab / "bin/more").chmod(0o755)
+        (lab / "roadmap.json").write_text('[{"theirs": 1}]')
+        (lab / "guides.json").write_text("{}")
+        (lab / "opnsense/brand-new.json").write_text("{}")
+        self.save(self.public, "Say something new")
+        self.assertIn("the version of 20", upgrade.row(self.ctx)["latest"])
+        plan = upgrade.update(self.ctx, {})
+        self.assertEqual((plan.lines[0], plan.warning), ("Say something new", ""))
+        self.assertIn("+# newer", plan.detail)
+        self.assertNotIn("theirs", plan.detail)
+        guides = (self.root / "guides.json").read_text()
+        with mock.patch.object(upgrade, "try_out"):
+            self.run_job(plan, upgrade.TITLE)
+        self.assertTrue((self.root / "app/speed.py").read_text().endswith("# newer\n"))
+        self.assertFalse((self.root / "app/static/theme.js").exists())
+        self.assertTrue(
+            os.access(self.root / "bin/more", os.X_OK)
+            and (self.root / "opnsense/brand-new.json").exists()
+        )
+        self.assertEqual(
+            ((self.root / "roadmap.json").read_text(), (self.root / "guides.json").read_text()),
+            ("[]", guides),
+        )
+        self.assertTrue(
+            (self.root / "local/own.py").exists()
+            and (self.root / "opnsense/.terraform.lock.hcl").exists()
+        )
+        self.assertRaisesRegex(jobs.Stop, "newest", upgrade.update, self.ctx, {})
+        with mock.patch.object(upgrade, "try_out"):
+            self.run_job(upgrade.go_back(self.ctx, {}), "Go back to the version before")
+        self.assertEqual((self.root / "app/speed.py").read_text(), old)
+        self.assertTrue((self.root / "app/static/theme.js").exists())
+        self.assertFalse((self.root / "app/fresh.py").exists())
+        self.assertRaisesRegex(jobs.Stop, "already went back", upgrade.go_back, self.ctx, {})
+
+    def test_what_it_refuses(self):
+        lab = self.public / "lab"
+        (self.root / "app/speed.py").write_text("# my own change\n")
+        self.save(self.root, "By hand")
+        plan = upgrade.update(self.ctx, {})
+        self.addCleanup(plan.discard)
+        self.assertIn("by hand", plan.warning)
+        self.assertIn("-# my own change", plan.detail)
+        (self.root / "app/speed.py").write_text("# changed again\n")
+        self.assertRaisesRegex(clients.ApiError, "Preview it again", plan.steps[1].do)
+        (lab / "remote/lab-remote").write_text("#!/bin/sh\n")
+        self.save(self.public, "The part that runs as root")
+        self.assertRaisesRegex(jobs.Stop, "infra-update", upgrade.update, self.ctx, {})
+        (lab / "app/link.py").symlink_to("/etc/passwd")
+        self.save(self.public, "A link")
+        self.assertRaisesRegex(clients.ApiError, "not a normal file", upgrade.update, self.ctx, {})
+
+    def test_a_version_that_does_not_start_changes_nothing(self):
+        upgrade.try_out(self.root)
+        for file, text in (
+            ("app/jobs.py", "import nothing_like_this\n"),
+            ("app/page.py", "raise SystemExit(3)\n"),
+            ("local/own.py", "import nothing_like_this\n"),
+        ):
+            good = (self.root / file).read_text()
+            (self.root / file).write_text(text)
+            self.assertRaisesRegex(
+                clients.ApiError, "nothing was changed", upgrade.try_out, self.root
+            )
+            (self.root / file).write_text(good)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------------------------- ###
+### | UpgradeFromTheOtherFormat | ###
+### ----------------------------- ###
+# The same, from a repository that uses SHA-256.
+class UpgradeFromTheOtherFormat(Upgrade):
+    FORMAT = "sha256"
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | Modules | ###
+### ----------- ###
+# Turning parts of the page off.
+class Modules(unittest.TestCase):
+    ALL_OFF = {**SETTINGS, "modules": {k: False for k in modules.MODULES}}
+
+    def test_every_module_names_things_that_exist(self):
+        areas, checks = {j.area for j in jobs.JOBS.values()}, {r[0] for r in rules.RULES} | {
+            "wifi-code",
+            "tailscale",
+        }
+        shown = page.HOME + (HERE.parent / "app/template/as-built.html").read_text()
+        for name, m in modules.MODULES.items():
+            self.assertLessEqual(set(m.areas) - {"Minecraft"}, areas, name)
+            self.assertLessEqual(set(m.jobs), set(jobs.JOBS), name)
+            self.assertLessEqual(set(m.checks), checks, name)
+            self.assertLessEqual(set(m.live), set(live.PARTS), name)
+            for x in m.show:
+                self.assertIn(f'id="{x}"', shown)
+
+    def test_off_means_gone_and_never_asked(self):
+        self.assertEqual(
+            set(collect.sources(self.ALL_OFF, {"tailscale_client_id": "x"})),
+            {"opnsense", "proxmox"},
+        )
+        self.assertEqual(
+            set(collect.sources(SETTINGS, {"tailscale_client_id": "x"})),
+            {"opnsense", "proxmox", "omada", "npm", "home_assistant", "tailscale"},
+        )
+        left = modules.jobs(self.ALL_OFF, jobs.JOBS)
+        self.assertEqual(
+            {j.area for j in left.values()},
+            {"DNS", "Firewall", "Containers", "Updates", "This page"},
+        )
+        self.assertEqual(modules.jobs(SETTINGS, jobs.JOBS), jobs.JOBS)
+        self.assertFalse(
+            {"main-wifi", "bridges", "certificates"}
+            & {r["id"] for r in rules.run(good(), self.ALL_OFF)}
+        )
+        self.assertTrue(
+            modules.asks(self.ALL_OFF, "opnsense_view_key") and modules.asks(SETTINGS, "omada_id")
+        )
+        self.assertFalse(
+            modules.asks(self.ALL_OFF, "omada_jobs_client_id")
+            or modules.asks(self.ALL_OFF, "ha_token")
+        )
+        asked = []
+        ask = lambda name: lambda *a: asked.append(name) or {}
+        with (
+            mock.patch.object(live, "PARTS", {n: ask(n) for n in live.PARTS}),
+            mock.patch.dict(live._cache, at=0),
+            mock.patch.object(live.netmap, "build", return_value={}),
+        ):
+            got = live.read(self.ALL_OFF, {}, {})
+            live._cache.update(at=0)
+        self.assertEqual(set(asked), {"internet", "firewall", "server", "backups"})
+        self.assertEqual(got["wifi"], {"off": True})
+
+    def test_the_page_without_them(self):
+        lab = mock.Mock(
+            settings=self.ALL_OFF,
+            facts=lambda: {**good(), "omada": None, "npm": None, "home_assistant": None},
+            status=lambda: {"sources": {}, "results": []},
+            history=lambda: [],
+        )
+        text, whole = ((HERE.parent / "app/template/as-built.html").read_text()), None
+        out = page.build(text, lab, "x")
+        lab.settings = SETTINGS
+        whole = page.build(text, lab, "x")
+        for x in (
+            "wifi",
+            "services",
+            "smarthome",
+            "tailscale",
+            "dashboards",
+            "worlds",
+            "apps",
+            "house",
+            "printer",
+            "speed",
+            "load",
+        ):
+            self.assertNotIn(f'id="{x}"', out)
+            self.assertIn(f'id="{x}"', whole)
+        for x in (
+            "firewall",
+            "dns",
+            "backups",
+            "server",
+            "updates",
+            "saved",
+            "common",
+            "roadmap",
+            "guides",
+            "code",
+            "dialog",
+        ):
+            self.assertIn(f'id="{x}"', out)
+        self.assertNotIn('<a href="#dashboards"', out)
+        for t in (out, whole):
+            self.assertEqual(
+                (t.count("<section"), t.count("<div")), (t.count("</section>"), t.count("</div>"))
+            )
+
+    def test_set_up_page(self):
+        kept = {"config/settings.json": copy.deepcopy(SETTINGS)}
+        ctx = mock.Mock(
+            settings=SETTINGS,
+            code=mock.Mock(read=lambda f: kept[f], write=lambda f, d: kept.update({f: d})),
+        )
+        job, now = jobs.JOBS["set-up-page"], {
+            "title": SETTINGS["title"],
+            **{k: "on" for k in modules.MODULES},
+        }
+        self.assertRaisesRegex(
+            jobs.Stop, "Nothing is different", job.plan, ctx, jobs.clean(job, now, ctx)
+        )
+        self.assertRaisesRegex(
+            jobs.Stop, "pick one", jobs.clean, job, {**now, "omada": "maybe"}, ctx
+        )
+        plan = job.plan(
+            ctx, jobs.clean(job, {**now, "title": "Smith Family Dashboard", "omada": "off"}, ctx)
+        )
+        self.assertEqual(
+            plan.lines, ["Call this page Smith Family Dashboard", "Turn off: Wi-Fi and switches"]
+        )
+        self.assertNotIn("lab setup", plan.after)
+        plan.steps[0].do()
+        saved = kept["config/settings.json"]
+        self.assertEqual(
+            (saved["title"], saved["modules"]["omada"], saved["modules"]["npm"], saved["domain"]),
+            ("Smith Family Dashboard", False, True, SETTINGS["domain"]),
+        )
+        self.assertIn("lab setup", job.plan(ctx, {**now, "title": saved["title"]}).after)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | Source | ###
+### ---------- ###
+# The Code tab.
+class Source(unittest.TestCase):
+    def test_only_files_in_git_and_who_they_belong_to(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            for folder in ("opnsense", "proxmox", "tailscale", "bootstrap"):
+                shutil.copytree(
+                    TMP / "repo" / folder,
+                    root / folder,
+                    ignore=shutil.ignore_patterns(".terraform"),
+                )
+            for args in (("init", "-q"), ("add", "-A")):
+                subprocess.run(["git", "-C", d, *args], check=True)
+            (root / "opnsense/secret.tfstate").write_text("not in git")
+            got = {f["path"]: f for f in source.files(root)["files"]}
+            self.assertEqual(
+                [
+                    got[p]["local"]
+                    for p in (
+                        "opnsense/main.tf",
+                        "proxmox/container/main.tf",
+                        "opnsense/rules.json",
+                        "tailscale/policy.hujson",
+                    )
+                ],
+                [False, False, True, True],
+            )
+            self.assertNotIn("opnsense/secret.tfstate", got)
+            self.assertIn("resource", got["opnsense/main.tf"]["text"])
+            self.assertEqual([p for p, f in got.items() if not f["about"]], [])
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | Addons | ###
+### ---------- ###
+# Your own additions in local/.
+class Addons(unittest.TestCase):
+    def test_they_add_and_a_broken_one_is_named(self):
+        with (
+            tempfile.TemporaryDirectory() as d,
+            mock.patch.object(addons, "ROOT", pathlib.Path(d)),
+            mock.patch.dict(addons.problems),
+        ):
+            mine = pathlib.Path(d) / "local"
+            mine.mkdir()
+            (mine / "a.py").write_text(
+                "COMMON = ['x']\nPARTS = {'house': lambda s, k, f: s}\nJOB_ICONS = {'x': 'box'}\n"
+            )
+            (mine / "b.py").write_text("1 / 0\n")
+            (mine / "test_a.py").write_text("raise SystemExit('a test is not an addition')\n")
+            (mine / "recipes.json").write_text('{"mine": {"about": "x"}}')
+            with (
+                mock.patch.object(addons.traceback, "print_exc"),
+                mock.patch.object(addons, "MODULES", addons.load()),
+            ):
+                self.assertEqual(
+                    (addons.every("COMMON"), addons.merged("JOB_ICONS")), (["x"], {"x": "box"})
+                )
+                self.assertEqual(
+                    (
+                        live.shown("house", lambda *a: "page", 0, 0, 0),
+                        live.shown("server", lambda *a: "page", 0, 0, 0),
+                    ),
+                    (0, "page"),
+                )
+                self.assertIn(
+                    "local/b.py could not be loaded (ZeroDivisionError", addons.problems["b.py"]
+                )
+            ctx = mock.Mock(root=pathlib.Path(d))
+            ctx.code.read = lambda f: {"dns": {"about": "names"}}
+            self.assertEqual([n for n, _ in rebuild.choices(ctx)], ["dns", "mine", "opnsense"])
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------- ###
+### | Map | ###
+### ------- ###
+# The network map.
+class Map(unittest.TestCase):
+    def draw(self, devices, clients=(), **mine):
+        f = good()
+        f["proxmox"]["guests"].append(
+            {"id": 100, "name": "OPNsense", "running": True, "node": "box"}
+        )
+        return netmap.build(
+            {**SETTINGS, "network": mine},
+            f,
+            {"devices": devices, "clients": list(clients)},
+            {"name": "box"},
+        )
+
+    def shape(self, n):
+        return {n["name"]: [self.shape(c) for c in n["children"]]}
+
+    def test_what_plugs_into_what(self):
+        def d(mac, kind, uplink=""):
+            return {
+                "name": mac,
+                "mac": mac,
+                "type": kind,
+                "model": "m",
+                "uplink": uplink,
+                "up": True,
+            }
+
+        def c(name, ip, at, port=None):
+            return {"name": name, "ip": ip, "at": at, "port": port}
+
+        host = SETTINGS["proxmox_host"]
+        got = self.draw(
+            [d("switch", "switch"), d("wired", "ap"), d("mesh", "ap", "wired")],
+            [
+                c("box", host, "switch", 1),
+                c("a guest", "10.0.10.77", "switch", 1),
+                c("pc", "10.0.10.90", "switch", 5),
+                c("plug", "10.0.20.9", "mesh"),
+                c("odd", "", "gone"),
+            ],
+            provider="ISP",
+            modem="Modem",
+            modem_mode="bridge",
+            extra=[{"name": "Garage switch", "under": "switch"}],
+        )
+        self.assertEqual(
+            self.shape(got["root"]),
+            {
+                "Internet": [
+                    {
+                        "Modem": [
+                            {
+                                "OPNsense": [
+                                    {
+                                        "switch": [
+                                            {"wired": [{"mesh": []}]},
+                                            {"box": []},
+                                            {"Garage switch": []},
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            },
+        )
+        router = got["root"]["children"][0]["children"][0]
+        switch = router["children"][0]
+        self.assertEqual(
+            (
+                [x["name"] for x in switch["clients"]],
+                [x["name"] for x in router["clients"]],
+                router["note"],
+            ),
+            (["pc"], ["odd"], "Runs on box"),
+        )
+        self.assertIn("joined by Wi-Fi", switch["children"][0]["children"][0]["note"])
+        self.assertEqual(
+            [(n["vlan"], n["devices"], n["wifi"]) for n in got["networks"][:2]],
+            [(0, 3, [SETTINGS["wifi"]["main"]]), (20, 1, [SETTINGS["wifi"]["iot"]])],
+        )
+
+    def test_draws_what_it_can_when_systems_are_down(self):
+        empty = dict.fromkeys(labs.SOURCES)
+        self.assertEqual(
+            self.shape(netmap.build(SETTINGS | {"network": {}}, empty, None, None)["root"]),
+            {"Internet": [{"OPNsense": []}]},
+        )
+
+    def test_a_public_address_is_never_kept(self):
+        import xml.etree.ElementTree as ET
+
+        x = ET.fromstring(
+            "<i><wan><ipaddr>10.1.1.5</ipaddr><subnet>24</subnet></wan><opt1><ipaddr>8.8.4.4"
+            "</ipaddr><subnet>24</subnet></opt1><opt2><ipaddr>10.2.0.1</ipaddr><subnet>24"
+            "</subnet></opt2></i>"
+        )
+        self.assertEqual([collect.subnet(n) for n in x], ["", "", "10.2.0.0/24"])
+
+    def test_checks_can_be_left_out(self):
+        self.assertNotIn(
+            "minecraft",
+            [r["id"] for r in rules.run(good(), {**SETTINGS, "skip_checks": ["minecraft"]})],
+        )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | Runner | ###
+### ---------- ###
+# Running, stopping and undoing jobs.
+class Runner(unittest.TestCase):
+    def setUp(self):
+        self.lab = labs.Lab(poll=0.01)
+        self.lab.refresh = lambda *a, **k: None
+        for p in (TMP / "state/runs").glob("*"):
+            p.unlink()
+        self.log = []
+
+    def run_steps(self, *steps):
+        jobs.JOBS["test"] = jobs.Job(
+            "test", "Test", "", "", lambda c, v: jobs.Plan(["x"], list(steps))
+        )
+        self.addCleanup(jobs.JOBS.pop, "test", None)
+        return self.wait(self.lab.start(self.lab.preview("test", {})[0]))
+
+    def wait(self, run_id):
+        while self.lab.run(run_id)["state"] in ("running", "undoing"):
+            time.sleep(0.01)
+        with self.lab.lock(wait=5):
+            return self.lab.run(run_id)
+
+    def step(self, name, fails=False, undo=True):
+        def do():
+            self.log.append(name)
+            if fails:
+                raise jobs.Stop("broke")
+
+        return jobs.Step(name, do, (lambda: self.log.append("undo " + name)) if undo else None)
+
+    def test_stops_at_a_failure_and_undoes_in_reverse(self):
+        r = self.run_steps(
+            self.step("a"), self.step("b", undo=False), self.step("c", fails=True), self.step("d")
+        )
+        self.assertEqual(
+            (r["state"], [s["state"] for s in r["steps"]]),
+            ("failed", ["done", "done", "failed", "waiting"]),
+        )
+        self.assertRaises(jobs.Stop, self.lab.preview, "test", {})
+        self.lab.undo(r["id"])
+        self.assertEqual(self.wait(r["id"])["state"], "undone")
+        self.assertEqual(self.log, ["a", "b", "c", "undo c", "undo a"])
+        self.lab.drop(self.lab.preview("test", {})[0])
+
+    def test_a_plan_can_put_itself_back(self):
+        steps = [self.step("a"), self.step("b", fails=True)]
+        jobs.JOBS["test"] = jobs.Job(
+            "test", "Test", "", "", lambda c, v: jobs.Plan(["x"], steps, alone=True)
+        )
+        self.addCleanup(jobs.JOBS.pop, "test", None)
+        r = self.wait(self.lab.start(self.lab.preview("test", {})[0]))
+        self.assertEqual(
+            (r["state"], r["error"], self.log), ("undone", "broke", ["a", "b", "undo b", "undo a"])
+        )
+
+    def test_undo_is_never_offered_while_checks_run(self):
+        seen = []
+        self.lab.refresh = lambda *a, **k: (
+            time.sleep(0.1),
+            seen.append(self.lab.runs()[0]["state"]),
+        )
+        jobs.JOBS["test"] = jobs.Job(
+            "test", "Test", "", "", lambda c, v: jobs.Plan(["x"], [self.step("a", fails=True)])
+        )
+        self.addCleanup(jobs.JOBS.pop, "test", None)
+        run = self.lab.start(self.lab.preview("test", {})[0])
+        while self.lab.run(run)["state"] == "running":
+            time.sleep(0.01)
+        self.assertEqual(seen, ["running"])
+        self.lab.undo(run)  # straight away, as a quick click would
+        self.assertEqual(self.wait(run)["state"], "undone")
+
+    def test_a_preview_works_once(self):
+        jobs.JOBS["test"] = jobs.Job(
+            "test", "Test", "", "", lambda c, v: jobs.Plan(["x"], [self.step("a")])
+        )
+        self.addCleanup(jobs.JOBS.pop, "test", None)
+        key, _ = self.lab.preview("test", {})
+        self.wait(self.lab.start(key))
+        self.assertRaises(jobs.Stop, self.lab.start, key)
+        self.assertEqual(self.log, ["a"])
+
+    def confirmed(self, answer, *steps):
+        self.lab.confirmed = lambda run, plan: labs.Lab.confirmed(self.lab, run, plan, 0.4)
+        jobs.JOBS["test"] = jobs.Job(
+            "test", "Test", "", "", lambda c, v: jobs.Plan(["x"], list(steps), confirm="Try it.")
+        )
+        self.addCleanup(jobs.JOBS.pop, "test", None)
+        run = self.lab.start(self.lab.preview("test", {})[0])
+        while answer and not self.lab.answers:
+            time.sleep(0.005)
+        if answer:
+            answer(run)
+        return self.wait(run)
+
+    def test_a_change_goes_back_unless_someone_says_it_works(self):
+        self.assertEqual(self.confirmed(self.lab.keep, self.step("a"))["state"], "done")
+        for answer in (None, self.lab.revert):
+            self.log.clear()
+            r = self.confirmed(answer, self.step("a"), self.step("b", undo=False))
+            self.assertEqual(
+                (r["state"], r["can_undo"], self.log), ("undone", False, ["a", "b", "undo a"])
+            )
+        self.assertRaises(jobs.Stop, self.lab.keep, r["id"])
+        self.log.clear()
+        r = self.confirmed(None, self.step("a"), self.step("b", fails=True))
+        self.assertEqual(
+            (r["state"], r["error"], self.log), ("undone", "broke", ["a", "b", "undo b", "undo a"])
+        )
+        self.lab.drop(self.lab.preview("test", {})[0])  # nothing is left in the way
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | Firewall | ###
+### ------------ ###
+# Firewall rules in words, and changing them.
+class Firewall(unittest.TestCase):
+    def setUp(self):
+        self.facts = good()["opnsense"]
+        self.code = {
+            r["id"]: {
+                "enabled": r["enabled"],
+                "sequence": r["sequence"],
+                "description": r["description"],
+                "interface": {"interface": r["interfaces"], "invert": r["not_interfaces"]},
+                "filter": {
+                    "action": r["action"],
+                    "direction": r["direction"],
+                    "quick": r["quick"],
+                    "ip_protocol": r["version"],
+                    "protocol": r["protocol"],
+                    "source": {
+                        "net": r["source"],
+                        "invert": r["source_not"],
+                        "port": r["source_port"],
+                    },
+                    "destination": {
+                        "net": r["destination"],
+                        "invert": r["destination_not"],
+                        "port": r["destination_port"],
+                    },
+                },
+            }
+            for r in self.facts["rules"]
+        }
+        self.code = {k: firewall.compact(r) for k, r in self.code.items()}
+        self.form = dict(
+            description="Printer",
+            network="opt3",
+            action="pass",
+            source="opt3",
+            source_typed="",
+            source_port="",
+            destination="typed",
+            destination_typed="10.0.0.9",
+            protocol="TCP",
+            port="631",
+            version="inet",
+        )
+
+    def test_every_rule_survives_the_form(self):
+        for k, r in self.code.items():
+            self.assertEqual(
+                firewall.built(firewall.form(firewall.as_fact(k, r), self.facts), self.facts, r), r
+            )
+            self.assertFalse(
+                firewall.differs(
+                    firewall.as_fact(k, r), next(x for x in self.facts["rules"] if x["id"] == k)
+                )
+            )
+
+    def test_what_the_form_does_not_show_is_kept(self):
+        old = {**next(iter(self.code.values())), "stateful_firewall": {"type": "sloppy", "max": 5}}
+        self.assertEqual(
+            firewall.built(
+                {**firewall.form(firewall.as_fact("", old), self.facts), "description": "New"},
+                self.facts,
+                old,
+            ),
+            {**old, "description": "New"},
+        )
+
+    def test_mistakes_are_refused(self):
+        for wrong in (
+            {"version": "inet46"},
+            {"destination_typed": "10.0.0.900"},
+            {"destination_typed": ""},
+            {"destination": "any"},
+            {"port": "70000"},
+            {"port": "20-10"},
+            {"port": "Home_TVs"},
+            {"protocol": "any"},
+            {"network": ""},
+        ):
+            with self.subTest(wrong):
+                self.assertRaises(jobs.Stop, firewall.built, {**self.form, **wrong}, self.facts)
+        self.assertEqual(
+            firewall.built(self.form, self.facts)["filter"]["destination"],
+            {"net": "10.0.0.9", "port": "631"},
+        )
+
+    def ctx(self):
+        code = mock.Mock()
+        code.read.side_effect = lambda f: copy.deepcopy(self.code)
+        code.ids.return_value = {k: k for k in self.code}
+        return mock.Mock(
+            facts={"opnsense": self.facts}, code=code, settings=SETTINGS, fresh=lambda s: self.facts
+        )
+
+    def test_house_rules_hold(self):
+        key = lambda text: next(k for k, r in self.code.items() if r["description"] == text)
+        ctx = self.ctx()
+        for job, v in (
+            (firewall.remove_rule, {"rule": key("Block TVs from Internet")}),
+            (firewall.switch_rule, {"rule": key("Minecraft no direct internet")}),
+            (firewall.move_rule, {"rule": key("Minecraft no direct internet"), "way": "down"}),
+            (firewall.add_rule, {**self.form, "before": ""}),
+        ):
+            with (
+                self.subTest(job.__name__),
+                self.assertRaisesRegex(jobs.Stop, "would break a house rule"),
+            ):
+                job(ctx, v)
+        open_door = {
+            "x": {
+                "filter": {"action": "pass", "direction": "in", "protocol": "any"},
+                "interface": {"interface": ["wan"]},
+            }
+        }
+        self.assertRaisesRegex(
+            jobs.Stop,
+            "let the internet in",
+            firewall.change,
+            ctx,
+            self.code,
+            {**self.code, **open_door},
+            [],
+        )
+        ctx.code.plan.assert_not_called()
+
+    def test_a_new_rule_lands_where_asked(self):
+        ctx, tv = self.ctx(), next(
+            k for k, r in self.code.items() if r["description"] == "Block TVs from Internet"
+        )
+        line = firewall.neighbours(self.code, "opt1")
+        plan = firewall.add_rule(
+            ctx, {**self.form, "network": "opt1", "source": "opt1", "before": tv}
+        )
+        (_, edits, expect), _ = ctx.code.plan.call_args
+        after = firewall.neighbours(edits[firewall.FILE], "opt1")
+        new = after[line.index(tv)]
+        self.assertEqual([k for k in after if k != new], line)
+        self.assertEqual(expect[f'opnsense_firewall_filter.rule["{new}"]'], "create")
+        self.assertTrue(plan.confirm)
+
+    def test_the_view_says_what_is_not_in_the_code(self):
+        first, second, *_ = self.code
+        gone = {**self.code, "gone": {**self.code[first], "description": "Gone"}}
+        gone.pop(first)
+        gone[second] = {**gone[second], "description": "Other"}
+        rows = {
+            r["key"]: r
+            for n in firewall.view({"opnsense": self.facts}, gone, {})["networks"]
+            for r in n["rules"]
+        }
+        self.assertEqual(
+            (
+                rows[first]["managed"],
+                rows[second]["differs"],
+                firewall.view({"opnsense": self.facts}, gone, {})["gone"],
+            ),
+            (False, True, ["Gone"]),
+        )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | Updates | ###
+### ----------- ###
+# Versions and updates.
+class Updates(unittest.TestCase):
+    # OPNsense answers from a list, the last one again and again. An
+    # exception in it is raised.
+    def ctx(self, answers, remote={}):
+        self.asked = []
+
+        def call(path, body=None, timeout=0):
+            self.asked.append(path.rsplit("/", 1)[1])
+            left = answers[self.asked[-1]]
+            got = left.pop(0) if len(left) > 1 else left[0]
+            if isinstance(got, Exception):
+                raise got
+            return got
+
+        def run(where, command, **k):
+            self.asked.append(command)
+            return remote.get(command, "")
+
+        ctx = jobs.Context(TMP / "repo", TMP / "state", SETTINGS, {}, good(), poll=0.001)
+        ctx.remote = mock.Mock(run=run)
+        for name, value in (
+            ("opnsense", mock.Mock(call=call)),
+            (
+                "proxmox",
+                mock.Mock(
+                    get=lambda p: {
+                        "/nodes": [{"node": "pve"}],
+                        "/nodes/pve/status": {"pveversion": "pve-manager/9.2.3/abc"},
+                    }[p]
+                ),
+            ),
+            (
+                "ha",
+                mock.Mock(
+                    get=lambda p: {
+                        "state": "on",
+                        "attributes": {"installed_version": "1", "latest_version": "2"},
+                    }
+                ),
+            ),
+        ):
+            p = mock.patch.object(jobs.Context, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        return ctx
+
+    WAITING = {
+        "status": "update",
+        "status_msg": "",
+        "status_reboot": "1",
+        "product": {"product_version": "26.7.11p3", "product_check": {}},
+        "all_packages": {"opnsense": {"old": "26.7.11_3", "new": "26.7.12_1", "reason": "upgrade"}},
+    }
+    THERE = {"status": "none", "product": {"product_version": "26.7.12p1", "product_check": {}}}
+    DOWN = clients.ApiError("no answer")
+
+    def test_opnsense(self):
+        for name, progress in (
+            ("seen restarting", [{"status": "running"}, self.DOWN, {"status": "reboot"}]),
+            ("restart missed", [{"status": "running"}, self.DOWN, {"status": "error"}]),
+            ("no restart", [{"status": "error"}, {"status": "running"}, {"status": "done"}]),
+        ):
+            with self.subTest(name), mock.patch("live.internet", return_value={"ms": 9}):
+                ctx = self.ctx(
+                    {
+                        "status": [
+                            {
+                                **self.WAITING,
+                                "all_packages": {
+                                    "opnsense": {
+                                        "old": "26.7.11_3",
+                                        "new": "26.7.12",
+                                        "reason": "upgrade",
+                                    }
+                                },
+                            },
+                            self.WAITING,
+                            self.WAITING,
+                            self.DOWN,
+                            {"status": "error", "status_msg": "aborted"},
+                            self.THERE,
+                        ],
+                        "update": [{"status": "ok"}],
+                        "upgradestatus": progress,
+                    }
+                )
+                plan = updates.update_opnsense(ctx, {})
+                self.assertIn("from 26.7.11p3 to 26.7.12", plan.lines[0])
+                self.assertEqual(
+                    [s.do() or None for s in plan.steps],
+                    [None, "now 26.7.12p1", "the internet answers in 9 ms", None],
+                )
+                self.assertEqual(
+                    [a for a in self.asked if "proxmox" in a or a[-3:] == "100"],
+                    ["snapshot 100", "keep 100"],
+                )
+                self.assertTrue(plan.alone)
+
+    def test_goes_back_only_to_its_own_snapshot(self):
+        ctx = mock.Mock()
+        first, last = updates.snapshot(ctx, 100)
+        ctx.remote.run.side_effect = jobs.Stop("there is already a snapshot")
+        self.assertRaises(jobs.Stop, first.do)
+        first.undo()
+        self.assertIn("still there", last.do())  # and that does not fail the job
+        self.assertNotIn("rollback 100", str(ctx.remote.run.mock_calls))
+        ctx.remote.run.side_effect = None
+        first.do(), first.undo()
+        self.assertEqual(ctx.remote.run.mock_calls[-1].args[1], "rollback 100")
+
+    def test_opnsense_leaves_the_rest_alone(self):
+        for status, why in (
+            (self.THERE, "up to date"),
+            ({**self.WAITING, "status": "upgrade"}, "major version"),
+            (
+                {**self.WAITING, "status": "error", "status_msg": "No address record found"},
+                "No address record",
+            ),
+        ):
+            self.assertRaisesRegex(
+                jobs.Stop, why, updates.update_opnsense, self.ctx({"status": [status]}), {}
+            )
+        busy = {
+            "status": "none",
+            "status_msg": "",
+            "product": {"product_version": "26.7", "product_check": None},
+        }
+        self.assertRaisesRegex(
+            jobs.Stop, "Look now", updates.update_opnsense, self.ctx({"status": [busy]}), {}
+        )
+        self.assertEqual(
+            updates.opnsense_row(self.ctx({"status": [busy, busy, self.WAITING]}))["latest"],
+            "26.7.12p1",
+        )
+        refused = clients.ApiError("OPNsense refused access")
+        refused.code = 403
+        self.assertRaisesRegex(
+            clients.ApiError,
+            "System: Firmware",
+            updates.update_opnsense,
+            self.ctx({"status": [refused]}),
+            {},
+        )
+
+    def test_one_that_does_not_answer_does_not_hide_the_others(self):
+        ctx = self.ctx({"status": [self.DOWN]}, {"host-pending": "a\nb\n", "pending 104": "x\n"})
+        with mock.patch.object(upgrade, "row", return_value={"version": "2026-01-01"}):
+            updates.look(ctx)
+        self.addCleanup((TMP / "state/updates.json").unlink)
+        rows = {r["id"]: r for r in updates.read(TMP / "state")["rows"]}
+        self.assertEqual(
+            {k: (r["version"], r["latest"], r["waiting"], r["error"]) for k, r in rows.items()},
+            {
+                "opnsense": ("", "", 0, "no answer"),
+                "proxmox": ("9.2.3", "", 2, ""),
+                "home_assistant": ("1", "2", 1, ""),
+                "104": ("", "", 1, ""),
+                "page": ("2026-01-01", "", 0, ""),
+            },
+        )
+
+    def test_an_app_and_its_packages(self):
+        page = (
+            b'<a '
+            b'href="https://static.tp-link.com/upload/software/2026/a/Omada_Network_Application_v6.4.0.53_linux_x64_1.deb">'
+            b'<a '
+            b'href="https://static.tp-link.com/upload/software/2026/b/Omada_Network_Application_v6.10.0.1_linux_x64_2.deb">'
+        )
+        with mock.patch("updates.request", return_value=page):
+            self.assertEqual(updates.newest("omada"), "6.10.0.1")
+            ctx = self.ctx({}, {"app 101 omada": "6.4.0.53\n", "status 101": "status: running"})
+            ctx.facts["proxmox"]["guests"].append(
+                {"id": 101, "name": "omada", "kind": "LXC", "running": True}
+            )
+            plan = jobs.update_container(ctx, {"container": "101"})
+            self.assertEqual(
+                [s.label for s in plan.steps],
+                ["Take a snapshot", "Update the app", "Check it works", "Delete the snapshot"],
+            )
+            self.assertRaisesRegex(jobs.Stop, "still 6.4.0.53", plan.steps[1].do)
+            self.assertIn("app-update 101", self.asked)
+            same = self.ctx({}, {"app 101 omada": "6.10.0.1"})
+            same.facts = ctx.facts
+            self.assertRaisesRegex(
+                jobs.Stop, "up to date", jobs.update_container, same, {"container": "101"}
+            )
+            old = self.ctx({}, {"app 101 omada": ""})
+            old.facts = ctx.facts
+            self.assertTrue(updates.container_row(old, 101, "omada")["unknown"])
+            self.assertRaisesRegex(
+                jobs.Stop, "can't be read here", jobs.update_container, old, {"container": "101"}
+            )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------- ###
+### | Way | ###
+### ------- ###
+# Reaching Proxmox while Nginx Proxy Manager is gone.
+class Way(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = TMP / "way"
+        cls.dir.mkdir()
+        run = lambda *a: subprocess.run(
+            ["openssl", *a], cwd=cls.dir, check=True, capture_output=True
+        )
+        # The way Proxmox makes them, without the key usage that older ones lack.
+        (cls.dir / "old.cnf").write_text(
+            "[req]\ndistinguished_name=d\nx509_extensions=x\n[d]\n[x]\n"
+            "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always,issuer\n"
+            "basicConstraints=CA:TRUE\n"
+        )
+        for ca in ("ca", "other"):
+            run(
+                "req",
+                "-config",
+                "old.cnf",
+                "-batch",
+                "-days",
+                "30",
+                "-new",
+                "-x509",
+                "-nodes",
+                "-newkey",
+                "rsa:2048",
+                "-keyout",
+                ca + ".key",
+                "-out",
+                ca + ".pem",
+                "-subj",
+                "/CN=Proxmox Virtual Environment/OU=x/O=PVE Cluster Manager CA/",
+            )
+        run(
+            "req",
+            "-batch",
+            "-new",
+            "-nodes",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            "ssl.key",
+            "-out",
+            "ssl.csr",
+            "-subj",
+            "/OU=PVE Cluster Node/CN=pve.home",
+            "-addext",
+            "basicConstraints=CA:FALSE",
+            "-addext",
+            "extendedKeyUsage=serverAuth",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1,DNS:pve",
+        )
+        run(
+            "x509",
+            "-req",
+            "-in",
+            "ssl.csr",
+            "-days",
+            "30",
+            "-out",
+            "ssl.pem",
+            "-CA",
+            "ca.pem",
+            "-CAkey",
+            "ca.key",
+            "-CAcreateserial",
+            "-copy_extensions",
+            "copyall",
+        )
+
+        class Answer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                known = "Authorization" in self.headers
+                self.send_response(404 if self.server.empty else 200 if known else 401)
+                self.end_headers()
+                self.wfile.write(b'{"data": "direct"}')
+
+            def log_message(self, *a):
+                pass
+
+        def serve(port, tls):
+            s = http.server.ThreadingHTTPServer(("127.0.0.1", port), Answer)
+            s.empty = not tls
+            if tls:
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.minimum_version = ssl.TLSVersion.TLSv1_2
+                context.load_cert_chain(cls.dir / "ssl.pem", cls.dir / "ssl.key")
+                s.socket = context.wrap_socket(s.socket, server_side=True)
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+            cls.addClassCleanup(s.server_close)
+            cls.addClassCleanup(s.shutdown)
+            return s
+
+        serve(8006, True)
+        cls.proxy = serve(0, False)
+        cls.name = f"http://127.0.0.1:{cls.proxy.server_port}"
+
+    def way(self, name, ca="ca"):
+        clients._way.clear()
+        self.settings = {
+            **SETTINGS,
+            "proxmox_host": "127.0.0.1",
+            "urls": {**SETTINGS["urls"], "proxmox": name},
+        }
+        with mock.patch("clients.PROXMOX_CA", str(self.dir / (ca + ".pem"))):
+            return clients.proxmox_way(self.settings)
+
+    def test_the_name_first_then_the_ip(self):
+        direct = ("https://127.0.0.1:8006", str(self.dir / "ca.pem"))
+        self.addCleanup(setattr, self.proxy, "empty", True)
+        self.assertEqual(self.way("https://127.0.0.1:1"), direct)
+        self.assertEqual(
+            clients.Proxmox(self.settings, {"proxmox_view_token": "x"}).get("/nodes"), "direct"
+        )
+        env = jobs.Code(
+            TMP / "repo",
+            TMP / "state",
+            self.settings,
+            {"proxmox_build_token": "x", "state_passphrase": "x"},
+        ).env("proxmox")
+        self.assertEqual((env["PROXMOX_VE_ENDPOINT"], env["SSL_CERT_FILE"]), direct)
+        self.assertEqual(self.way(self.name), direct)  # a proxy that is back, but without its sites
+        self.proxy.empty = False
+        self.assertEqual(self.way(self.name), (self.name, None))
+        env = jobs.Code(
+            TMP / "repo",
+            TMP / "state",
+            self.settings,
+            {"proxmox_build_token": "x", "state_passphrase": "x"},
+        ).env("proxmox")
+        self.assertEqual(
+            (env["PROXMOX_VE_ENDPOINT"], "SSL_CERT_FILE" in env),
+            (self.name, "SSL_CERT_FILE" in os.environ),
+        )
+
+    def test_the_address_the_installer_wrote_down(self):
+        wrote = self.dir / "proxmox-direct"
+        self.addCleanup(wrote.unlink)
+        wrote.write_text("https://localhost:8006\n")  # not a name in this certificate
+        self.assertEqual(self.way("https://127.0.0.1:1"), ("https://127.0.0.1:1", None))
+        wrote.write_text("https://pve:8006\n")
+        real = socket.getaddrinfo
+        with mock.patch(
+            "socket.getaddrinfo",
+            lambda host, *a, **k: real("127.0.0.1" if host == "pve" else host, *a, **k),
+        ):
+            self.assertEqual(
+                self.way("https://127.0.0.1:1"), ("https://pve:8006", str(self.dir / "ca.pem"))
+            )
+
+    def test_never_an_unknown_certificate(self):
+        self.assertEqual(self.way("https://127.0.0.1:1", "other"), ("https://127.0.0.1:1", None))
+        self.assertEqual(self.way("https://127.0.0.1:1", "none"), ("https://127.0.0.1:1", None))
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | Refused | ###
+### ----------- ###
+# What a refusal by OPNsense says.
+class Refused(unittest.TestCase):
+    def test_a_refusal_names_the_privileges(self):
+        code = jobs.Code(
+            TMP / "repo",
+            TMP / "state",
+            SETTINGS,
+            {k: "x" for k in ("opnsense_jobs_key", "opnsense_jobs_secret", "state_passphrase")},
+        )
+        with mock.patch(
+            "code_tools.subprocess.run",
+            return_value=mock.Mock(
+                returncode=1,
+                stderr="Unable to read firewall filter, got error: status code non-200; status "
+                "code 403",
+            ),
+        ):
+            self.assertRaisesRegex(
+                clients.ApiError, "Rules \\[new\\].*Alias: Edit", code.tofu, "opnsense", "plan"
+            )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | Lists | ###
+### --------- ###
+# The firewall's lists.
+class Lists(unittest.TestCase):
+    def setUp(self):
+        self.facts = good()["opnsense"]
+        self.code = {
+            n: firewall.compact({"name": n, **a}) for n, a in self.facts["aliases"].items()
+        }
+        code = mock.Mock(read=lambda f: copy.deepcopy(self.code))
+        self.ctx = mock.Mock(
+            facts={"opnsense": self.facts}, code=code, settings=SETTINGS, fresh=lambda s: self.facts
+        )
+
+    def test_lines_are_checked(self):
+        f = {"opnsense": self.facts}
+        ok = {
+            "host": "10.0.0.5, 10.0.0.9-10.0.0.12\nOmada_APs",
+            "network": "10.0.0.0/24\n!10.0.0.9",
+            "port": "443\n1000-2000\nCloud_Web_Access",
+            "mac": "AA-BB-CC-DD-EE-FF",
+        }
+        self.assertEqual(
+            [lists.content(t, k, f) for k, t in ok.items()],
+            [
+                ["10.0.0.5", "10.0.0.9-10.0.0.12", "Omada_APs"],
+                ["!10.0.0.9", "10.0.0.0/24"],
+                ["1000:2000", "443", "Cloud_Web_Access"],
+                ["aa:bb:cc:dd:ee:ff"],
+            ],
+        )
+        for kind, bad in (
+            ("host", "10.0.0.0/24"),
+            ("host", "10.0.0.9-10.0.0.1"),
+            ("host", "10.0.0.9-fd00::1"),
+            ("network", "office"),
+            ("network", "Mine"),
+            ("port", "0"),
+            ("port", "70000"),
+            ("port", "Home_TVs"),
+            ("mac", "aa:bb"),
+            ("mac", "Home_TVs"),
+            ("host", " \n"),
+        ):
+            with self.subTest(bad):
+                self.assertRaises(jobs.Stop, lists.content, bad, kind, f, "Mine")
+        self.assertEqual(
+            lists.content("printer.lan", "host", f, old=["printer.lan"]), ["printer.lan"]
+        )
+
+    def test_house_rules_and_uses_hold(self):
+        tvs, inside = SETTINGS["aliases"]["tvs"], SETTINGS["aliases"]["internal"]
+        with self.assertRaisesRegex(jobs.Stop, "would break a house rule"):
+            lists.edit_list(self.ctx, {"list": inside, "content": "10.0.0.0/8", "description": ""})
+        self.assertRaisesRegex(
+            jobs.Stop, "still used by the rule", lists.remove_list, self.ctx, {"list": tvs}
+        )
+        self.ctx.code.plan.assert_not_called()
+        plan = lists.edit_list(
+            self.ctx, {"list": tvs, "content": "02:00:00:00:00:61", "description": "TVs"}
+        )
+        self.assertEqual(self.ctx.code.plan.call_args.args[2], {lists.address(tvs): "update"})
+        self.assertTrue(plan.confirm)
+
+    def test_the_view_says_what_differs(self):
+        self.code.pop("Omada_APs")
+        self.code["Home_TVs"]["content"] = []
+        self.code["Old"] = {"name": "Old", "type": "host"}
+        v = lists.view({"opnsense": self.facts}, self.code)
+        self.assertEqual(
+            (
+                {a["name"] for a in v["aliases"] if a["missing"]},
+                {a["name"] for a in v["aliases"] if a["differs"]},
+                v["lists_gone"],
+            ),
+            ({"Omada_APs"}, {"Home_TVs"}, ["Old"]),
+        )
+        self.assertFalse(
+            any(a["missing"] for a in lists.view({"opnsense": self.facts}, {})["aliases"])
+        )
+
+    def test_an_address_goes_in_and_out_once(self):
+        self.assertTrue(lists.put(self.ctx, "Omada_APs", "10.0.0.8", True))
+        self.assertIn(
+            "10.0.0.8", self.ctx.code.plan.call_args.args[1][lists.FILE]["Omada_APs"]["content"]
+        )
+        self.ctx.code.plan.reset_mock()
+        self.assertTrue(lists.put(self.ctx, "Omada_APs", "10.0.0.8", False))
+        self.ctx.code.plan.assert_not_called()
+        self.assertFalse(lists.put(self.ctx, "Nothing", "10.0.0.8", True))
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | Wifi | ###
+### -------- ###
+# Wi-Fi networks, access points and switches.
+class Wifi(unittest.TestCase):
+    AP, SWITCH, NEW = "AA-00-00-00-00-02", "AA-00-00-00-00-01", "AA-00-00-00-00-09"
+
+    def setUp(self):
+        self.air, self.files, self.log = (
+            FakeOmada(),
+            {wifi.FILE: {}, lists.FILE: {}, "opnsense/reservations.json": {}},
+            [],
+        )
+        net = good()["opnsense"]
+        self.clients = {
+            "u1": {
+                "enabled": "1",
+                "name": "Basement-AP",
+                "secret": "SECRET-radius",
+                "ip": "10.0.10.6",
+                "require_ma": "1",
+            }
+        }
+
+        def call(path, body=None, timeout=0):
+            self.log.append((path, body))
+            if "searchClient" in path:
+                return {
+                    "rows": [
+                        {"uuid": u, **{k: c[k] for k in ("enabled", "name", "secret", "ip")}}
+                        for u, c in self.clients.items()
+                    ]
+                }
+            return (
+                {"client": dict(self.clients[path.rsplit("/", 1)[1]])}
+                if "getClient" in path
+                else {"status": "done" if "alias" in path else "running"}
+            )
+
+        def save(path, body):
+            self.log.append((path, body))
+            if "addClient" in path:
+                self.clients[f"u{len(self.clients) + 1}"] = body["client"]
+            else:
+                del self.clients[path.rsplit("/", 1)[1]]
+
+        self.ctx = mock.Mock(
+            omada=self.air,
+            settings=SETTINGS,
+            wait=self.wait,
+            opnsense=mock.Mock(call=call, save=save),
+        )
+        self.ctx.facts = {"opnsense": net, "omada": collect.omada(self.air)}
+        self.ctx.fresh = lambda source: collect.omada(self.air) if source == "omada" else net
+        self.ctx.code.read.side_effect = lambda f: copy.deepcopy(self.files[f])
+        self.ctx.code.write.side_effect = self.files.__setitem__
+        self.ctx.code.plan.side_effect = lambda *a: mock.Mock(
+            text="plan",
+            apply=lambda: self.log.append(("apply", a[1])),
+            undo=lambda: self.log.append(("undo", a[1])),
+        )
+        self.go("copy-wifi")
+        self.start, self.air.calls = copy.deepcopy(self.air.ssids), []
+
+    def wait(self, what, check, minutes):
+        return check() or self.fail(what)
+
+    def plan(self, job, **v):
+        return jobs.JOBS[job].plan(self.ctx, jobs.clean(jobs.JOBS[job], v, self.ctx))
+
+    def go(self, job, **v):
+        p = self.plan(job, **v)
+        for s in p.steps:
+            s.do()
+        return p
+
+    def back(self, p):
+        for s in reversed(p.steps):
+            if s.undo:
+                s.undo()
+
+    def edit(self, network, **v):
+        return {**wifi.form(network, self.files[wifi.FILE][network]), **v}
+
+    def key(self, name):
+        return next(
+            s["pskSetting"]["securityKey"] for s in self.air.ssids.values() if s["name"] == name
+        )
+
+    def stops(self, words, job, **v):
+        self.assertRaisesRegex(jobs.Stop, words, self.plan, job, **v)
+
+    def test_no_password_leaves_memory(self):
+        p = self.plan("edit-wifi", **self.edit(GUEST, password="SECRET new password"))
+        kept = json.dumps(
+            [
+                self.files,
+                self.ctx.facts,
+                wifi.view(self.ctx.facts, self.files[wifi.FILE], True),
+                p.lines,
+                p.warning,
+                p.detail,
+                [s.label for s in p.steps],
+            ]
+        )
+        self.assertNotIn("SECRET", kept)
+        self.assertEqual(sorted(self.files[wifi.FILE]), sorted((MAIN, IOT, GUEST)))
+
+    def test_change_one_and_put_it_back(self):
+        p = self.go(
+            "edit-wifi",
+            **self.edit(GUEST, name="Friends", vlan="40", bands="2.4", password="a new password"),
+        )
+        self.assertTrue(p.confirm)
+        s = self.air.ssids["c"]
+        self.assertEqual(
+            (s["name"], s["vlanId"], s["band"], self.key("Friends")),
+            ("Friends", 40, 1, "a new password"),
+        )
+        self.assertIn("Friends", self.files[wifi.FILE])
+        self.assertNotIn(GUEST, self.files[wifi.FILE])
+        self.back(p)
+        self.assertEqual({k: s[k] for k in self.start["c"]}, self.start["c"])
+        self.assertIn(GUEST, self.files[wifi.FILE])
+        self.go("edit-wifi", **self.edit(GUEST, hidden="yes"))
+        sent = self.air.calls[-1][2]
+        self.assertEqual(
+            (sent["pskSetting"]["securityKey"], sent["vlanSetting"], sent["vlanId"]),
+            (self.start["c"]["pskSetting"]["securityKey"], self.start["c"]["vlanSetting"], 30),
+        )
+        self.stops("Nothing is different", "edit-wifi", **self.edit(GUEST))
+
+    def test_house_rules_and_limits(self):
+        self.stops("house rule", "edit-wifi", **self.edit(MAIN, vlan="20"))
+        self.stops("house rule", "edit-wifi", **self.edit(MAIN, name="Other"))
+        self.stops("house rule", "edit-wifi", **self.edit(IOT, security="wpa23"))
+        self.stops("house rule", "remove-wifi", network=IOT)
+        self.stops("runs the house", "switch-wifi", network=MAIN)
+        self.stops(
+            "6 GHz needs WPA3", "edit-wifi", **self.edit(GUEST, bands="5+6", security="wpa2")
+        )
+        self.stops("already has", "edit-wifi", **self.edit(GUEST, name=IOT))
+        self.assertEqual(self.air.calls, [])
+
+    def test_a_hidden_password_is_not_lost(self):
+        self.air.ssids["c"]["pskSetting"]["securityKey"] = "********"
+        self.stops("Type the password", "edit-wifi", **self.edit(GUEST, hidden="yes"))
+        self.go("switch-wifi", network=GUEST)
+        self.assertEqual([c[1].rsplit("/", 1)[1] for c in self.air.calls], ["enable"])
+        self.assertFalse(self.files[wifi.FILE][GUEST]["enabled"])
+
+    def test_success_that_was_not(self):
+        self.air.ignore = ("vlanId",)
+        p = self.plan("edit-wifi", **self.edit(GUEST, vlan="40"))
+        p.steps[0].do()
+        self.assertRaisesRegex(jobs.Stop, "did not take", p.steps[1].do)
+
+    def test_add_and_delete(self):
+        new = dict(
+            name="Garage",
+            bands="2.4+5",
+            vlan="20",
+            security="wpa2",
+            password="long enough",
+            guest="no",
+            hidden="no",
+        )
+        p = self.go("add-wifi", **new)
+        self.assertEqual(
+            (self.files[wifi.FILE]["Garage"]["vlan"], self.key("Garage")), (20, "long enough")
+        )
+        self.stops("already has", "add-wifi", **new)
+        self.back(p)
+        self.assertNotIn("Garage", [s["name"] for s in self.air.ssids.values()])
+        self.assertNotIn("Garage", self.files[wifi.FILE])
+        self.stops("Password", "add-wifi", **{**new, "password": "short"})
+        p = self.go("remove-wifi", network=GUEST)
+        self.assertIn("MAC filter", p.warning)
+        self.assertNotIn(GUEST, self.files[wifi.FILE])
+        self.back(p)
+        self.assertEqual(
+            (self.key(GUEST), collect.omada(self.air)["networks"]),
+            (self.start["c"]["pskSetting"]["securityKey"], self.ctx.facts["omada"]["networks"]),
+        )
+
+    def test_drift(self):
+        self.air.ssids["c"].update(vlanId=20, vlanSetting=None)
+        view = wifi.view(
+            {**self.ctx.facts, "omada": collect.omada(self.air)}, self.files[wifi.FILE], True
+        )
+        self.assertEqual([n["name"] for n in view["networks"] if n["differs"]], [GUEST])
+        self.stops("outside this page", "edit-wifi", **self.edit(GUEST, hidden="yes"))
+        self.go("match-wifi")
+        self.assertEqual(self.air.ssids["c"]["vlanId"], 30)
+        self.stops("already matches", "match-wifi")
+
+    def test_a_new_access_point_can_ask_radius(self):
+        self.assertEqual([d["mac"] for d in self.ctx.facts["omada"]["pending"]], [self.NEW])
+        self.assertNotIn(self.NEW, [d["mac"] for d in self.ctx.facts["omada"]["devices"]])
+        v = dict(device=self.NEW, name="Upstairs hall")
+        self.stops("fixed address", "add-omada-device", **v)
+        self.stops("in use by Phone", "add-omada-device", **v, address="10.0.10.60")
+        self.stops("not in the network", "add-omada-device", **v, address="10.0.20.8")
+        self.stops(
+            "both the user name", "add-omada-device", **v, address="10.0.10.8", username="admin"
+        )
+        self.air.next_address = "10.0.10.8"
+        p = self.go("add-omada-device", **v, address="10.0.10.8")
+        self.assertEqual(
+            self.clients["u2"],
+            {
+                "enabled": "1",
+                "name": "Upstairs-hall",
+                "secret": "SECRET-radius",
+                "ip": "10.0.10.8",
+                "require_ma": "1",
+            },
+        )
+        self.assertIn(("firewall/alias_util/add/Omada_APs", {"address": "10.0.10.8"}), self.log)
+        self.assertEqual(
+            (self.air.rows[self.NEW]["name"], self.air.rows[self.NEW]["ip"]),
+            ("Upstairs hall", "10.0.10.8"),
+        )
+        self.assertNotIn("SECRET", json.dumps([p.lines, p.warning]))
+        labels = [s.label for s in p.steps]
+        self.assertLess(labels.index("Let it ask RADIUS"), labels.index("Add it to Omada"))
+        self.back(p)
+        self.assertEqual((sorted(self.clients), self.air.rows[self.NEW]["status"]), (["u1"], 2))
+        self.air.adopt_error = -39003
+        p = self.plan("add-omada-device", **v, address="10.0.10.8")
+        self.assertRaisesRegex(
+            jobs.Stop, "earlier setup", next(s for s in p.steps if s.label == "Add it to Omada").do
+        )
+        self.air.calls = []
+        next(s for s in p.steps if s.label == "Add it to Omada").undo()
+        self.assertEqual(self.air.calls, [])
+
+    def test_devices(self):
+        p = self.go("change-omada-device", device=self.AP, name="Cellar", light="0")
+        self.assertEqual((self.air.rows[self.AP]["name"], self.air.lights[self.AP]), ("Cellar", 0))
+        self.back(p)
+        self.assertEqual(
+            (self.air.rows[self.AP]["name"], self.air.lights[self.AP]), ("Basement", 2)
+        )
+        self.stops("through it", "remove-omada-device", device=self.SWITCH)
+        self.files["opnsense/reservations.json"] = {
+            self.AP.lower().replace("-", ":"): {"address": "10.0.10.6"}
+        }
+        self.go("remove-omada-device", device=self.AP)
+        self.assertEqual(
+            (self.clients, self.air.rows[self.AP]["status"], self.log[-1]),
+            ({}, 2, ("apply", {"opnsense/reservations.json": {}})),
+        )
+        self.assertIn(("firewall/alias_util/delete/Omada_APs", {"address": "10.0.10.6"}), self.log)
+        self.stops("only access point", "remove-omada-device", device="AA-00-00-00-00-03")
+
+    def test_ports(self):
+        port = lambda n, **v: {
+            "port": f"{self.SWITCH} {n}",
+            "name": self.air.port_rows[n - 1]["name"],
+            "profile": "all",
+            "on": "yes",
+            **v,
+        }
+        p = self.go("change-port", **port(4, name="TV", profile="iot", on="no"))
+        self.assertEqual(
+            [self.air.port_rows[3][k] for k in ("name", "profileId", "status")], ["TV", "iot", 0]
+        )
+        self.assertTrue(p.confirm)
+        self.back(p)
+        self.assertEqual(
+            [self.air.port_rows[3][k] for k in ("name", "profileId", "status")], ["Spare", "all", 1]
+        )
+        self.stops("the server's", "change-port", **port(1, on="no"))
+        self.assertFalse(self.go("change-port", **port(1, name="Rack")).confirm)
+        self.stops("settings of its own", "change-port", **port(3, profile="iot"))
+        self.air.people = self.air.people[1:]
+        self.stops("can't tell which port", "change-port", **port(4, on="no"))
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------------ ###
+### | TailscaleRules | ###
+### ------------------ ###
+# Tailscale's access rules.
+class TailscaleRules(unittest.TestCase):
+    TEXT = """// Family
+{
+	"groups": {"group:kids": ["a@example.com"]}, // both
+	"grants": [
+		// admins
+		{"src": ["autogroup:admin"], "dst": ["*"], "ip": ["*"]},
+		/* games */ {"src": ["group:kids"], "dst": ["10.0.0.1"], "ip": ["tcp:443"], "via": ["tag:x"]},
+	],
+}
+"""
+    NEW = {"who": "group:kids, b@example.com", "to": "tag:tv", "ports": ""}
+
+    def test_changes_leave_the_rest_alone(self):
+        said = lambda text: [tailnet.sentence(r) for r in tailnet.rows(text)]
+        self.assertEqual(
+            said(self.TEXT),
+            ["Admins can reach everything", "The group 'kids' can reach 10.0.0.1 on port tcp:443"],
+        )
+        for text in (
+            tailnet.added(self.TEXT, self.NEW),
+            tailnet.replaced(self.TEXT, "grants-1", self.NEW),
+            tailnet.removed(self.TEXT, "grants-1"),
+        ):
+            for kept in ("// Family", "// both", "// admins"):
+                self.assertIn(kept, text)
+        self.assertEqual(
+            said(tailnet.added(self.TEXT, self.NEW))[2],
+            "The group 'kids' and b@example.com can reach devices tagged 'tv'",
+        )
+        self.assertEqual(
+            tailnet.rows(tailnet.replaced(self.TEXT, "grants-1", self.NEW))[1]["value"]["via"],
+            ["tag:x"],
+        )
+        self.assertEqual(said(tailnet.removed(self.TEXT, "grants-1")), said(self.TEXT)[:1])
+        self.assertNotIn("admins", tailnet.removed(self.TEXT, "grants-0"))
+        self.assertEqual(
+            said(tailnet.removed(tailnet.removed(self.TEXT, "grants-0"), "grants-0")), []
+        )
+
+    def test_the_older_kind_and_an_empty_policy(self):
+        old = '{"acls": [{"action": "accept", "src": ["*"], "dst": ["[fd7a::1]:22,80"]}]}'
+        self.assertEqual(
+            tailnet.sentence(tailnet.rows(old)[0]),
+            "Everyone and everything can reach [fd7a::1] on port 22, 80",
+        )
+        self.assertEqual(
+            tailnet.rows(tailnet.added(old, self.NEW))[1]["value"],
+            {"action": "accept", "src": ["group:kids", "b@example.com"], "dst": ["tag:tv:*"]},
+        )
+        self.assertEqual(len(tailnet.rows(tailnet.added("{}", self.NEW))), 1)
+        self.assertEqual(len(tailnet.rows(tailnet.added('{"grants": []}', self.NEW))), 1)
+
+    def test_jobs(self):
+        now, files = {"text": self.TEXT}, {tailnet.FILE: "", tailnet.ADOPT: {}}
+        ctx = mock.Mock(
+            tailscale=mock.Mock(policy=lambda: now["text"]), wait=lambda what, check, *a: check()
+        )
+        ctx.code.read.side_effect = files.get
+        ctx.code.write.side_effect = files.__setitem__
+
+        def plan(part, edits, expect):
+            old = dict(files)
+            files.update(edits)
+
+            def undo():
+                files.update(old)
+                now["text"] = old[tailnet.FILE]
+
+            return mock.Mock(
+                text="",
+                apply=lambda: now.update(text=files[tailnet.FILE]),
+                undo=undo,
+                discard=lambda: files.update(old),
+            )
+
+        ctx.code.plan.side_effect = plan
+        self.assertRaisesRegex(jobs.Stop, "not in the code yet", tailnet.add_access, ctx, self.NEW)
+        copy_it = tailnet.copy_policy(ctx, {})
+        self.assertEqual(
+            ctx.code.plan.call_args[0][1:],
+            ({tailnet.FILE: self.TEXT, tailnet.ADOPT: {"policy": "acl"}}, {}),
+        )
+        copy_it.steps[0].do()
+        self.assertEqual((files[tailnet.ADOPT], now["text"]), ({}, self.TEXT))
+        with mock.patch.object(live, "internet"):
+            p = tailnet.add_access(ctx, self.NEW)
+            for s in p.steps:
+                s.do()
+            self.assertIn("tag:tv", now["text"])
+            self.assertTrue(p.confirm)
+            p.steps[0].undo()
+            self.assertEqual((now["text"], files[tailnet.FILE]), (self.TEXT, self.TEXT))
+        now["text"] = self.TEXT.replace("10.0.0.1", "10.0.0.2")
+        self.assertRaisesRegex(
+            jobs.Stop, "changed somewhere else", tailnet.add_access, ctx, self.NEW
+        )
+        self.assertTrue(tailnet.view(now["text"], self.TEXT)["differs"])
+        with mock.patch.object(live, "internet"):
+            for s in tailnet.match_policy(ctx, {}).steps:
+                s.do()
+        self.assertEqual(now["text"], self.TEXT)
+        self.assertRaisesRegex(
+            jobs.Stop, "Nothing is different", tailnet.edit_policy, ctx, {"text": self.TEXT}
+        )
+
+    def test_mistakes_name_the_line(self):
+        for text, line in (
+            ('{\n"a": 1\n"b": 2}', 3),
+            ("{\n", 2),
+            ("[]", 1),
+            ('{"a": "x\ny"}', 1),
+            ("{} x", 1),
+        ):
+            with self.assertRaisesRegex(jobs.Stop, f"Line {line} "):
+                tailnet.parse(text)
+        self.assertTrue(tailnet.same('{"a": 1}', '{ "a": 1, } // same'))
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------------- ###
+### | Dashboards | ###
+### -------------- ###
+# Editing dashboards as text.
+class Dashboards(unittest.TestCase):
+    TEXT = """# Mine
+title: Kid
+views:
+  - title: Den   # first
+    cards:
+      # the big one
+      - type: custom:button-card
+        entity: light.lamp
+        name: Lamp
+
+      - type: horizontal-stack
+        cards:
+          - {type: tile, entity: light.gone}
+  - title: Empty
+"""
+    CARDS = "views.0.cards"
+
+    def names(self, text, path="views.0.cards"):
+        at = boards.read(text)
+        for k in path.split("."):
+            at = at[int(k)] if k.isdigit() else at[k]
+        return [c.get("name") or c["type"] for c in at]
+
+    def test_one_card_changes_and_the_rest_stays(self):
+        t = boards.move(self.TEXT, self.CARDS + ".0", "down")
+        self.assertEqual(self.names(t), ["horizontal-stack", "Lamp"])
+        self.assertLess(t.index("horizontal"), t.index("# the big one"))
+        t = boards.replace(self.TEXT, self.CARDS + ".0", "type: tile\nname: New # why\n")
+        self.assertEqual(
+            (self.names(t)[0], "# why" in t, "# the big one" in t, "# first" in t),
+            ("New", True, True, True),
+        )
+        t = boards.remove(self.TEXT, self.CARDS + ".1.cards.0")
+        self.assertEqual(self.names(t, self.CARDS + ".1.cards"), [])
+        self.assertEqual(
+            self.names(
+                boards.add(t, self.CARDS + ".1.cards", ["type: a"]), self.CARDS + ".1.cards"
+            ),
+            ["a"],
+        )
+        self.assertEqual(
+            self.names(
+                boards.add(self.TEXT, "views.1.cards", ["type: a", "type: b"]), "views.1.cards"
+            ),
+            ["a", "b"],
+        )
+        self.assertRaises(jobs.Stop, boards.move, self.TEXT, self.CARDS + ".0", "up")
+        self.assertRaises(jobs.Stop, boards.remove, self.TEXT, self.CARDS + ".7")
+
+    def test_suggestions(self):
+        s = lambda i, state="on": {
+            "entity_id": i,
+            "state": state,
+            "attributes": {"friendly_name": i.split(".")[1]},
+        }
+        states = {
+            x["entity_id"]: x
+            for x in (
+                s("light.lamp"),
+                s("light.other"),
+                s("light.kitchen"),
+                s("lock.door"),
+                s("light.dead", "unavailable"),
+            )
+        }
+        reg = {
+            "entities": {e: {"area_id": "k" if "kitchen" in e else "d"} for e in states},
+            "devices": {},
+            "areas": {"d": "Den", "k": "Kitchen"},
+        }
+        got = boards.suggestions(boards.read(self.TEXT), states, reg)[0]
+        self.assertEqual(
+            ([x["entity"] for x in got["add"]], got["gone"]), (["light.other"], ["light.gone"])
+        )
+        # looks like the card that is there
+        self.assertIn("custom:button-card", got["add"][0]["yaml"])
+
+    def test_draft_publish_and_undo(self):
+        ctx = labs.Lab().context()
+        shown = {"views": [{"title": "Old", "cards": []}]}
+
+        class HA:
+            url = "https://ha"
+
+            def get(self, path):
+                return []
+
+            def ws(self, m):
+                if m["type"].endswith("save"):
+                    shown.clear()
+                    shown.update(copy.deepcopy(m["config"]))
+                return [copy.deepcopy(shown)]
+
+        with mock.patch.object(jobs.Context, "ha", HA()):
+            boards.change(ctx, "kid-room", {"op": "fetch"})
+            boards.change(
+                ctx,
+                "kid-room",
+                {
+                    "op": "add",
+                    "path": "views.0.cards",
+                    "yaml": "- type: tile\n  name: A\n- type: tile\n  name: B\n",
+                },
+            )
+            self.assertEqual(shown["views"][0]["cards"], [])
+            for bad in (
+                {"op": "text", "yaml": "views: ["},
+                {"op": "text", "yaml": "a: 1"},
+                {"op": "remove", "path": "title"},
+                {"op": "x", "path": "views.0"},
+            ):
+                self.assertRaises(jobs.Stop, boards.change, ctx, "kid-room", bad)
+            self.assertRaises(
+                jobs.Stop, boards.change, ctx, "../x", {"op": "text", "yaml": "views: []"}
+            )
+            plan = boards.publish(ctx, {"dashboard": "kid-room"})
+            for step in plan.steps:
+                step.do()
+            self.assertEqual(
+                (len(shown["views"][0]["cards"]), boards.draft_file(ctx, "kid-room").exists()),
+                (2, False),
+            )
+            self.assertRaises(jobs.Stop, boards.publish, ctx, {"dashboard": "kid-room"})
+            plan.steps[0].undo()
+            self.assertEqual(
+                (
+                    shown["views"][0]["title"],
+                    len(shown["views"][0]["cards"]),
+                    boards.published(ctx, "kid-room"),
+                    boards.draft_file(ctx, "kid-room").exists(),
+                ),
+                ("Old", 0, "", True),
+            )
+            boards.change(ctx, "kid-room", {"op": "discard"})
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | Written | ###
+### ----------- ###
+# The guides, recipes and example settings fit the code.
+class Written(unittest.TestCase):
+    def test_guides_point_at_jobs_that_exist(self):
+        g = json.loads((HERE.parent / "guides.json").read_text())
+        ids = [x["id"] for x in g["guides"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        known = {
+            *jobs.JOBS,
+            *(
+                j
+                for p in (HERE.parent / "local").glob("*.py")
+                for j in re.findall(r'Job\("([a-z-]+)"', p.read_text())
+            ),
+        }
+        for x in g["guides"]:
+            self.assertLessEqual(set(x["jobs"]), known, x["id"])
+            self.assertIn(x["group"], ("fix", "do", "how"))
+        links = set(
+            re.findall(
+                r'href="#guides/([\w-]+)"', (HERE.parent / "app/template/as-built.html").read_text()
+            )
+        )
+        self.assertLessEqual(links, {*ids, "good-to-know"})
+
+    def test_plans(self):
+        a = {
+            "title": " Do  it ",
+            "why": "",
+            "status": "idea",
+            "steps": [{"text": "one", "done": True}, {"text": " "}],
+        }
+        plans, what = roadmap.change([], a)
+        self.assertEqual(
+            (plans[0]["title"], plans[0]["steps"], what),
+            ("Do it", [{"text": "one", "done": True}], "Roadmap: add 'Do it'"),
+        )
+        plans, what = roadmap.change(plans, {**plans[0], "status": "now"})
+        self.assertEqual((len(plans), what), (1, "Roadmap: revise 'Do it', now under Doing now"))
+        for bad in (
+            {"title": ""},
+            {"status": "x"},
+            {"steps": "x"},
+            {"steps": ["x"]},
+            {"id": "gone"},
+            {"title": "a\x00"},
+        ):
+            self.assertRaises(roadmap.Wrong, roadmap.change, plans, {**a, **bad})
+        self.assertRaises(roadmap.Wrong, roadmap.change, plans, {"delete": True})
+        self.assertEqual(roadmap.change(plans, {"id": plans[0]["id"], "delete": True})[0], [])
+        for p in json.loads((HERE.parent / "roadmap.json").read_text()):
+            roadmap.clean(p, p)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | Numbers | ###
+### ----------- ###
+# Numbers and names on Home.
+class Numbers(unittest.TestCase):
+    def test_printer_and_its_ink(self):
+        live._registry["entities"] = {
+            f"sensor.{n}": {"platform": "ipp", "device_id": "p"} for n in ("epson", "black", "up")
+        }
+        live._registry["devices"] = {"p": {"name": "Epson"}}
+        s = lambda i, state, **a: {"entity_id": i, "state": state, "attributes": a}
+        got = live.printers(
+            [
+                s("sensor.up", "2026", device_class="timestamp"),
+                s(
+                    "sensor.black",
+                    "8",
+                    unit_of_measurement="%",
+                    friendly_name="Epson Black ink",
+                    marker_type="ink",
+                ),
+                s("sensor.epson", "idle", friendly_name="Epson"),
+            ],
+            lambda x: x["attributes"].get("friendly_name") or x["entity_id"],
+        )
+        self.assertEqual(
+            got, [{"name": "Epson", "state": "idle", "ink": [{"name": "Black ink", "level": 8}]}]
+        )
+
+    def test_backups_that_stopped_are_flagged(self):
+        now = int(time.time())
+
+        def request(name, method, url, *a, **k):
+            return {
+                "data": [
+                    {"endtime": now - 3600, "status": "job errors"},
+                    {"endtime": now - 90000, "status": "OK"},
+                ]
+            }
+
+        old = datetime.datetime.fromtimestamp(now - 60 * 3600, datetime.timezone.utc).isoformat()
+        live._saved["until"] = 0
+        with (
+            mock.patch.object(clients, "request", request),
+            mock.patch.object(
+                clients.HomeAssistant, "ws", lambda *a: [{"last_completed_automatic_backup": old}]
+            ),
+            mock.patch.object(clients.Remote, "run", lambda *a: f"One\t{now - 100}\nEmpty\t\n"),
+        ):
+            rows = live.backups(
+                {**SETTINGS, "backup_folders": {"One": "First", "Empty": "Second", "No": "Third"}},
+                {"proxmox_view_token": "x", "ha_token": "x"},
+                {"proxmox": {"guests": [{"node": "a"}]}},
+            )
+        live._saved["until"] = 0
+        self.assertEqual(
+            [(r["name"], r["ok"], r["note"]) for r in rows],
+            [
+                ("Containers and VMs", False, "job errors"),
+                ("Home Assistant", False, "nothing new for two days"),
+                ("First", True, ""),
+                ("Second", False, ""),
+                ("Third", False, "the folder No is not there"),
+            ],
+        )
+
+    def test_minecraft_falls_back_when_crafty_is_down(self):
+        def request(*a, **k):
+            raise clients.ApiError("Crafty could not be reached: refused")
+
+        with (
+            mock.patch.object(clients, "request", request),
+            mock.patch.object(live, "answers", lambda *a: 1),
+        ):
+            got = live.minecraft({**SETTINGS, "crafty": "https://c"}, {"crafty_token": "x"}, {})
+        self.assertTrue(
+            got["worlds"]
+            and all(w["up"] for w in got["worlds"])
+            and not got["detail"]
+            and "refused" in got["problem"]
+        )
+
+    def test_wifi_load(self):
+        o = mock.Mock(site="/s")
+        o.get.return_value = {
+            "wp2g": {"actualChannel": "6 / 2437MHz", "txUtil": 60, "rxUtil": 30, "interUtil": 20},
+            "wp5g": {"busyUtil": 7},
+            "wp6g": None,
+        }
+        self.assertEqual(
+            [(r["band"], r["channel"], r["busy"]) for r in live.radios(o, {"mac": "a"})],
+            [("2.4 GHz", "6", 100), ("5 GHz", "", 7)],
+        )
+
+    def test_speed(self):
+        class Site(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                n = int(self.path.split("=")[1])
+                self.send_response(200)
+                self.send_header("Content-Length", str(n))
+                self.end_headers()
+                try:
+                    self.wfile.write(bytes(n))
+                except OSError:
+                    pass
+
+            def do_POST(self):
+                left = int(self.headers["Content-Length"])
+                while left > 0 and (got := self.rfile.read(min(left, 65536))):
+                    left -= len(got)
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+        with (
+            mock.patch.object(speed, "SECONDS", 1.3),
+            mock.patch.object(
+                speed,
+                "connect",
+                lambda: http.client.HTTPConnection("127.0.0.1", site.server_port, timeout=5),
+            ),
+        ):
+            r = speed.measure(TMP / "state")
+            self.assertTrue(r.get("down", 0) > 0 and r.get("up", 0) > 0 and "error" not in r, r)
+        site.shutdown()
+        site.server_close()
+        with mock.patch.object(
+            speed,
+            "connect",
+            lambda: http.client.HTTPConnection("127.0.0.1", site.server_port, timeout=1),
+        ):
+            self.assertIn("error", speed.measure(TMP / "state"))
+        self.assertEqual(len(speed.read(TMP / "state")), 2)
+
+if __name__ == "__main__":
+    unittest.main()

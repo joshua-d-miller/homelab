@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+#
+#   pvesh
+#
+#   Version:   1.0.0
+#   Author:    Joshua Miller
+#   Created:   2026-12-26
+#   Updated:   2026-12-27
+#
+#   Purpose:   Stand-in for Proxmox's pvesh, for tests only. Containers with a
+#              "pool" file were built by the page.
+#
+#   CHANGELOG
+#   | Version | Date       | Author        | Description                     |
+#   |---------|------------|---------------|---------------------------------|
+#   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
+#
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+import json, os, pathlib
+
+print(
+    json.dumps(
+        [
+            {"vmid": int(d.name), **({"pool": "terraform"} if (d / "pool").exists() else {})}
+            for d in pathlib.Path(os.environ["CTROOT"]).iterdir()
+            if d.is_dir() and d.name.isdigit()
+        ]
+    )
+)

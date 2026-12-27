@@ -1,0 +1,20 @@
+[
+  {
+    "id": "plan-01",
+    "title": "Test a restore",
+    "why": "A backup counts once you have restored from it.",
+    "status": "next",
+    "steps": [
+      {
+        "text": "Restore into a spare VM",
+        "done": false
+      },
+      {
+        "text": "Mark it with 'Restore tested'",
+        "done": false
+      }
+    ],
+    "added": "2026-12-26",
+    "changed": "2026-12-26"
+  }
+]

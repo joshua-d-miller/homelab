@@ -1,0 +1,127 @@
+{
+ "guides": [
+  {
+   "id": "restore-ha",
+   "group": "do",
+   "title": "Restore Home Assistant",
+   "about": "An example. Replace it with your own.",
+   "jobs": [
+    "restore-tested"
+   ],
+   "parts": [
+    {
+     "title": "",
+     "steps": [
+      {
+       "text": "Start the new VM."
+      },
+      {
+       "text": "Upload the latest backup on the welcome screen."
+      },
+      {
+       "text": "Enter the backup encryption key."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "page-wont-load",
+   "group": "fix",
+   "title": "An internal page won't load",
+   "about": "403, 502, or the wrong page.",
+   "jobs": [],
+   "parts": [
+    {
+     "title": "",
+     "steps": [
+      {
+       "text": "The name must point at the proxy.",
+       "code": "nslookup name.example.net 10.0.10.1"
+      },
+      {
+       "text": "`403` means the access list said no."
+      },
+      {
+       "text": "`502` means the proxy got no answer. Check the address and port of the app."
+      }
+     ]
+    },
+    {
+     "title": "",
+     "note": "Notes look like this."
+    }
+   ]
+  },
+  {
+   "id": "how-pages",
+   "group": "how",
+   "title": "How a page is reached",
+   "about": "An example with a table.",
+   "jobs": [],
+   "parts": [
+    {
+     "title": "What happens",
+     "points": [
+      "The name points at the proxy.",
+      "The proxy checks who may come in and passes it on."
+     ]
+    },
+    {
+     "title": "Where things are",
+     "rows": [
+      [
+       "Names",
+       "`opnsense/sites.json`"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "id": "how-files",
+   "group": "how",
+   "title": "How your files are stored",
+   "about": "What is public, what is local, and what an update touches.",
+   "jobs": [],
+   "parts": [
+    {
+     "title": "Two kinds of files",
+     "rows": [
+      [
+       "Public",
+       "The code, the same for everyone. It comes from GitHub, and an update replaces it."
+      ],
+      [
+       "Local",
+       "Your settings, lists, dashboards, roadmap and guides, and the folder `local/`. An update never touches them."
+      ],
+      [
+       "Logins",
+       "In neither. They are in `/etc/lab/secrets.json`, outside git and outside the backup."
+      ]
+     ]
+    },
+    {
+     "title": "Where they are",
+     "points": [
+      "Both kinds are in one git repository on your own server: `/opt/homelab-private` in the page's container. Nothing here sends it to GitHub.",
+      "`bootstrap/local.txt` lists which files are local.",
+      "The nightly backup keeps the repository with its whole history.",
+      "The Code tab shows the OpenTofu files, each marked Public or Local."
+     ]
+    },
+    {
+     "note": "Don't change a public file by hand: the next update replaces it. Put what is yours in `local/`."
+    }
+   ]
+  }
+ ],
+ "facts": [
+  {
+   "topic": "Home Assistant",
+   "title": "Restart it instead of reloading the HomeKit bridge",
+   "text": "An example. Write down the things that cost you an evening."
+  }
+ ]
+}

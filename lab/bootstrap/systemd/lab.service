@@ -1,0 +1,30 @@
+[Unit]
+Description=Homelab page
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=lab
+ExecStart=/usr/bin/lab serve
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=5
+
+# Sandbox: it can write its own state and the repo, nothing else.
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ReadWritePaths=/opt/homelab-private /var/lib/lab
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

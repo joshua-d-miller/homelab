@@ -1,0 +1,3 @@
+#!/bin/sh
+# VMs live beside the containers, so pct never finds one.
+CTROOT="$CTROOT/vm" exec "$(dirname "$0")/pct" "$@"
