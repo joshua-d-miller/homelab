@@ -1,7 +1,7 @@
 """Live numbers for Home. Each part comes from its own system, so one that is down says so instead of showing old data."""
 import collections, concurrent.futures, datetime, os, pathlib, socket, time, urllib.parse
 
-import netmap, speed as speedtest
+import addons, netmap, speed as speedtest
 from clients import ApiError, Crafty, HomeAssistant, Omada, OPNsense, Proxmox, Remote
 
 _cache, _trend, _registry = {"at": 0, "parts": {}}, {"at": 0, "rows": []}, {"at": 0, "entities": {}, "devices": {}, "areas": {}}
@@ -183,7 +183,8 @@ def house(s, k, facts):
 def apps(s, k, facts):
     mine = s.get("apps", {})
     names, own = {**mine, **APPS, **mine}, s["page"]["host"]
-    sites = [x for x in (facts["npm"] or {}).get("sites", []) if x["enabled"] and own not in x["names"] and "*" not in x["names"][0]]
+    sites = [x for x in (facts["npm"] or {}).get("sites", []) if x["enabled"] and own not in x["names"] and "*" not in x["names"][0]
+             and x["names"][0].removesuffix("." + s["domain"]) not in s.get("hidden_apps", [])]
 
     def one(x):
         to, short = urllib.parse.urlsplit(x["target"]), x["names"][0].removesuffix("." + s["domain"])
@@ -264,11 +265,16 @@ def speed(s, k, facts):
 PARTS = {f.__name__: f for f in (internet, firewall, wifi, server, house, apps, minecraft, backups, speed)}
 
 
+def shown(name, part, *args):
+    mine = addons.part(name, *args)
+    return part(*args) if mine is None else mine
+
+
 def read(settings, secrets, facts):
     if time.time() - _cache["at"] < 15:
         return _cache["parts"]
     with concurrent.futures.ThreadPoolExecutor(len(PARTS)) as pool:
-        waiting, parts = {n: pool.submit(f, settings, secrets, facts) for n, f in PARTS.items()}, {}
+        waiting, parts = {n: pool.submit(shown, n, f, settings, secrets, facts) for n, f in PARTS.items()}, {}
         for n, w in waiting.items():
             try:
                 parts[n] = {"data": w.result()}

@@ -41,7 +41,7 @@ elif what == "exec":
         print("Listing...\nlibssl3t64/stable-security 3.5.4-1 amd64 [upgradable from: 3.5.1-1]" if (home / "data").read_text() == "old" else "Listing...")
     elif cmd[:2] == ["bash", "-c"]:  # a recipe
         sys.exit(subprocess.run(cmd).returncode)
-    elif cmd[0] in ("apt-get", "systemctl") or "apt-get" in cmd or "getent" in line:
+    elif cmd[0] in ("apt-get", "systemctl", "ln") or "apt-get" in cmd or "getent" in line:
         pass
     elif cmd[0] == "docker":
         print("Hello from Docker!" if cmd[1] == "run" else "2.26.1")

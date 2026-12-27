@@ -89,7 +89,7 @@ Change every address and name to yours. The ones that matter most:
 ADDRESS=10.0.10.21/24 GATEWAY=10.0.10.1 bootstrap/install.sh
 ```
 
-It creates a Debian 13 container, installs everything, makes the Proxmox logins, adds one locked-down SSH key to the host, sets up a nightly backup and asks for your logins. If container 106 is taken, add `CTID=` with a free number and change `own_id` in the settings to match. To update later, pull the new code and run it again. Your settings, lists and logins stay.
+It creates a Debian 13 container, installs everything, makes the Proxmox logins, adds one locked-down SSH key to the host, sets up a nightly backup and asks for your logins. If container 106 is taken, add `CTID=` with a free number and change `own_id` in the settings to match. After that, the page updates itself: see [Updates](#updates).
 
 ### 4. First run
 
@@ -139,11 +139,13 @@ These go in `config/settings.json` inside the container:
 | `"dashboard": {"hide_integrations": ["meross_lan"]}` | Leaves out everything from a Home Assistant integration. Meross LAN is left out unless you set this to `[]`, because it repeats what HomeKit provides |
 | `"network": {"extra": [{"name": "Garage switch", "under": "Main switch", "note": "unmanaged"}]}` | Adds something to the map that no system reports |
 | `"backup_folders": {"HomeAssistant": "Home Assistant copy"}` | Folders under `/srv/syncthing` in the Syncthing container to show under Backups |
+| `"hidden_apps": ["old-site"]` | Leaves a website off Home. It keeps working |
 | `"crafty": "https://crafty.example.net"` | Where the Minecraft panel is |
 | `"homepage": false` | No Homepage tiles |
 | `notify`, inside `home_assistant`: `"mobile_app_my_phone"` | Where alerts go |
 
-- **Your notes** go in `guides.json` and `app/template/as-built.html`. Keep a copy: updating the code replaces both.
+- **Your notes** go in `guides.json` and `app/template/as-built.html`. Updates leave both alone.
+- **Something only you need**, such as jobs for a program of your own, goes in a folder `mine/`. `app/addons.py` says what a file there can add. Updates never touch it.
 - **A new check** is a short function in `app/rules.py`.
 - **A new job** is a function in `app/jobs.py` that returns what it will do, its steps, and how to undo each one.
 
@@ -157,7 +159,8 @@ These go in `config/settings.json` inside the container:
 | `config/` | Your settings |
 | `dashboards/`, `roadmap.json`, `guides.json` | What the tabs with those names show |
 | `remote/lab-remote` | The only commands the page may run on the Proxmox host |
-| `bootstrap/` | Installer and backup |
+| `bootstrap/` | Installer, updater and backup. `yours.txt` lists the files an update leaves alone |
+| `mine/` | Your own additions. Not in the public code |
 | `tests/` | `python3 -m unittest discover tests` needs only Python and PyYAML |
 
 ## Backup and restore
@@ -196,10 +199,21 @@ The page has no name until Nginx Proxy Manager is back, so use that command unti
 
 | What | How it is updated |
 |---|---|
+| This page | From this repository, see below |
 | OPNsense | Through its own API, with a snapshot of the VM. If the update fails or the internet doesn't come back, it goes back to the snapshot by itself. New major versions are left to you |
 | Home Assistant | Through its own API, with its own backup |
 | Containers | Debian's packages, plus the app when it came from community-scripts.org (Omada, NPM, Homepage), with a snapshot |
 | Proxmox | Its own packages, without a restart. There is no undo |
+
+**The page itself** gets its code from the branch `main` of this repository. **Update this page** shows what is new and every changed line, starts a copy of the new version to see that it works, and only then switches. **Go back to the version before** undoes it. Your settings, lists, guides and `mine/` stay, and every version is kept in the page's own git history.
+
+The page can't change what runs as root: the helper on the Proxmox host, the backup, and the container's setup. When a version changes those, the page says so, and you run this on the Proxmox host:
+
+```sh
+infra-update
+```
+
+To follow your own fork, add `"code": {"repo": "https://github.com/you/homelab"}` to the settings, and `CODE=you/homelab` before `infra-update`.
 
 An app in another container updates in its own way. To add one that brought an `update` command, add its container name to `APPS` in `app/updates.py`.
 

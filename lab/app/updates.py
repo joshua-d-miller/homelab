@@ -1,7 +1,7 @@
 """Which version everything runs, what is waiting to be installed, and the jobs that install it."""
 import json, os, re, threading, time
 
-import live
+import addons, live, upgrade
 from clients import ApiError, request
 from jobkit import Job, Plan, Step, Stop, snapshot
 
@@ -96,6 +96,10 @@ def read(state):
         return {"at": 0, "rows": []}
 
 
+def broken(why):
+    raise ApiError(why)
+
+
 def look(ctx):
     """Ask everything. Takes a few minutes, because each container fetches its list of packages. One look at a time."""
     if not running.acquire(blocking=False):
@@ -103,6 +107,8 @@ def look(ctx):
     try:
         every = [("opnsense", "OPNsense", "update-opnsense", {}, lambda: opnsense_row(ctx)), ("proxmox", "Proxmox", "update-proxmox", {}, lambda: proxmox_row(ctx)),
                  ("home_assistant", "Home Assistant", "update-ha", {}, lambda: home_assistant_row(ctx))]
+        every += [("page", "This page", "update-page", {}, lambda: upgrade.row(ctx)), *((*u[:4], lambda u=u: u[4](ctx)) for u in addons.every("UPDATES"))]
+        every += [(name, name, "", {}, lambda e=e: broken(e)) for name, e in addons.problems.items()]
         every += [(str(g["id"]), g["name"], "update-container", {"container": str(g["id"])}, lambda g=g: container_row(ctx, g["id"], g["name"]))
                   for g in (ctx.facts.get("proxmox") or {}).get("guests", []) if g["kind"] == "LXC" and g["running"] and g["id"] != ctx.settings["proxmox"]["own_id"]]
         old, rows = {r["id"]: r for r in read(ctx.state)["rows"]}, []

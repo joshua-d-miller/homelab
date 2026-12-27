@@ -1,14 +1,18 @@
 """Rebuild a container, or the firewall, from git: the recipe in rebuild/, plus the data its nightly backup kept. Tried on a copy for as long as the real one exists."""
 import datetime, json
 
-import containers
+import addons, containers
 from jobkit import Field, Job, Plan, Step, Stop
 
 RECIPES = "rebuild/recipes.json"
 
 
+def recipes(ctx):
+    return {**ctx.code.read(RECIPES), **addons.recipes(ctx.root)}
+
+
 def choices(ctx):
-    return [(n, f"{n}: {r['about']}") for n, r in ctx.code.read(RECIPES).items()] + [("opnsense", "opnsense: the firewall, from its last saved settings")]
+    return [(n, f"{n}: {r['about']}") for n, r in recipes(ctx).items()] + [("opnsense", "opnsense: the firewall, from its last saved settings")]
 
 
 def extras(real, copy):
@@ -46,11 +50,13 @@ def rebuild(ctx, v):
     name = v["container"]
     if name == "opnsense":
         return firewall(ctx)
-    recipe, script = ctx.code.read(RECIPES)[name], ctx.code.read(f"rebuild/{name}.sh")
+    file = next(f for f in (f"mine/{name}.sh", f"rebuild/{name}.sh") if (ctx.root / f).exists())
+    recipe, script = recipes(ctx)[name], ctx.code.read(file)
     data = ctx.state / "data" / f"{name}.tgz.enc"
-    if not data.exists():
+    kept = data.exists()
+    if not kept and not recipe.get("starts_empty"):
         raise Stop(f"There is no backup of {name}'s data yet. It is made every night at 1:30. To make one now, run infra-backup on the Proxmox host")
-    saved = datetime.datetime.fromtimestamp(data.stat().st_mtime)
+    saved = datetime.datetime.fromtimestamp(data.stat().st_mtime) if kept else datetime.datetime.now()
     room = containers.Room(ctx, recipe["memory_mb"])
     here = {g["vmid"]: g.get("name") for g in room.guests}
     real = recipe["id"] not in here and name not in here.values()
@@ -61,7 +67,7 @@ def rebuild(ctx, v):
         raise Stop(f"There is still a {new} from an earlier try. Remove it with 'Delete a container' first")
     if real:
         if ctx.remote.run("proxmox", f"in-use {recipe['address']}").strip() == "yes":
-            raise Stop(f"Something already answers at {recipe['address']}, the address of {name}")
+            raise Stop(f"Something already answers at {recipe['address']}, the address of {name}. Stop that one first")
         number, address = recipe["id"], recipe["address"]
     else:
         number, address = room.number(), room.address()
@@ -81,18 +87,20 @@ def rebuild(ctx, v):
         left = {k: c for k, c in ctx.code.read(containers.FILE).items() if k != new}
         ctx.code.plan("proxmox", {containers.FILE: left}, {containers.address(new): "delete"}).apply()
     steps = [Step("Create it", tf.apply, tf.undo), Step("Install Debian's updates", lambda: ask(f"setup-debian {number}", timeout=1800) and None),
+             *([Step("Copy its source code in", lambda: ask(f"source {number} {name}") and None)] if recipe.get("source") else []),
              Step("Follow the recipe", lambda: ask(f"recipe {number} install", script, 3600) and None),
-             Step("Put its data back", lambda: ask(f"restore {number} {name}")),
+             *([Step("Put its data back", lambda: ask(f"restore {number} {name}", timeout=1800))] if kept else []),
              Step("Start it", lambda: ask(f"recipe {number} start {'real' if real else 'test'}", script) and None), Step("Check it works", check)]
     lines = [f"{name} is gone, so this builds it again as number {number} at {address}" if real else f"{name} is running and stays as it is. This builds a copy, {new}, as number {number} at {address}",
-             f"Follow the recipe in rebuild/{name}.sh" + (". It builds some of its parts from source, which can take 20 minutes" if name == "nginxproxymanager" else ""), f"Put back its data from {saved:%A %-d %B, %H:%M}"]
+             f"Follow the recipe in {file}" + (". It builds some of its parts from source, which can take 20 minutes" if name == "nginxproxymanager" else ""), f"Put back its data from {saved:%A %-d %B, %H:%M}" if kept else "Start it empty"]
     if lost:
         lines.append("Also create again, but empty: " + ", ".join(lost))
     if not real:
         steps.append(Step("Delete the copy", remove))
         lines += ["Check that the copy works, and list what the real one has that the copy lacks", "Delete the copy"]
     old = datetime.datetime.now() - saved > datetime.timedelta(days=2)
-    return Plan(lines, steps, detail=tf.text, discard=tf.discard, warning="Its data has not been backed up for more than two days. Check infra-backup on the Proxmox host." if old else "",
+    return Plan(lines, steps, detail=tf.text, discard=tf.discard, warning=f"There is no backup of {name}'s data, so it starts empty. That is right the first time." if not kept else
+                "Its data has not been backed up for more than two days. Check infra-backup on the Proxmox host." if old else "",
                 after="" if real else f"The recipe works. Before you trust it alone, look at what only the real {name} has. If something in that list matters, it belongs in the recipe. Keep the normal backup of {name} until then.")
 
 

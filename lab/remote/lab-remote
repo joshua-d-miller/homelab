@@ -109,7 +109,10 @@ def setup(ct, *packages):
     apt = ("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", "-qq", "-o", "Dpkg::Options::=--force-confold")
     inside(ct, "apt-get", "update", "-qq")
     inside(ct, *apt, "full-upgrade")
-    inside(ct, *apt, "install", "ca-certificates", "curl", *packages)
+    inside(ct, *apt, "install", "ca-certificates", "curl", "tzdata", *packages)
+    zone = os.path.realpath("/etc/localtime").partition("zoneinfo/")[2]  # or everything set to run at night runs at another hour
+    if zone:
+        inside(ct, "ln", "-sfn", f"/usr/share/zoneinfo/{zone}", "/etc/localtime")
 
 
 def setup_docker(ct):
@@ -126,16 +129,31 @@ def recipe(ct, *step):
     print(inside(built(ct), "bash", "-c", sys.stdin.read(100000), "recipe", *(s for s in step if s)), end="")
 
 
+def stream(source, ct, *cmd):
+    """What one container prints goes into a command in another, without touching this host's disk."""
+    out = subprocess.Popen(source, stdout=subprocess.PIPE)
+    r = subprocess.run(["pct", "exec", ct, "--", *cmd], stdin=out.stdout, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out.stdout.close()
+    if out.wait() or r.returncode:
+        sys.exit(f"the copy did not arrive whole. {r.stderr.strip()[-300:]}")
+    return r.stdout
+
+
+def source(ct, name):
+    """The full copy of a private repository that a recipe builds from."""
+    newest = 'for f in "/var/lib/lab/data/$1.bundle" "/opt/homelab-private/mine/$1.bundle"; do [ ! -e "$f" ] || exec cat "$f"; done; exit 1'
+    stream(["pct", "exec", OWN, "--", "sh", "-c", newest, "find", name], built(ct), "sh", "-c", 'cat > "/root/$1.bundle"', "sh", name)
+
+
 def restore(ct, name):
     """Unpack what infra-backup kept. Only the page's own container can read it, so it is opened there and streamed over."""
     built(ct)
     opened = 'set -o pipefail; openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "/var/lib/lab/data/$1.tgz.enc" -pass file:<(python3 -Ic "import json; print(json.load(open(\'/etc/lab/secrets.json\'))[\'state_passphrase\'])")'
-    source = subprocess.Popen(["pct", "exec", OWN, "--", "bash", "-c", opened, "open", name], stdout=subprocess.PIPE)
-    r = subprocess.run(["pct", "exec", ct, "--", "tar", "-C", "/", "-xzpvf", "-"], stdin=source.stdout, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    source.stdout.close()
-    if source.wait() or r.returncode:
-        sys.exit(f"the data of {name} could not be put back. {r.stderr.strip()[-300:]}")
-    print(f"{sum(not l.endswith('/') for l in r.stdout.splitlines())} files")
+    files = stream(["pct", "exec", OWN, "--", "bash", "-c", opened, "open", name], ct, "tar", "-C", "/", "-xzpvf", "-")
+    big = f"/srv/syncthing/InfraBackup/{name}"  # what is too big for the encrypted part is kept next to it
+    if subprocess.run(["pct", "exec", SYNC, "--", "test", "-d", big]).returncode == 0:
+        files += stream(["pct", "exec", SYNC, "--", "tar", "-C", big, "--owner=0", "--group=0", "-cf", "-", "."], ct, "tar", "-C", "/", "--no-overwrite-dir", "-xvf", "-")
+    print(f"{sum(not l.endswith('/') for l in files.splitlines())} files")
 
 
 def contents(ct):
@@ -226,7 +244,7 @@ COMMANDS = {
     r"homekit add ([0-9a-f]{4})": add, r"homekit name ([0-9a-f]{4})": lambda s: print(inside(HOMEKIT, "hk-provision", "name", s, sys.stdin.readline(200).strip())),
     r"homepage tiles ([a-z0-9.-]+)": tiles,
     rf"proxmox pending {CT}": pending, rf"proxmox snapshot {CT}": snapshot, rf"proxmox upgrade {CT}": upgrade, rf"proxmox setup-debian {CT}": setup, rf"proxmox setup-docker {CT}": setup_docker, rf"proxmox rollback {CT}": rollback,
-    rf"proxmox recipe {CT} (install|start|check)(?: (real|test))?": recipe, rf"proxmox restore {CT} ([a-z0-9-]+)": restore, rf"proxmox contents {CT}": contents,
+    rf"proxmox recipe {CT} (install|start|check|update|version)(?: (real|test))?": recipe, rf"proxmox source {CT} ([a-z0-9-]+)": source, rf"proxmox restore {CT} ([a-z0-9-]+)": restore, rf"proxmox contents {CT}": contents,
     rf"proxmox keep {CT}": lambda c: run(tool(c), "delsnapshot", c, SNAP), rf"proxmox status {CT}": lambda c: print(run("pct", "status", container(c))),
     rf"proxmox app {CT} ([a-z0-9-]+)": app, rf"proxmox app-update {CT}": app_update, r"proxmox host-pending": host_pending, r"proxmox host-upgrade": host_upgrade,
     r"proxmox opnsense (new|check|delete) (real|test)": opnsense, rf"proxmox in-use ({IP})": in_use, r"sync ages": backup_ages,

@@ -14,7 +14,7 @@
 """
 import getpass, io, json, os, pathlib, shutil, subprocess, sys, tarfile, time
 
-import jobs, speed, updates
+import addons, jobs, speed, updates
 from clients import ApiError, OPNsense
 from lab import Busy, Lab, ROOT, SECRETS, load
 
@@ -28,7 +28,7 @@ LOGINS = [
     ("ha_token", "Home Assistant long-lived token", 40),
     ("crafty_token", "Crafty API key, to show worlds and players", 20),
     ("tailscale_client_id", "Tailscale OAuth client: ID", 8), ("tailscale_client_secret", "Tailscale OAuth client: secret", 20),
-    ("proxmox_view_token", "Proxmox view token", 20), ("proxmox_build_token", "Proxmox build token", 20)]
+    ("proxmox_view_token", "Proxmox view token", 20), ("proxmox_build_token", "Proxmox build token", 20), *addons.every("LOGINS")]
 
 
 PARTS = ("opnsense", "proxmox", "tailscale")
@@ -221,7 +221,7 @@ def main(argv):
     if command == "jobs":
         for j in jobs.JOBS.values():
             print(f"{j.id:18} {j.title}: {j.about}")
-        return 0
+        return "; ".join(addons.problems.values()) or 0
     if command == "job" and args:
         return run_job(lab, args[0], args[1:])
     if command == "import-blocklists":

@@ -12,10 +12,10 @@ DEST="${DEST:-/srv/syncthing/InfraBackup}"
 
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 FAILED=0
-data() {   # name, container ID, folders
+data() {   # name, container ID, folders. SKIP: more to leave out, one pattern on each line
     local name="$1" ct="$2"; shift 2
     # tar answers 1 when a file changed while it was read. The next night catches that one.
-    pct exec "$ct" -- bash -c 'for p; do [ ! -e "$p" ] || echo "${p#/}"; done | tar -C / --exclude=data/logs --exclude=data/database.sqlite* -czf - -T - || [ $? = 1 ]' data "$@" | keep "$name"
+    pct exec "$ct" -- env SKIP="${SKIP:-}" bash -c 'for p; do [ ! -e "$p" ] || echo "${p#/}"; done | tar -C / --exclude=data/logs --exclude=data/database.sqlite* -X <(printf %s "${SKIP:-}") -czf - -T - || [ $? = 1 ]' data "$@" | keep "$name"
 }
 keep() {   # name; encrypts what comes in
     pct exec "$CTID" -- runuser -u lab -- bash -c 'set -euo pipefail; umask 077
@@ -36,6 +36,8 @@ os.umask(0o077); new = sqlite3.connect("/data/database.copy"); sqlite3.connect("
     data nginxproxymanager 201 /data /etc/letsencrypt; } ||
     { echo "The data of nginxproxymanager (201) was not backed up. Yesterday's copy stays." >&2; FAILED=1; }
 pct exec 201 -- rm -f /data/database.copy || true
+# Your own additions, from mine/. They can use data and set FAILED.
+[ ! -e /usr/local/lib/lab/infra-backup-mine.sh ] || . /usr/local/lib/lab/infra-backup-mine.sh
 pct exec "$CTID" -- runuser -u lab -- lab firewall-copy | keep opnsense ||
     { echo "OPNsense's settings were not backed up. Yesterday's copy stays." >&2; FAILED=1; }
 

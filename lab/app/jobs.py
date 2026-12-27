@@ -1,7 +1,7 @@
 """Every job the page can run. A job first makes a Plan (what will happen); Apply then runs its steps in order."""
 import datetime, ipaddress, json, re, socket, ssl, time
 
-import boards, collect, containers, firewall, lists, netmap, rebuild, tailnet, updates, wifi
+import addons, boards, collect, containers, firewall, lists, netmap, rebuild, tailnet, updates, upgrade, wifi
 from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox, Remote, Tailscale
 from code_tools import Code, reservation
 from jobkit import Field, Job, Plan, Step, Stop, snapshot
@@ -250,7 +250,7 @@ def add_device(ctx, v):
             for uuid in find():
                 ctx.opnsense.save(f"freeradius/user/delUser/{uuid}", {})
             ctx.opnsense.call("freeradius/service/reconfigure", {})
-        lines.append(f"RADIUS puts it on VLAN {iot} (HomeWiFi)")
+        lines.append(f"RADIUS puts it on VLAN {iot} ({ctx.settings['wifi']['main']})")
         steps.append(Step("Add it to RADIUS", add, remove))
     else:
         lines.append(f"It joins {ctx.settings['wifi']['iot']}, which is always VLAN {iot}, so RADIUS is not changed")
@@ -603,6 +603,6 @@ JOBS = {j.id: j for j in [
         Field("modem", "Modem", NAME, optional=True, default=lambda c: c.settings.get("network", {}).get("modem", ""), hint="make or model"),
         Field("modem_mode", "The modem is in", kind="select", choices=lambda c: list(netmap.MODES.items()), default=lambda c: c.settings.get("network", {}).get("modem_mode", "bridge")))),
     Job("update-container", "Update a container", "Containers", "Snapshot, update, check, clean up.", update_container, (Field("container", "Container", kind="select", choices=container_choices),)),
-    *updates.JOBS, *containers.JOBS, *rebuild.JOBS,
+    *updates.JOBS, *containers.JOBS, *rebuild.JOBS, *upgrade.JOBS, *addons.every("JOBS"),
     *firewall.JOBS, *lists.JOBS, *wifi.JOBS, *tailnet.JOBS,
 ]}

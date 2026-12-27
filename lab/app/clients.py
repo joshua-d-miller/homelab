@@ -39,7 +39,7 @@ def request(name, method, url, headers=None, body=None, timeout=30, raw=False, c
         detail = ""
         try:
             got = json.loads(e.read(4000))
-            detail = got.get("message") or (got.get("error") or {}).get("message") or json.dumps(got.get("errors") or "")
+            detail = got.get("message") or got.get("reason") or (got.get("error") or {}).get("message") or json.dumps(got.get("errors") or "")
         except Exception:
             pass
         err = ApiError(f"{name} {why}" + (f": {detail}"[:300] if detail not in ("", '""') else ""))

@@ -1,7 +1,7 @@
 """The web server. Only Nginx Proxy Manager may connect, and nothing is shown before signing in."""
-import collections, hashlib, hmac, http.server, json, re, secrets, threading, time, traceback, urllib.parse
+import collections, hashlib, hmac, http.server, json, os, re, secrets, signal, threading, time, traceback, urllib.parse
 
-import boards, jobs, live, page, roadmap, updates
+import addons, boards, jobs, live, page, roadmap, updates
 from clients import ApiError
 from lab import Busy, Lab, ROOT
 
@@ -110,7 +110,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(401, {"error": "Sign in again"})
         if path == "/api/state":
             return self.send(200, {"status": self.lab.status(), "jobs": job_list(self.lab), "runs": self.lab.runs(), "checking": self.lab.checking,
-                                   "minecraft": self.lab.settings["urls"].get("minecraft", ""), "now": int(time.time()), "domain": self.lab.settings["domain"]})
+                                   "minecraft": self.lab.settings["urls"].get("minecraft", ""), "extra": {"icons": addons.merged("JOB_ICONS"), "common": addons.every("COMMON")}, "now": int(time.time()), "domain": self.lab.settings["domain"]})
         if path == "/api/live":
             return self.send(200, live.read(self.lab.settings, self.lab.secrets, self.lab.facts()))
         views = {"/api/firewall": self.lab.firewall_view, "/api/tailscale": self.lab.tailscale_view, "/api/wifi": self.lab.wifi_view, "/api/plans": self.lab.plans_list}
@@ -210,11 +210,31 @@ def clock(lab):
         time.sleep(wait)
 
 
+def code():
+    return {(str(p), p.stat().st_mtime_ns) for folder in ("app", "mine") for p in (ROOT / folder).glob("*.py")}
+
+
+def new_code(lab, started):
+    """Once the code on disk is not what runs, and no job is busy, stop. systemd starts the page again, with the new code."""
+    while True:
+        time.sleep(3)
+        try:
+            if code() != started:
+                with lab.lock(wait=600):
+                    print("the code changed, so the page restarts", flush=True)
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    time.sleep(60)
+        except (OSError, Busy):
+            pass
+
+
 def main():
+    started = code()
     lab = Handler.lab = Lab()
     lab.recover()
-    host, port = lab.settings["page"]["listen"].rsplit(":", 1)
+    host, port = (os.environ.get("LAB_LISTEN") or lab.settings["page"]["listen"]).rsplit(":", 1)
     server = http.server.ThreadingHTTPServer((host, int(port)), Handler)
     threading.Thread(target=clock, args=(lab,), daemon=True).start()
+    threading.Thread(target=new_code, args=(lab, started), daemon=True).start()
     print(f"listening on {host}:{port}", flush=True)
     server.serve_forever()

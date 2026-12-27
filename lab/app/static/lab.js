@@ -80,9 +80,9 @@ const COMMON = ["unblock", "add-device", "create-container", "update-container",
 const JOB_ICONS = {"update-ha": "refresh-cw", "restore-tested": "clipboard-check", "fix-no-response": "wrench", "fix-tv": "tv", "publish-dashboard": "upload", "add-device": "plus", "add-meross": "plus",
   "pin-meross": "pin", "rename-device": "tag", "publish-site": "globe", "remove-site": "trash-2", "use-wildcard": "badge-check", unblock: "lock-open", "block-again": "shield", "remove-list": "list-x",
   "update-opnsense": "shield", "update-proxmox": "server", "match-code": "git-compare", describe: "network", "update-container": "refresh-cw", "create-container": "box", "delete-container": "trash-2", "rebuild-container": "rotate-ccw",
-  "copy-rules": "shield", "copy-wifi": "wifi", "match-wifi": "git-compare", "add-wifi": "plus", "add-omada-device": "router", "copy-tailscale": "network", "match-tailscale": "git-compare"};
+  "copy-rules": "shield", "copy-wifi": "wifi", "match-wifi": "git-compare", "add-wifi": "plus", "add-omada-device": "router", "copy-tailscale": "network", "match-tailscale": "git-compare", "update-page": "refresh-cw", "go-back": "rotate-ccw"};
 const jobText = (title, about) => el("span", {}, title, el("small", {}, about));
-const jobButton = (j) => el("button", {type: "button", className: "job", disabled: !!j.unavailable, onclick: () => openJob(j)}, icon(JOB_ICONS[j.id] || "wrench"), jobText(j.title, j.unavailable || j.about));
+const jobButton = (j) => el("button", {type: "button", className: "job", disabled: !!j.unavailable, onclick: () => openJob(j)}, icon(state.extra.icons[j.id] || JOB_ICONS[j.id] || "wrench"), jobText(j.title, j.unavailable || j.about));
 const shells = () => el("a", {className: "job", href: "#proxmox"}, icon("square-terminal"), jobText("Open a shell", "Pick a container. Opens in Proxmox."));
 const approve = () => state.minecraft && el("a", {className: "job", href: state.minecraft}, icon("user-check"), jobText("Approve a player", "Opens the Minecraft approval page."));
 
@@ -90,8 +90,8 @@ function showJobs() {
   const areas = new Map();
   for (const j of state.jobs.filter((x) => !x.hidden)) areas.set(j.area, [...(areas.get(j.area) || []), j]);
   const groups = [...areas].map(([area, list]) => el("div", {}, el("h3", {}, area), list.map(jobButton)));
-  if (state.minecraft) groups.push(el("div", {}, el("h3", {}, "Minecraft"), approve()));
-  $("common").replaceChildren(...COMMON.map((id) => state.jobs.find((j) => j.id === id)).filter(Boolean).map(jobButton), shells(), approve(), el("a", {className: "more", href: "#jobs"}, "All jobs"));
+  if (state.minecraft && !areas.has("Minecraft")) groups.push(el("div", {}, el("h3", {}, "Minecraft"), approve()));
+  $("common").replaceChildren(...[...COMMON, ...state.extra.common].map((id) => state.jobs.find((j) => j.id === id)).filter(Boolean).map(jobButton), shells(), approve(), el("a", {className: "more", href: "#jobs"}, "All jobs"));
   $("job-list").replaceChildren(...groups);
   $("runs").replaceChildren(...(state.runs.length ? [el("ul", {className: "checks"}, state.runs.map((r) =>
     el("li", {}, pill(r.state), el("span", {}, el("b", {}, r.title), `${time(r.at)}. ${r.lines[0] || ""}`))))] : [el("p", {className: "lead"}, "No jobs have run yet.")]));
@@ -199,10 +199,10 @@ function showHouse(p) {
 function showWorlds(p) {
   const m = p.minecraft.data;
   if (!m) return $("worlds").replaceChildren(down(p.minecraft, "Minecraft"));
-  const say = (w) => !w.up ? w.crashed ? "Crashed" : "Not running" : w.updating ? "Updating" : !m.detail ? "Running" : w.players ? `${many(w.players, "player")} on now` : "Running, nobody on";
-  $("worlds").replaceChildren(...m.worlds.map((w) => el("div", {className: "world" + (w.up ? "" : " off")}, el("b", {}, icon("blocks"), `${w.name} world`), el("span", {className: "say"}, say(w)),
+  const say = (w) => w.busy ? w.busy[0].toUpperCase() + w.busy.slice(1) : !w.up ? w.crashed ? "Crashed" : m.manager ? "Off" : "Not running" : w.updating ? "Updating" : !m.detail ? "Running" : w.players ? w.who ? `${w.who.join(", ")} on now` : `${many(w.players, "player")} on now` : "Running, nobody on";
+  $("worlds").replaceChildren(...m.worlds.map((w) => el("div", {className: "world" + (w.up || m.manager ? "" : " off")}, el("b", {}, icon("blocks"), `${w.name} world`), el("span", {className: "say"}, say(w)),
     el("dl", {}, [["Join", w.join && `${w.join}, port 443`], ["Version", w.version], ["Room for", w.most ? many(w.most, "player") : ""], ["Up for", w.since && since(w.since.replace(" ", "T") + "Z")]].filter(([, v]) => v).map(([k, v]) => el("div", {}, el("dt", {}, k), el("dd", {}, v)))))),
-    el("p", {className: "hint"}, m.problem ? m.problem + " " : "", m.detail ? "" : "Add a Crafty API key with lab setup to see players and versions. ", m.url ? el("a", {href: m.url, target: "_blank", rel: "noopener"}, "Open Crafty") : ""));
+    el("p", {className: "hint"}, m.problem ? m.problem + " " : "", m.detail ? "" : "Add a Crafty API key with lab setup to see players and versions. ", m.url ? el("a", {href: m.url, target: "_blank", rel: "noopener"}, `Open ${m.manager || "Crafty"}`) : ""));
 }
 
 function showLoad(p) {
@@ -232,7 +232,7 @@ async function showUpdates() {
   let u;
   try { u = await api("/api/updates"); } catch (x) { return $("updates").replaceChildren(el("p", {className: "down"}, x.message)); }
   for (const r of u.rows) for (const x of document.querySelectorAll(`[data-version="${r.id}"]`)) if (r.version) x.textContent = r.version;
-  const pictures = {opnsense: "shield", proxmox: "server", home_assistant: "house"}, wants = (r) => r.latest || r.waiting;  // unknown: its app does not say its version, so only Debian's packages were looked at
+  const pictures = {page: "house", opnsense: "shield", proxmox: "server", home_assistant: "house"}, wants = (r) => r.latest || r.waiting;  // unknown: its app does not say its version, so only Debian's packages were looked at
   const line = (r) => {
     const job = state && state.jobs.find((j) => j.id === r.job && !j.unavailable);
     const what = r.error || [r.latest && `${r.latest} is out`, r.waiting && r.id !== "home_assistant" ? many(r.waiting, "package") + " waiting" : "", r.unknown && "The app's own version can't be read here"].filter(Boolean).join(", ");

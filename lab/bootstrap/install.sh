@@ -7,6 +7,7 @@
 set -euo pipefail
 
 CTID="${CTID:-106}"
+[ -n "${ADDRESS:-}" ] || ADDRESS="$(pct config "$CTID" 2>/dev/null | sed -nE 's/^net0:.*[ ,]ip=([0-9.]+\/[0-9]+).*/\1/p')"   # one that exists keeps its address
 ADDRESS="${ADDRESS:-10.0.10.21/24}"
 GATEWAY="${GATEWAY:-10.0.10.1}"
 RESTORE="${RESTORE:-}"
@@ -66,21 +67,30 @@ import json
 path = "/opt/homelab-private/config/settings.json"
 old, new = json.load(open(path)), json.load(open("/root/new-settings.json"))
 more = {k: v for k, v in new.items() if k not in old}
+if set(new["health"]) - set(old["health"]):  # where to look whether a container works
+    more["health"] = {**new["health"], **old["health"]}
 if more:
     text = json.dumps({**old, **more}, indent=2, ensure_ascii=False) + "\n"
     open(path, "w").write(text)
     print("New settings: " + ", ".join(more))'
         pct exec "$CTID" -- rm /root/new-settings.json
     fi
-    tar -C "$HERE" --exclude=.git --exclude=.terraform --exclude='*.tfstate*' --exclude=./config/settings.json --exclude='./opnsense/*.json' \
-        --exclude=./proxmox/containers.json --exclude=./facts --exclude=./dashboards \
-        --exclude=./roadmap.json --exclude='./tailscale/*.json' --exclude='./omada/*.json' --exclude=./tailscale/policy.hujson -cf "$TMP/repo.tar" .
+    # A private copy, which has mine/, may bring newer versions of what is written by hand. Public code never does.
+    if [ -d "$HERE/mine" ]; then sed '/^#/,$d' "$HERE/bootstrap/yours.txt"; else grep '^\./' "$HERE/bootstrap/yours.txt"; fi > "$TMP/yours"
+    tar -C "$HERE" --exclude=.git --exclude=.terraform --exclude='*.tfstate*' --exclude-from="$TMP/yours" -cf "$TMP/repo.tar" .
     pct push "$CTID" "$TMP/repo.tar" /root/repo.tar
     # Lists this version adds. One you already have is never replaced.
-    (cd "$HERE" && tar -cf "$TMP/lists.tar" ./roadmap.json ./opnsense/*.json ./tailscale/*.json ./tailscale/policy.hujson ./omada/*.json)
+    # shellcheck disable=SC2046
+    (cd "$HERE" && tar -cf "$TMP/lists.tar" $(ls -d $(grep '^\./' bootstrap/yours.txt | grep -v -e settings.json -e facts) 2>/dev/null))
     pct push "$CTID" "$TMP/lists.tar" /root/lists.tar
     # The lock waits for a running job.
-    pct exec "$CTID" -- flock -w 1200 /var/lib/lab/lock sh -c "tar -C $REPO --no-same-owner -xf /root/repo.tar && tar -C $REPO --no-same-owner --skip-old-files -xf /root/lists.tar && rm /root/repo.tar /root/lists.tar"
+    pct exec "$CTID" -- flock -w 1200 /var/lib/lab/lock sh -c "tar -C $REPO --no-same-owner -xf /root/repo.tar && tar -C $REPO --no-same-owner --skip-old-files -xf /root/lists.tar && chown -R lab:lab $REPO
+        { tar -tf /root/repo.tar; tar -tf /root/lists.tar; } | runuser -u lab -- python3 -B -c 'import pathlib, sys
+sys.path.insert(0, \"$REPO/app\")
+import upgrade
+root, new = pathlib.Path(\"$REPO\"), {l.strip().removeprefix(\"./\") for l in sys.stdin}
+for p in set(upgrade.here(root, upgrade.yours(root))) - new:   # parts this version no longer has
+    (root / p).unlink()' && rm /root/repo.tar /root/lists.tar"
 fi
 
 step "Installing inside infra (a few minutes)"
@@ -92,7 +102,7 @@ sed "s/\"LAB_CTID\", \"106\"/\"LAB_CTID\", \"$CTID\"/" "$HERE/remote/lab-remote"
 install -m 755 "$TMP/lab-remote" /usr/local/sbin/lab-remote
 install -d /usr/local/lib/lab
 install -m 755 "$HERE/rebuild/opnsense.py" /usr/local/lib/lab/opnsense.py
-install -m 600 "$HERE/rebuild/opnsense.json" /usr/local/lib/lab/opnsense.json
+[ ! -d "$HERE/mine" ] && [ -e /usr/local/lib/lab/opnsense.json ] || install -m 600 "$HERE/rebuild/opnsense.json" /usr/local/lib/lab/opnsense.json
 KEY="$(pct exec "$CTID" -- cat /var/lib/lab/ssh/id_ed25519.pub)"
 KEYS=/root/.ssh/authorized_keys
 mkdir -p /root/.ssh; touch "$KEYS"
@@ -134,6 +144,7 @@ fi
 
 step "Setting up the backup (every night at 1:30, before Restic)"
 install -m 755 "$HERE/bootstrap/infra-backup.sh" /usr/local/sbin/infra-backup
+install -m 755 "$HERE/bootstrap/infra-update.sh" /usr/local/sbin/infra-update
 echo "30 1 * * * root CTID=$CTID /usr/local/sbin/infra-backup" > /etc/cron.d/infra-backup
 
 step "Your logins"
@@ -149,3 +160,5 @@ infra is running at $IP. Next, in this window:
   lab check
 Then follow "First run" in the README.
 TXT
+
+if [ -e "$HERE/mine/install.sh" ]; then step "Your own additions"; CTID="$CTID" bash "$HERE/mine/install.sh"; fi

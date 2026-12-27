@@ -7,7 +7,7 @@ import copy, datetime, http.client, http.server, json, os, pathlib, re, shutil, 
 HERE = pathlib.Path(__file__).resolve().parent
 TMP = pathlib.Path(tempfile.mkdtemp())
 unittest.addModuleCleanup(shutil.rmtree, TMP)
-shutil.copytree(HERE.parent, TMP / "repo", ignore=shutil.ignore_patterns(".git", ".terraform"))
+shutil.copytree(HERE.parent, TMP / "repo", ignore=shutil.ignore_patterns(".git", ".terraform", "mine"))
 (TMP / "state").mkdir()
 os.environ.update(LAB_ROOT=str(TMP / "repo"), LAB_STATE=str(TMP / "state"), LAB_SECRETS=str(TMP / "secrets.json"), CTROOT=str(TMP / "ct"),
                   PATH=f"{HERE / 'stubs'}:{os.environ['PATH']}", PYTHONDONTWRITEBYTECODE="1")
@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 sys.path[:0] = [str(TMP / "repo/app"), str(HERE)]
 from unittest import mock
 
-import boards, clients, collect, containers, firewall, jobs, lab as labs, lists, live, netmap, page, rebuild, roadmap, rules, server, speed, tailnet, updates, wifi  # noqa: E402
+import addons, boards, clients, collect, containers, firewall, jobs, lab as labs, lists, live, netmap, page, rebuild, roadmap, rules, server, speed, tailnet, updates, upgrade, wifi  # noqa: E402
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
 
 subprocess.run(["git", "init", "-q", "-b", "main", TMP / "repo"], check=True)
@@ -195,6 +195,24 @@ class Containers(unittest.TestCase):
             with self.subTest(a), self.assertRaisesRegex(jobs.Stop, why):
                 self.plan(a)
 
+    def test_one_with_source_code_starts_empty_the_first_time(self):
+        answers = {"/cluster/resources?type=vm": [{"vmid": 101, "name": "omada", "type": "lxc", "node": "pve"}], "/nodes": [{"node": "pve"}], "/nodes/pve/status": {"memory": {"used": 1, "total": 2**34}},
+                   "/nodes/pve/storage/local/content?content=vztmpl": [{"volid": "local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst"}]}
+        files, asked, busy = {containers.FILE: {}, rebuild.RECIPES: {"diary": {"about": "x", "id": 209, "address": "10.0.10.9", "cores": 1, "memory_mb": 512, "disk_gb": 4, "source": True, "starts_empty": True}}, "rebuild/diary.sh": "script"}, [], ["no"]
+        root = pathlib.Path(tempfile.mkdtemp(dir=TMP))
+        (root / "rebuild").mkdir()
+        (root / "rebuild/diary.sh").write_text("")
+        ctx = mock.Mock(root=root, settings=SETTINGS, state=TMP / "nothing", code=mock.Mock(read=lambda f: copy.deepcopy(files[f])))
+        ctx.proxmox.get = lambda path: answers.get(path, {})
+        ctx.remote.run = lambda where, command, stdin="", timeout=0: asked.append(command) or (busy[0] if "in-use" in command else "")
+        plan = rebuild.rebuild(ctx, {"container": "diary"})
+        for s in plan.steps[1:]:
+            s.do()
+        self.assertEqual(asked[1:], ["setup-debian 209", "source 209 diary", "recipe 209 install", "recipe 209 start real", "recipe 209 check"])
+        self.assertIn("starts empty", plan.warning)
+        busy[0] = "yes"
+        self.assertRaisesRegex(jobs.Stop, "Stop that one first", rebuild.rebuild, ctx, {"container": "diary"})
+
     def rebuild(self, gone=False, made="", age=0, code={}):
         """Plan a rebuild of the dns container with everything around it made up."""
         guests = [{"vmid": 101, "name": "omada", "type": "lxc", "node": "pve"}] + [{"vmid": 104, "name": "dns", "type": "lxc", "node": "pve"}] * (not gone) + [{"vmid": 300, "name": made, "type": "lxc", "node": "pve"}] * bool(made)
@@ -206,7 +224,7 @@ class Containers(unittest.TestCase):
         def run(where, command, stdin="", timeout=0):
             asked.append(command)
             return "no" if "in-use" in command else "files\t/a\nfiles\t/b" if command == "contents 104" else "files\t/a" if "contents" in command else "fine" if "check" in command else ""
-        ctx = mock.Mock(settings=SETTINGS, state=TMP / "state", fresh=lambda s: good()["opnsense"], code=mock.Mock(read=lambda f: copy.deepcopy(files[f])))
+        ctx = mock.Mock(root=TMP / "repo", settings=SETTINGS, state=TMP / "state", fresh=lambda s: good()["opnsense"], code=mock.Mock(read=lambda f: copy.deepcopy(files[f])))
         ctx.proxmox.get = lambda path: answers.get(path, {})
         ctx.remote.run = run
         ctx.code.plan.side_effect = lambda part, edits, expect: mock.Mock(text="", apply=lambda: files.update(edits), undo=None, expect=expect)
@@ -257,7 +275,7 @@ class Containers(unittest.TestCase):
     def test_a_rebuild_stops_early(self):
         self.assertRaisesRegex(jobs.Stop, "still a dns-test", self.rebuild, made="dns-test")
         self.assertRaisesRegex(jobs.Stop, "disagrees", self.rebuild, gone=True, made="dns")
-        kept = mock.Mock(state=TMP / "nothing", code=mock.Mock(read=lambda f: {"dns": {}}))
+        kept = mock.Mock(root=TMP / "repo", state=TMP / "nothing", code=mock.Mock(read=lambda f: {"dns": {}}))
         self.assertRaisesRegex(jobs.Stop, "no backup", rebuild.rebuild, kept, {"container": "dns"})
 
     def test_every_recipe_has_a_script_and_a_backup(self):
@@ -305,7 +323,7 @@ class Helper(unittest.TestCase):
         self.assertNotIn("docker", (TMP / "ct/log").read_text())
         self.assertIn("2.26.1", self.ask("proxmox setup-docker 208"))
         self.assertIn("ran check", self.ask("proxmox recipe 208 check", "echo ran $1"))
-        for c in ("proxmox recipe 104 install", "proxmox restore 104 dns", "proxmox recipe 208 other", "proxmox restore 208 ../x", "proxmox contents 208; id"):
+        for c in ("proxmox recipe 104 install", "proxmox restore 104 dns", "proxmox recipe 208 other", "proxmox source 104 dns", "proxmox source 208 ../x", "proxmox restore 208 ../x", "proxmox contents 208; id"):
             self.ask(c, "echo ran > " + str(TMP / "bad"), fails=True)
         self.assertFalse((TMP / "bad").exists())
 
@@ -436,10 +454,10 @@ class Live(unittest.TestCase):
                     {"entity_id": "light.a", "device_id": "l"}, {"entity_id": "cover.copy", "platform": "meross_lan"}, {"entity_id": "switch.half", "device_id": "h"}, {"entity_id": "sensor.half", "device_id": "h"}]
         live._cache["at"] = live._registry["at"] = 0
         facts = {"npm": {"sites": [{"names": [n + ".example.net"], "target": f"http://10.0.0.1:{p}", "enabled": on} for n, p, on in
-                                  (("lab", 1, True), ("ha", 2, True), ("my-photos", 3, True), ("gone", 4, False))]}}
+                                  (("lab", 1, True), ("ha", 2, True), ("my-photos", 3, True), ("gone", 4, False), ("crafty", 5, True))]}}
         with mock.patch.object(clients, "request", request), \
                 mock.patch.object(clients.HomeAssistant, "ws", lambda *a: [registry, [{"id": "d", "name": "Plug", "name_by_user": "Lamp plug"}, {"id": "l", "name": "Lamp", "area_id": "den"}, {"id": "h", "name": "Half"}], [{"area_id": "den", "name": "Den"}]]), mock.patch.object(live, "answers", lambda h, p, s=3: 5 if up(h, p) else None):
-            return live.read({**SETTINGS, "dashboard": {"show": ["sensor.water", "sensor.typo"], "hide": ["cover.spare"]}}, keys, facts)
+            return live.read({**SETTINGS, "hidden_apps": ["crafty"], "dashboard": {"show": ["sensor.water", "sensor.typo"], "hide": ["cover.spare"]}}, keys, facts)
 
     def test_home_shows_what_is_there_and_what_is_not(self):
         def s(i, state, **a):
@@ -463,6 +481,118 @@ class Live(unittest.TestCase):
 
     def test_no_internet_is_reported(self):
         self.assertEqual(self.read([], lambda h, p: p != 443)["internet"], {"error": "nothing on the internet answers"})
+
+
+class Upgrade(unittest.TestCase):
+    """The page's updater, against real git repositories."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.dir = pathlib.Path(d.name)
+        self.public, self.root, state = self.dir / "public", self.dir / "own", self.dir / "state"
+        state.mkdir()
+        for folder in (self.public / "lab", self.root):
+            shutil.copytree(TMP / "repo", folder, ignore=shutil.ignore_patterns(".git", ".terraform", "facts", "mine", "settings.json"))
+        (self.root / "config/settings.json").write_text(json.dumps({**SETTINGS, "code": {"repo": str(self.public)}}))
+        (self.root / "roadmap.json").write_text("[]")
+        (self.root / "mine").mkdir()
+        (self.root / "mine/own.py").write_text("COMMON = ['x']\n")
+        for folder in (self.public, self.root):
+            self.git(folder, "init", "-q", "-b", "main")
+            self.save(folder, "Start")
+        self.ctx = mock.Mock(root=self.root, state=state, settings=json.loads((self.root / "config/settings.json").read_text()))
+
+    def git(self, folder, *args):
+        return subprocess.run(["git", "-C", folder, "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True, text=True).stdout
+
+    def save(self, folder, title):
+        self.git(folder, "add", "-A")
+        self.git(folder, "commit", "-qm", title)
+
+    def run_job(self, plan, title):
+        self.addCleanup(plan.discard)
+        for s in plan.steps:
+            s.do()
+        self.save(self.root, title)
+
+    def test_there_and_back(self):
+        self.assertRaisesRegex(jobs.Stop, "newest", upgrade.update, self.ctx, {})
+        self.assertRaisesRegex(jobs.Stop, "not updated itself", upgrade.go_back, self.ctx, {})
+        self.assertEqual(upgrade.row(self.ctx)["latest"], "")
+        lab, old = self.public / "lab", (self.root / "app/speed.py").read_text()
+        (lab / "app/speed.py").write_text(old + "# newer\n")
+        (lab / "app/fresh.py").write_text("x = 1\n")
+        (lab / "app/static/theme.js").unlink()
+        (lab / "bin/more").write_text("#!/bin/sh\n")
+        (lab / "bin/more").chmod(0o755)
+        (lab / "roadmap.json").write_text('[{"theirs": 1}]')
+        (lab / "guides.json").write_text("{}")
+        (lab / "opnsense/brand-new.json").write_text("{}")
+        self.save(self.public, "Say something new")
+        self.assertIn("the version of 20", upgrade.row(self.ctx)["latest"])
+        plan = upgrade.update(self.ctx, {})
+        self.assertEqual((plan.lines[0], plan.warning), ("Say something new", ""))
+        self.assertIn("+# newer", plan.detail)
+        self.assertNotIn("theirs", plan.detail)
+        guides = (self.root / "guides.json").read_text()
+        with mock.patch.object(upgrade, "try_out"):
+            self.run_job(plan, upgrade.TITLE)
+        self.assertTrue((self.root / "app/speed.py").read_text().endswith("# newer\n"))
+        self.assertFalse((self.root / "app/static/theme.js").exists())
+        self.assertTrue(os.access(self.root / "bin/more", os.X_OK) and (self.root / "opnsense/brand-new.json").exists())
+        self.assertEqual(((self.root / "roadmap.json").read_text(), (self.root / "guides.json").read_text()), ("[]", guides))
+        self.assertTrue((self.root / "mine/own.py").exists())
+        self.assertRaisesRegex(jobs.Stop, "newest", upgrade.update, self.ctx, {})
+        with mock.patch.object(upgrade, "try_out"):
+            self.run_job(upgrade.go_back(self.ctx, {}), "Go back to the version before")
+        self.assertEqual((self.root / "app/speed.py").read_text(), old)
+        self.assertTrue((self.root / "app/static/theme.js").exists())
+        self.assertFalse((self.root / "app/fresh.py").exists())
+        self.assertRaisesRegex(jobs.Stop, "already went back", upgrade.go_back, self.ctx, {})
+
+    def test_what_it_refuses(self):
+        lab = self.public / "lab"
+        (self.root / "app/speed.py").write_text("# my own change\n")
+        self.save(self.root, "By hand")
+        plan = upgrade.update(self.ctx, {})
+        self.addCleanup(plan.discard)
+        self.assertIn("by hand", plan.warning)
+        self.assertIn("-# my own change", plan.detail)
+        (self.root / "app/speed.py").write_text("# changed again\n")
+        self.assertRaisesRegex(clients.ApiError, "Preview it again", plan.steps[1].do)
+        (lab / "remote/lab-remote").write_text("#!/bin/sh\n")
+        self.save(self.public, "The part that runs as root")
+        self.assertRaisesRegex(jobs.Stop, "infra-update", upgrade.update, self.ctx, {})
+        (lab / "app/link.py").symlink_to("/etc/passwd")
+        self.save(self.public, "A link")
+        self.assertRaisesRegex(clients.ApiError, "not a normal file", upgrade.update, self.ctx, {})
+
+    def test_a_version_that_does_not_start_changes_nothing(self):
+        upgrade.try_out(self.root)
+        for file, text in (("app/jobs.py", "import nothing_like_this\n"), ("app/page.py", "raise SystemExit(3)\n"), ("mine/own.py", "import nothing_like_this\n")):
+            good = (self.root / file).read_text()
+            (self.root / file).write_text(text)
+            self.assertRaisesRegex(clients.ApiError, "nothing was changed", upgrade.try_out, self.root)
+            (self.root / file).write_text(good)
+
+
+class Addons(unittest.TestCase):
+    def test_they_add_and_a_broken_one_is_named(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(addons, "ROOT", pathlib.Path(d)), mock.patch.dict(addons.problems):
+            mine = pathlib.Path(d) / "mine"
+            mine.mkdir()
+            (mine / "a.py").write_text("COMMON = ['x']\nPARTS = {'house': lambda s, k, f: s}\nJOB_ICONS = {'x': 'box'}\n")
+            (mine / "b.py").write_text("1 / 0\n")
+            (mine / "test_a.py").write_text("raise SystemExit('a test is not an addition')\n")
+            (mine / "recipes.json").write_text('{"mine": {"about": "x"}}')
+            with mock.patch.object(addons.traceback, "print_exc"), mock.patch.object(addons, "MODULES", addons.load()):
+                self.assertEqual((addons.every("COMMON"), addons.merged("JOB_ICONS")), (["x"], {"x": "box"}))
+                self.assertEqual((live.shown("house", lambda *a: "page", 0, 0, 0), live.shown("server", lambda *a: "page", 0, 0, 0)), (0, "page"))
+                self.assertIn("mine/b.py could not be loaded (ZeroDivisionError", addons.problems["b.py"])
+            ctx = mock.Mock(root=pathlib.Path(d))
+            ctx.code.read = lambda f: {"dns": {"about": "names"}}
+            self.assertEqual([n for n, _ in rebuild.choices(ctx)], ["dns", "mine", "opnsense"])
 
 
 class Map(unittest.TestCase):
@@ -714,11 +844,12 @@ class Updates(unittest.TestCase):
 
     def test_one_that_does_not_answer_does_not_hide_the_others(self):
         ctx = self.ctx({"status": [self.DOWN]}, {"host-pending": "a\nb\n", "pending 104": "x\n"})
-        updates.look(ctx)
+        with mock.patch.object(upgrade, "row", return_value={"version": "2026-01-01"}):
+            updates.look(ctx)
         self.addCleanup((TMP / "state/updates.json").unlink)
         rows = {r["id"]: r for r in updates.read(TMP / "state")["rows"]}
         self.assertEqual({k: (r["version"], r["latest"], r["waiting"], r["error"]) for k, r in rows.items()},
-                         {"opnsense": ("", "", 0, "no answer"), "proxmox": ("9.2.3", "", 2, ""), "home_assistant": ("1", "2", 1, ""), "104": ("", "", 1, "")})
+                         {"opnsense": ("", "", 0, "no answer"), "proxmox": ("9.2.3", "", 2, ""), "home_assistant": ("1", "2", 1, ""), "104": ("", "", 1, ""), "page": ("2026-01-01", "", 0, "")})
 
     def test_an_app_and_its_packages(self):
         page = b'<a href="https://static.tp-link.com/upload/software/2026/a/Omada_Network_Application_v6.4.0.53_linux_x64_1.deb"><a href="https://static.tp-link.com/upload/software/2026/b/Omada_Network_Application_v6.10.0.1_linux_x64_2.deb">'
