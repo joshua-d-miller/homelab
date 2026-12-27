@@ -2,7 +2,7 @@
 
 Run: python3 -m unittest discover tests
 """
-import copy, datetime, http.client, http.server, json, os, pathlib, re, shutil, ssl, subprocess, sys, tempfile, threading, time, unittest
+import copy, datetime, http.client, http.server, json, os, pathlib, re, shutil, socket, ssl, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 TMP = pathlib.Path(tempfile.mkdtemp())
@@ -791,6 +791,16 @@ class Way(unittest.TestCase):
         self.assertEqual(self.way(self.name), (self.name, None))
         env = jobs.Code(TMP / "repo", TMP / "state", self.settings, {"proxmox_build_token": "x", "state_passphrase": "x"}).env("proxmox")
         self.assertEqual((env["PROXMOX_VE_ENDPOINT"], "SSL_CERT_FILE" in env), (self.name, "SSL_CERT_FILE" in os.environ))
+
+    def test_the_address_the_installer_wrote_down(self):
+        wrote = self.dir / "proxmox-direct"
+        self.addCleanup(wrote.unlink)
+        wrote.write_text("https://localhost:8006\n")  # not a name in this certificate
+        self.assertEqual(self.way("https://127.0.0.1:1"), ("https://127.0.0.1:1", None))
+        wrote.write_text("https://pve:8006\n")
+        real = socket.getaddrinfo
+        with mock.patch("socket.getaddrinfo", lambda host, *a, **k: real("127.0.0.1" if host == "pve" else host, *a, **k)):
+            self.assertEqual(self.way("https://127.0.0.1:1"), ("https://pve:8006", str(self.dir / "ca.pem")))
 
     def test_never_an_unknown_certificate(self):
         self.assertEqual(self.way("https://127.0.0.1:1", "other"), ("https://127.0.0.1:1", None))

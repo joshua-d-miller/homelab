@@ -19,8 +19,9 @@ _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedire
 
 
 def _trusting(ca):
-    """Accept only certificates from this authority. Older Proxmox ones lack a field that Python's strict mode wants; everything else is still checked."""
-    context = ssl.create_default_context(cafile=ca)
+    """Also accept certificates from this authority. Older Proxmox ones lack a field that Python's strict mode wants; everything else is still checked."""
+    context = ssl.create_default_context()
+    context.load_verify_locations(ca)
     context.verify_flags &= ~ssl.VERIFY_X509_STRICT
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, urllib.request.HTTPSHandler(context=context))
 
@@ -124,7 +125,7 @@ _way = {}  # name: (until when, what proxmox_way found)
 
 def proxmox_way(settings):
     """How to reach Proxmox: (address, certificate authority). By its name, or straight at its IP while Nginx Proxy Manager is gone."""
-    name, direct = settings["urls"]["proxmox"], f"https://{settings['proxmox_host']}:8006"
+    name = settings["urls"]["proxmox"]
     until, found = _way.get(name, (0, None))
     if until > time.monotonic():
         return found
@@ -135,8 +136,13 @@ def proxmox_way(settings):
         except ApiError as e:
             return getattr(e, "code", 0) == 401  # Proxmox itself, asking for a login
         return True
-    # When neither answers, the name stays, so the error is about the address people know.
-    found = (direct, PROXMOX_CA) if not answers(name, None) and os.path.exists(PROXMOX_CA) and answers(direct, PROXMOX_CA) else (name, None)
+    found = (name, None)
+    if not answers(name, None) and os.path.exists(PROXMOX_CA):
+        # The installer wrote down which address the host's certificate is good for: its IP, or a name that infra's hosts file ties to that IP.
+        wrote = os.path.join(os.path.dirname(PROXMOX_CA), "proxmox-direct")
+        direct = open(wrote).read().strip() if os.path.exists(wrote) else f"https://{settings['proxmox_host']}:8006"
+        if answers(direct, PROXMOX_CA):  # else the name stays, so the error is about the address people know
+            found = (direct, PROXMOX_CA)
     _way[name] = (time.monotonic() + 60, found)
     return found
 
