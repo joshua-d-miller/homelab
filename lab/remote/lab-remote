@@ -1,34 +1,101 @@
 #!/usr/bin/env python3
-"""The only commands the lab page may run on the Proxmox host. Everything else is refused.
-
-Installed as /usr/local/sbin/lab-remote by bootstrap/install.sh. The page's SSH key can start nothing but this.
-"""
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+#
+#   lab-remote
+#
+#   Version:   1.0.0
+#   Author:    Joshua Miller
+#   Created:   2026-12-26
+#   Updated:   2026-12-27
+#
+#   Purpose:   The only commands the lab page may run on the Proxmox host.
+#              Everything else is refused.
+#
+#   Runs as:   root, on the Proxmox host. bootstrap/install.sh installs it as
+#              /usr/local/sbin/lab-remote, and the page's SSH key can start
+#              nothing but this.
+#
+#   Usage:     ssh root@host "<command>". COMMANDS at the end lists them.
+#
+#   Returns:   0 on success. Non-zero with the reason if a command fails or is
+#              not allowed.
+#
+#   CHANGELOG
+#   | Version | Date       | Author        | Description                     |
+#   |---------|------------|---------------|---------------------------------|
+#   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
+#
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import json, os, re, subprocess, sys
 
-DNS, HOMEKIT, HOMEPAGE, SYNC, FIREWALL, OWN = "104", "105", "206", "204", "100", os.environ.get("LAB_CTID", "106")
+DNS, HOMEKIT, HOMEPAGE, SYNC, FIREWALL, OWN = (
+    "104",
+    "105",
+    "206",
+    "204",
+    "100",
+    os.environ.get("LAB_CTID", "106"),
+)
 POOL = "terraform"  # only containers built from the page are in it
 NAMES, SERVICES = "/etc/dns-sync/names.ini", "/opt/homepage/config/services.yaml"
 START, END = "# lab: start (written by the lab page, changes here are lost)", "# lab: end"
 MAC, IP, SNAP = r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", r"\d{1,3}(?:\.\d{1,3}){3}", "lab-update"
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------- ###
+### | run | ###
+### ------- ###
+# Runs a command and returns what it prints. Stops when it fails.
 def run(*cmd, stdin=None, ok=(0,), env=None):
-    r = subprocess.run(cmd, input=stdin, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    r = subprocess.run(
+        cmd, input=stdin, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
     if r.returncode not in ok:
         sys.exit((r.stderr.strip() or r.stdout.strip() or f"{cmd[0]} failed")[-600:])
     return r.stdout
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | inside | ###
+### ---------- ###
+# Runs a command inside a container.
 def inside(ct, *cmd, **kw):
     # "pct exec" leaves out /usr/local, where hk-provision is.
-    return run("pct", "exec", ct, "--", "env", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", *cmd, **kw)
+    return run(
+        "pct",
+        "exec",
+        ct,
+        "--",
+        "env",
+        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        *cmd,
+        **kw,
+    )
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | write | ###
+### --------- ###
+# Replace a file whole, keeping its owner and mode, so nothing ever reads
+# half of it.
 def write(ct, path, text):
-    """Replace a file whole, keeping its owner and mode, so nothing ever reads half of it."""
-    inside(ct, "sh", "-c", 'set -e; t="$1.lab-new"; cat > "$t"; chown --reference="$1" "$t"; chmod --reference="$1" "$t"; mv "$t" "$1"', "sh", path, stdin=text)
+    inside(
+        ct,
+        "sh",
+        "-c",
+        'set -e; t="$1.lab-new"; cat > "$t"; chown --reference="$1" "$t"; chmod '
+        '--reference="$1" "$t"; mv "$t" "$1"',
+        "sh",
+        path,
+        stdin=text,
+    )
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | container | ###
+### ------------- ###
+# Only a container, and never the page's own.
 def container(ct):
     if ct == OWN:
         sys.exit("the page's own container can't be changed from the page")
@@ -36,16 +103,42 @@ def container(ct):
         sys.exit(f"{ct} is not a container")
     return ct
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | names | ###
+### --------- ###
+# Which line of names.ini holds which MAC address.
 def names(text):
-    return {i: m[1] for i, l in enumerate(text.splitlines()) if (m := re.match(rf"\s*({MAC})\s*=", l.lower()))}
+    return {
+        i: m[1]
+        for i, l in enumerate(text.splitlines())
+        if (m := re.match(rf"\s*({MAC})\s*=", l.lower()))
+    }
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | name_get | ###
+### ------------ ###
+# Prints the line of one device.
 def name_get(mac):
     text = inside(DNS, "cat", NAMES)
-    print(next((text.splitlines()[i].split("#")[0].strip() for i, m in names(text).items() if m == mac), ""))
+    print(
+        next(
+            (
+                text.splitlines()[i].split("#")[0].strip()
+                for i, m in names(text).items()
+                if m == mac
+            ),
+            "",
+        )
+    )
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------------- ###
+### | change_name | ###
+### --------------- ###
+# Replaces, adds or removes the line of one device, and starts both name
+# syncs.
 def change_name(mac, line):
     text = inside(DNS, "cat", NAMES)
     lines, mine = text.splitlines(), [i for i, m in names(text).items() if m == mac]
@@ -56,9 +149,21 @@ def change_name(mac, line):
     drop = mine[1:] if line else mine
     write(DNS, NAMES, "\n".join(l for i, l in enumerate(lines) if i not in drop) + "\n")
     # Both also run on their own timers, so a slow one is not a failure here.
-    inside(DNS, "systemctl", "start", "--no-block", "dns-sync.service", "omada-names.service", ok=range(256))
+    inside(
+        DNS,
+        "systemctl",
+        "start",
+        "--no-block",
+        "dns-sync.service",
+        "omada-names.service",
+        ok=range(256),
+    )
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | name_set | ###
+### ------------ ###
+# Saves a line that comes in, if it is a proper names.ini line.
 def name_set():
     line = sys.stdin.readline(300).strip()
     m = re.fullmatch(rf"({MAC}) = [^=;#|\x00-\x1f]+ \| [^=;#|\x00-\x1f]+( ; [A-Za-z0-9.-]+)?", line)
@@ -66,118 +171,296 @@ def name_set():
         sys.exit("that is not a names.ini line")
     change_name(m[1], line)
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | tiles | ###
+### --------- ###
+# Writes the published sites into Homepage's services, between the two
+# markers.
 def tiles(domain):
     out, quoted = [], r'"(?:[^"\\\x00-\x1f]|\\["\\/bfnrt]|\\u[0-9a-f]{4})*"'
     for line in sys.stdin.read(100000).splitlines():
         m = re.fullmatch(rf'"([a-z0-9-]+)"\t({quoted})\t({quoted})', line)
         if not m:
             sys.exit("that is not a list of websites")
-        out += [f"    - {m[2]}:", f'        href: "https://{m[1]}.{domain}"', f"        description: {m[3]}"]
+        out += [
+            f"    - {m[2]}:",
+            f'        href: "https://{m[1]}.{domain}"',
+            f"        description: {m[3]}",
+        ]
     text = inside(HOMEPAGE, "cat", SERVICES)
     if text.count(START) != text.count(END) or text.count(START) > 1:
         sys.exit("the lab block in services.yaml is damaged; fix it by hand")
-    text = re.sub(rf"\n*{re.escape(START)}.*?{re.escape(END)}\n?", "\n", text, flags=re.S).rstrip("\n") + "\n"
+    text = (
+        re.sub(rf"\n*{re.escape(START)}.*?{re.escape(END)}\n?", "\n", text, flags=re.S).rstrip("\n")
+        + "\n"
+    )
     if out:
         text += "\n".join(["", START, "- Lab sites:", *out, END, ""])
     write(HOMEPAGE, SERVICES, text)
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | pending | ###
+### ----------- ###
+# Prints the Debian updates that wait in a container.
 def pending(ct):
     inside(container(ct), "apt-get", "update", "-qq")
     print("\n".join(l for l in inside(ct, "apt", "list", "--upgradable").splitlines() if "/" in l))
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | upgrade | ###
+### ----------- ###
+# Installs a container's Debian updates and restarts it.
 def upgrade(ct):
-    inside(container(ct), "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", "-qq", "-o", "Dpkg::Options::=--force-confold",
-           "--with-new-pkgs", "upgrade")
+    inside(
+        container(ct),
+        "env",
+        "DEBIAN_FRONTEND=noninteractive",
+        "apt-get",
+        "-y",
+        "-qq",
+        "-o",
+        "Dpkg::Options::=--force-confold",
+        "--with-new-pkgs",
+        "upgrade",
+    )
     run("pct", "reboot", ct)
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | built | ###
+### --------- ###
+# Only a container the page built. Others are refused.
 def built(ct):
-    """Only a container the page built. Others are refused."""
-    pool = next((g.get("pool") for g in json.loads(run("pvesh", "get", "/cluster/resources", "--type", "vm", "--output-format", "json")) if str(g["vmid"]) == container(ct)), None)
+    pool = next(
+        (
+            g.get("pool")
+            for g in json.loads(
+                run("pvesh", "get", "/cluster/resources", "--type", "vm", "--output-format", "json")
+            )
+            if str(g["vmid"]) == container(ct)
+        ),
+        None,
+    )
     if pool != POOL:
         sys.exit(f"{ct} was not built by the page")
     return ct
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | setup | ###
+### --------- ###
+# Brings a new container up to date and installs packages. Its clock follows
+# this host.
 def setup(ct, *packages):
     built(ct)
     # A new container needs a moment before its network is up.
-    inside(ct, "sh", "-c", "for i in $(seq 60); do getent hosts deb.debian.org >/dev/null && exit 0; sleep 1; done; echo 'it has no internet or DNS'; exit 1")
-    apt = ("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", "-qq", "-o", "Dpkg::Options::=--force-confold")
+    inside(
+        ct,
+        "sh",
+        "-c",
+        "for i in $(seq 60); do getent hosts deb.debian.org >/dev/null && exit 0; sleep 1; "
+        "done; echo 'it has no internet or DNS'; exit 1",
+    )
+    apt = (
+        "env",
+        "DEBIAN_FRONTEND=noninteractive",
+        "apt-get",
+        "-y",
+        "-qq",
+        "-o",
+        "Dpkg::Options::=--force-confold",
+    )
     inside(ct, "apt-get", "update", "-qq")
     inside(ct, *apt, "full-upgrade")
     inside(ct, *apt, "install", "ca-certificates", "curl", "tzdata", *packages)
-    zone = os.path.realpath("/etc/localtime").partition("zoneinfo/")[2]  # or everything set to run at night runs at another hour
+    # or everything set to run at night runs at another hour
+    zone = os.path.realpath("/etc/localtime").partition("zoneinfo/")[2]
     if zone:
         inside(ct, "ln", "-sfn", f"/usr/share/zoneinfo/{zone}", "/etc/localtime")
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | setup_docker | ###
+### ---------------- ###
+# Installs Docker in a new container and tries it out.
 def setup_docker(ct):
     setup(ct, "docker.io", "docker-cli", "docker-compose")
-    r = subprocess.run(["pct", "exec", ct, "--", "docker", "run", "--rm", "hello-world"], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    r = subprocess.run(
+        ["pct", "exec", ct, "--", "docker", "run", "--rm", "hello-world"],
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
     if "Hello from Docker!" not in r.stdout:
-        sys.exit("Docker is installed but can't start a container. Update Proxmox itself and try again. Docker said: " + r.stdout.strip()[-300:])
+        sys.exit(
+            "Docker is installed but can't start a container. Update Proxmox itself and try "
+            "again. Docker said: " + r.stdout.strip()[-300:]
+        )
     inside(ct, "docker", "image", "rm", "hello-world")
-    print("Docker works: " + inside(ct, "docker", "compose", "version", "--short").strip() + " is its Compose version")
+    print(
+        "Docker works: "
+        + inside(ct, "docker", "compose", "version", "--short").strip()
+        + " is its Compose version"
+    )
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | recipe | ###
+### ---------- ###
+# One step of a recipe from rebuild/. It runs inside the new container and
+# nowhere else.
 def recipe(ct, *step):
-    """One step of a recipe from rebuild/. It runs inside the new container and nowhere else."""
-    print(inside(built(ct), "bash", "-c", sys.stdin.read(100000), "recipe", *(s for s in step if s)), end="")
+    print(
+        inside(built(ct), "bash", "-c", sys.stdin.read(100000), "recipe", *(s for s in step if s)),
+        end="",
+    )
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | stream | ###
+### ---------- ###
+# What one container prints goes into a command in another, without touching
+# this host's disk.
 def stream(source, ct, *cmd):
-    """What one container prints goes into a command in another, without touching this host's disk."""
     out = subprocess.Popen(source, stdout=subprocess.PIPE)
-    r = subprocess.run(["pct", "exec", ct, "--", *cmd], stdin=out.stdout, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    r = subprocess.run(
+        ["pct", "exec", ct, "--", *cmd],
+        stdin=out.stdout,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
     out.stdout.close()
     if out.wait() or r.returncode:
         sys.exit(f"the copy did not arrive whole. {r.stderr.strip()[-300:]}")
     return r.stdout
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | source | ###
+### ---------- ###
+# The full copy of a private repository that a recipe builds from.
 def source(ct, name):
-    """The full copy of a private repository that a recipe builds from."""
-    newest = 'for f in "/var/lib/lab/data/$1.bundle" "/opt/homelab-private/local/$1.bundle"; do [ ! -e "$f" ] || exec cat "$f"; done; exit 1'
-    stream(["pct", "exec", OWN, "--", "sh", "-c", newest, "find", name], built(ct), "sh", "-c", 'cat > "/root/$1.bundle"', "sh", name)
+    newest = (
+        'for f in "/var/lib/lab/data/$1.bundle" "/opt/homelab-private/local/$1.bundle"; do '
+        '[ ! -e "$f" ] || exec cat "$f"; done; exit 1'
+    )
+    stream(
+        ["pct", "exec", OWN, "--", "sh", "-c", newest, "find", name],
+        built(ct),
+        "sh",
+        "-c",
+        'cat > "/root/$1.bundle"',
+        "sh",
+        name,
+    )
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | restore | ###
+### ----------- ###
+# Unpack what infra-backup kept. Only the page's own container can read it,
+# so it is opened there and streamed over.
 def restore(ct, name):
-    """Unpack what infra-backup kept. Only the page's own container can read it, so it is opened there and streamed over."""
     built(ct)
-    opened = 'set -o pipefail; openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "/var/lib/lab/data/$1.tgz.enc" -pass file:<(python3 -Ic "import json; print(json.load(open(\'/etc/lab/secrets.json\'))[\'state_passphrase\'])")'
-    files = stream(["pct", "exec", OWN, "--", "bash", "-c", opened, "open", name], ct, "tar", "-C", "/", "-xzpvf", "-")
-    big = f"/srv/syncthing/InfraBackup/{name}"  # what is too big for the encrypted part is kept next to it
+    opened = (
+        'set -o pipefail; openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in '
+        '"/var/lib/lab/data/$1.tgz.enc" -pass file:<(python3 -Ic "import json; '
+        'print(json.load(open(\'/etc/lab/secrets.json\'))[\'state_passphrase\'])")'
+    )
+    files = stream(
+        ["pct", "exec", OWN, "--", "bash", "-c", opened, "open", name],
+        ct,
+        "tar",
+        "-C",
+        "/",
+        "-xzpvf",
+        "-",
+    )
+    # what is too big for the encrypted part is kept next to it
+    big = f"/srv/syncthing/InfraBackup/{name}"
     if subprocess.run(["pct", "exec", SYNC, "--", "test", "-d", big]).returncode == 0:
-        files += stream(["pct", "exec", SYNC, "--", "tar", "-C", big, "--owner=0", "--group=0", "-cf", "-", "."], ct, "tar", "-C", "/", "--no-overwrite-dir", "-xvf", "-")
+        files += stream(
+            [
+                "pct",
+                "exec",
+                SYNC,
+                "--",
+                "tar",
+                "-C",
+                big,
+                "--owner=0",
+                "--group=0",
+                "-cf",
+                "-",
+                ".",
+            ],
+            ct,
+            "tar",
+            "-C",
+            "/",
+            "--no-overwrite-dir",
+            "-xvf",
+            "-",
+        )
     print(f"{sum(not l.endswith('/') for l in files.splitlines())} files")
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | contents | ###
+### ------------ ###
+# What was added to a container: packages, services and files, by name only.
 def contents(ct):
-    """What was added to a container: packages, services and files, by name only."""
-    print(inside(container(ct), "sh", "-c", """apt-mark showmanual | sed 's/^/packages\t/'
+    print(
+        inside(
+            container(ct),
+            "sh",
+            "-c",
+            """apt-mark showmanual | sed 's/^/packages\t/'
 systemctl list-unit-files --state=enabled --no-legend | awk '{print "services\t" $1}'
-find /etc/systemd/system /etc/cron.d /usr/local /opt /root /var/spool/cron -maxdepth 2 ! -type d ! -path '*/.*' ! -path '*.wants/*' 2>/dev/null | sed 's/^/files\t/'"""), end="")
+find /etc/systemd/system /etc/cron.d /usr/local /opt /root /var/spool/cron -maxdepth 2 ! -type d ! -path '*/.*' ! -path '*.wants/*' 2>/dev/null | sed 's/^/files\t/'""",
+        ),
+        end="",
+    )
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | tool | ###
+### -------- ###
+# Proxmox has one command for containers and one for VMs. The firewall is
+# the only VM the page may touch.
 def tool(ct):
-    """Proxmox has one command for containers and one for VMs. The firewall is the only VM the page may touch."""
     return "qm" if ct == FIREWALL else container(ct) and "pct"
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | has_snapshot | ###
+### ---------------- ###
+# Whether the page's snapshot exists.
 def has_snapshot(ct):
     return re.search(rf"\b{SNAP}\b", run(tool(ct), "listsnapshot", ct)) is not None
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | snapshot | ###
+### ------------ ###
+# Takes the page's snapshot.
 def snapshot(ct):
     if has_snapshot(ct):
-        sys.exit(f"{ct} still has a {SNAP} snapshot from an earlier update. Check that it works, then delete it in Proxmox")
+        sys.exit(
+            f"{ct} still has a {SNAP} snapshot from an earlier update. Check that it works, then "
+            "delete it in Proxmox"
+        )
     run(tool(ct), "snapshot", ct, SNAP, "--description", "Before an update from the lab page")
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | rollback | ###
+### ------------ ###
+# Goes back to the page's snapshot.
 def rollback(ct):
     if not has_snapshot(ct):
         print("there was no snapshot, so nothing to roll back")
@@ -189,65 +472,183 @@ def rollback(ct):
         run(cmd, "start", ct)
     run(cmd, "delsnapshot", ct, SNAP)
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------- ###
+### | app | ###
+### ------- ###
+# The installed version of an app from community-scripts.org, if it brought
+# its own update command.
 def app(ct, name):
-    """The installed version of an app from community-scripts.org, if it brought its own update command."""
-    print(inside(container(ct), "sh", "-c", 'test -x /usr/bin/update && cat "/root/.$1" 2>/dev/null || true', "sh", name), end="")
+    print(
+        inside(
+            container(ct),
+            "sh",
+            "-c",
+            'test -x /usr/bin/update && cat "/root/.$1" 2>/dev/null || true',
+            "sh",
+            name,
+        ),
+        end="",
+    )
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------------- ###
+### | app_update | ###
+### -------------- ###
+# The app's own update command, told not to ask anything. It stops by itself
+# when the disk is nearly full.
 def app_update(ct):
-    """The app's own update command, told not to ask anything. It stops by itself when the disk is nearly full."""
-    inside(container(ct), "env", "HOME=/root", "TERM=dumb", "PHS_SILENT=1", "bash", "/usr/bin/update", stdin="")
+    inside(
+        container(ct),
+        "env",
+        "HOME=/root",
+        "TERM=dumb",
+        "PHS_SILENT=1",
+        "bash",
+        "/usr/bin/update",
+        stdin="",
+    )
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | host_pending | ###
+### ---------------- ###
+# Prints the updates that wait on this host.
 def host_pending():
     run("apt-get", "update", "-qq")
     plan = run("apt-get", "-s", "dist-upgrade")
     if re.search(r"^Remv (proxmox-ve|pve-manager|qemu-server) ", plan, re.M):
-        sys.exit("this update would remove Proxmox itself, so its package sources are wrong. Check them in Proxmox, under Updates → Repositories")
+        sys.exit(
+            "this update would remove Proxmox itself, so its package sources are wrong. Check "
+            "them in Proxmox, under Updates → Repositories"
+        )
     print("\n".join(l[5:] for l in plan.splitlines() if l.startswith("Inst ")))
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | host_upgrade | ###
+### ---------------- ###
+# Installs the updates on this host. Restarts nothing.
 def host_upgrade():
     # In its own unit, so it finishes even when the network or this login drops halfway.
-    run("systemd-run", "--unit=lab-host-upgrade", "--collect", "--wait", "--quiet", "--setenv=DEBIAN_FRONTEND=noninteractive",
-        "apt-get", "-y", "-qq", "-o", "Dpkg::Options::=--force-confold", "dist-upgrade")
-    newest = run("sh", "-c", "ls /boot/vmlinuz-* | sort -V | tail -1").strip().removeprefix("/boot/vmlinuz-")
-    print("Installed" + ("" if os.uname().release == newest else ". There is a new kernel: restart Proxmox when nobody minds, because everything goes down with it"))
+    run(
+        "systemd-run",
+        "--unit=lab-host-upgrade",
+        "--collect",
+        "--wait",
+        "--quiet",
+        "--setenv=DEBIAN_FRONTEND=noninteractive",
+        "apt-get",
+        "-y",
+        "-qq",
+        "-o",
+        "Dpkg::Options::=--force-confold",
+        "dist-upgrade",
+    )
+    newest = (
+        run("sh", "-c", "ls /boot/vmlinuz-* | sort -V | tail -1")
+        .strip()
+        .removeprefix("/boot/vmlinuz-")
+    )
+    print(
+        "Installed"
+        + (
+            ""
+            if os.uname().release == newest
+            else ". There is a new kernel: restart Proxmox when nobody minds, because "
+            "everything goes down with it"
+        )
+    )
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | opnsense | ###
+### ------------ ###
+# Runs one step of rebuild/opnsense.py.
 def opnsense(step, mode):
-    print(run("/usr/local/lib/lab/opnsense.py", step, mode, env={**os.environ, "CTID": OWN}), end="")
+    print(
+        run("/usr/local/lib/lab/opnsense.py", step, mode, env={**os.environ, "CTID": OWN}), end=""
+    )
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------- ###
+### | add | ###
+### ------- ###
+# Puts a device in the homekit vault. Its code comes in through stdin, so it
+# is never on a command line.
 def add(last4):
     text = sys.stdin.read(400)
     if not re.fullmatch(r"\d{8}\n[^\n]{1,100}\n", text):
         sys.exit("a setup code has 8 digits")
     inside(HOMEKIT, "hk-provision", "add", last4, stdin=text)
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------------- ###
+### | backup_ages | ###
+### --------------- ###
+# Each folder under /srv/syncthing and when its newest file was written.
+# File names stay here.
 def backup_ages():
-    """Each folder under /srv/syncthing and when its newest file was written. File names stay here."""
-    print(inside(SYNC, "sh", "-c", 'for d in /srv/syncthing/*/; do [ -d "$d" ] || continue; t=$(find "$d" -name ".st*" -prune -o -type f -printf "%T@\n" | sort -n | tail -1); printf "%s\t%s\n" "$(basename "$d")" "${t%.*}"; done'), end="")
+    print(
+        inside(
+            SYNC,
+            "sh",
+            "-c",
+            'for d in /srv/syncthing/*/; do [ -d "$d" ] || continue; t=$(find "$d" -name ".st*" '
+            '-prune -o -type f -printf "%T@\n" | sort -n | tail -1); printf "%s\t%s\n" '
+            '"$(basename "$d")" "${t%.*}"; done',
+        ),
+        end="",
+    )
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | in_use | ###
+### ---------- ###
+# Prints whether an address is already taken.
 def in_use(ip):
-    print("yes" if subprocess.run(["ping", "-c", "2", "-W", "1", ip], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0 else "no")
-
+    print(
+        "yes"
+        if subprocess.run(
+            ["ping", "-c", "2", "-W", "1", ip], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        ).returncode
+        == 0
+        else "no"
+    )
 
 CT = r"(\d{3,6})"
 COMMANDS = {
-    rf"dns name-get ({MAC})": name_get, r"dns name-set": name_set, rf"dns name-remove ({MAC})": lambda m: change_name(m, ""),
-    r"homekit check": lambda: print(inside(HOMEKIT, "hk-provision", "sync", "--check", ok=(0, 1))), r"homekit pin": lambda: print(inside(HOMEKIT, "hk-provision", "pin")),
-    r"homekit sync": lambda: print(inside(HOMEKIT, "hk-provision", "sync")), r"homekit learn": lambda: print(inside(HOMEKIT, "hk-provision", "learn")),
-    r"homekit add ([0-9a-f]{4})": add, r"homekit name ([0-9a-f]{4})": lambda s: print(inside(HOMEKIT, "hk-provision", "name", s, sys.stdin.readline(200).strip())),
+    rf"dns name-get ({MAC})": name_get,
+    r"dns name-set": name_set,
+    rf"dns name-remove ({MAC})": lambda m: change_name(m, ""),
+    r"homekit check": lambda: print(inside(HOMEKIT, "hk-provision", "sync", "--check", ok=(0, 1))),
+    r"homekit pin": lambda: print(inside(HOMEKIT, "hk-provision", "pin")),
+    r"homekit sync": lambda: print(inside(HOMEKIT, "hk-provision", "sync")),
+    r"homekit learn": lambda: print(inside(HOMEKIT, "hk-provision", "learn")),
+    r"homekit add ([0-9a-f]{4})": add,
+    r"homekit name ([0-9a-f]{4})": lambda s: print(
+        inside(HOMEKIT, "hk-provision", "name", s, sys.stdin.readline(200).strip())
+    ),
     r"homepage tiles ([a-z0-9.-]+)": tiles,
-    rf"proxmox pending {CT}": pending, rf"proxmox snapshot {CT}": snapshot, rf"proxmox upgrade {CT}": upgrade, rf"proxmox setup-debian {CT}": setup, rf"proxmox setup-docker {CT}": setup_docker, rf"proxmox rollback {CT}": rollback,
-    rf"proxmox recipe {CT} (install|start|check|update|version)(?: (real|test))?": recipe, rf"proxmox source {CT} ([a-z0-9-]+)": source, rf"proxmox restore {CT} ([a-z0-9-]+)": restore, rf"proxmox contents {CT}": contents,
-    rf"proxmox keep {CT}": lambda c: run(tool(c), "delsnapshot", c, SNAP), rf"proxmox status {CT}": lambda c: print(run("pct", "status", container(c))),
-    rf"proxmox app {CT} ([a-z0-9-]+)": app, rf"proxmox app-update {CT}": app_update, r"proxmox host-pending": host_pending, r"proxmox host-upgrade": host_upgrade,
-    r"proxmox opnsense (new|check|delete) (real|test)": opnsense, rf"proxmox in-use ({IP})": in_use, r"sync ages": backup_ages,
+    rf"proxmox pending {CT}": pending,
+    rf"proxmox snapshot {CT}": snapshot,
+    rf"proxmox upgrade {CT}": upgrade,
+    rf"proxmox setup-debian {CT}": setup,
+    rf"proxmox setup-docker {CT}": setup_docker,
+    rf"proxmox rollback {CT}": rollback,
+    rf"proxmox recipe {CT} (install|start|check|update|version)(?: (real|test))?": recipe,
+    rf"proxmox source {CT} ([a-z0-9-]+)": source,
+    rf"proxmox restore {CT} ([a-z0-9-]+)": restore,
+    rf"proxmox contents {CT}": contents,
+    rf"proxmox keep {CT}": lambda c: run(tool(c), "delsnapshot", c, SNAP),
+    rf"proxmox status {CT}": lambda c: print(run("pct", "status", container(c))),
+    rf"proxmox app {CT} ([a-z0-9-]+)": app,
+    rf"proxmox app-update {CT}": app_update,
+    r"proxmox host-pending": host_pending,
+    r"proxmox host-upgrade": host_upgrade,
+    r"proxmox opnsense (new|check|delete) (real|test)": opnsense,
+    rf"proxmox in-use ({IP})": in_use,
+    r"sync ages": backup_ages,
 }
 
 if __name__ == "__main__":

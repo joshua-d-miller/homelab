@@ -1,47 +1,88 @@
-"""Keeps this page's own code up to date from its public repository. What is local (local/ and the files in bootstrap/local.txt) stays."""
-import fnmatch, hashlib, http.client, os, pathlib, shutil, socket, subprocess, sys, tempfile, time
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+#
+#   upgrade.py
+#
+#   Version:   1.0.0
+#   Author:    Joshua Miller
+#   Created:   2026-12-27
+#   Updated:   2026-12-27
+#
+#   Purpose:   Keeps this page's own code up to date from its public
+#              repository. What is local (local/ and the files in
+#              bootstrap/local.txt) stays.
+#
+#   CHANGELOG
+#   | Version | Date       | Author        | Description                     |
+#   |---------|------------|---------------|---------------------------------|
+#   | 1.0.0   | 2026-12-27 | Joshua Miller | First version.                  |
+#
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+import fnmatch, hashlib, http.client, os, pathlib, shutil, socket, subprocess, sys
+import tempfile, time
 
 from clients import ApiError
 from jobkit import Job, Plan, Step, Stop
 
 SOURCE = {"repo": "https://github.com/joshua-d-miller/homelab", "branch": "main", "folder": "lab"}
 TITLE = "Update this page"
-# These run as root, on the Proxmox host or in the container. The page can't change them, and shouldn't be able to.
+# These run as root, on the Proxmox host or in the container. The page can't change
+# them, and shouldn't be able to.
 ROOTS = ("bootstrap/*", "remote/*", "rebuild/opnsense.py", "*/versions.tf")
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------- ###
+### | git | ###
+### ------- ###
+# Runs git in a folder. Returns what it prints.
 def git(folder, *args):
     r = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, timeout=300)
     if r.returncode:
         raise ApiError(f"git stopped: {r.stderr.decode(errors='replace').strip()[-300:]}")
     return r.stdout
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | matches | ###
+### ----------- ###
+# Whether a path is one of the patterns, or inside one.
 def matches(path, patterns):
     return any(fnmatch.fnmatch(path, p) or path.startswith(p + "/") for p in patterns)
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | local | ###
+### --------- ###
+# The patterns of what is local: the folder local/ and the lines in
+# bootstrap/local.txt.
 def local(root):
     lines = (root / "bootstrap/local.txt").read_text().splitlines()
     return ["local", *(l.removeprefix("./") for l in lines if l.startswith("./"))]
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | fetch | ###
+### --------- ###
+# The newest code, in a repository of its own next to the page's.
 def fetch(ctx):
-    """The newest code, in a repository of its own next to the page's."""
     s = {**SOURCE, **ctx.settings.get("code", {})}
     found = git(ctx.state, "ls-remote", s["repo"], f"refs/heads/{s['branch']}").decode().split()
     if not found:
         raise ApiError(f"{s['repo']} has no branch {s['branch']}")
-    kind = "sha256" if len(found[0]) == 64 else "sha1"  # git has two formats, and can't fetch from one into the other
+    # git has two formats, and can't fetch from one into the other
+    kind = "sha256" if len(found[0]) == 64 else "sha1"
     repo = ctx.state / f"code-{kind}.git"
     if not repo.exists():
         subprocess.run(["git", "init", "-q", "--bare", f"--object-format={kind}", repo], check=True)
     git(repo, "fetch", "-q", "--no-tags", s["repo"], f"+refs/heads/{s['branch']}:refs/heads/new")
     return repo, s["folder"], kind
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | files | ###
+### --------- ###
+# {path: (mode, blob)} of one version.
 def files(repo, commit, folder, keep):
-    """{path: (mode, blob)} of one version."""
     out = {}
     for row in git(repo, "ls-tree", "-rz", f"{commit}:{folder}").decode().split("\0")[:-1]:
         about, path = row.split("\t", 1)
@@ -51,13 +92,30 @@ def files(repo, commit, folder, keep):
         out[path] = (mode, blob)
     return {p: x for p, x in out.items() if not matches(p, keep)}
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | here | ###
+### -------- ###
+# {path: blob} of what this page runs now. Hashed here, because its own
+# repository can have the other format.
 def here(root, keep, kind="sha1"):
-    """{path: blob} of what this page runs now. Hashed here, because its own repository can have the other format."""
-    paths = [p for p in git(root, "ls-files", "-z").decode().split("\0")[:-1] if not matches(p, keep) and (root / p).is_file()]
-    return {p: hashlib.new(kind, b"blob %d\0" % len(data) + data).hexdigest() for p in paths for data in [(root / p).read_bytes()]}
+    paths = [
+        p
+        for p in git(root, "ls-files", "-z").decode().split("\0")[:-1]
+        if not matches(p, keep) and (root / p).is_file()
+    ]
+    return {
+        p: hashlib.new(kind, b"blob %d\0" % len(data) + data).hexdigest()
+        for p in paths
+        for data in [(root / p).read_bytes()]
+    }
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | compare | ###
+### ----------- ###
+# The public code next to the code here: what is different, and what the new
+# version no longer has.
 def compare(ctx):
     repo, folder, kind = fetch(ctx)
     try:
@@ -67,13 +125,23 @@ def compare(ctx):
     keep = local(ctx.root)
     new, now = files(repo, "new", folder, keep), here(ctx.root, keep, kind)
     # A list the new code brings, and this page never had. One you have is never replaced.
-    new.update({p: x for p, x in files(repo, "new", folder, ["local"]).items() if p not in new and not (ctx.root / p).exists()})
+    new.update(
+        {
+            p: x
+            for p, x in files(repo, "new", folder, ["local"]).items()
+            if p not in new and not (ctx.root / p).exists()
+        }
+    )
     differ = {p for p in new if now.get(p) != new[p][1]}
     return repo, folder, kind, keep, new, now, differ, set(now) - set(new)
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | version | ###
+### ----------- ###
+# Which commit this page runs, or "" when its files match none of the last
+# hundred.
 def version(repo, folder, keep, now):
-    """Which commit this page runs, or "" when its files match none of the last hundred."""
     for commit in git(repo, "log", "-100", "--format=%H", "new", "--", folder).decode().split():
         try:
             if {p: b for p, (_, b) in files(repo, commit, folder, keep).items()} == now:
@@ -82,32 +150,56 @@ def version(repo, folder, keep, now):
             pass
     return ""
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------- ###
+### | row | ###
+### ------- ###
+# This page in the list of versions.
 def row(ctx):
     repo, folder, _, keep, new, now, differ, gone = compare(ctx)
     date = lambda c: git(repo, "log", "-1", "--format=%cs", c, "--", folder).decode().strip()
     have = version(repo, folder, keep, now)
-    return {"version": date(have) if have else "", "latest": f"the version of {date('new')}" if differ or gone else ""}
+    return {
+        "version": date(have) if have else "",
+        "latest": f"the version of {date('new')}" if differ or gone else "",
+    }
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | try_out | ###
+### ----------- ###
+# Start a copy of the page from this folder, with nothing saved, and open
+# it.
 def try_out(root):
-    """Start a copy of the page from this folder, with nothing saved, and open it."""
-    with tempfile.TemporaryDirectory() as state, socket.socket() as s, tempfile.TemporaryFile("w+") as log:
+    with (
+        tempfile.TemporaryDirectory() as state,
+        socket.socket() as s,
+        tempfile.TemporaryFile("w+") as log,
+    ):
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
         s.close()
-        env = {**os.environ, "LAB_ROOT": str(root), "LAB_STATE": state, "LAB_LISTEN": f"127.0.0.1:{port}"}
+        env = {
+            **os.environ,
+            "LAB_ROOT": str(root),
+            "LAB_STATE": state,
+            "LAB_LISTEN": f"127.0.0.1:{port}",
+        }
         cli = [sys.executable, "-B", str(root / "app/cli.py")]
         r = subprocess.run([*cli, "jobs"], env=env, capture_output=True, text=True, timeout=60)
         if r.returncode:
-            raise ApiError(f"the new version does not start, so nothing was changed: {(r.stderr or r.stdout).strip()[-300:]}")
+            raise ApiError(
+                "the new version does not start, so nothing was changed: "
+                f"{(r.stderr or r.stdout).strip()[-300:]}"
+            )
         p = subprocess.Popen([*cli, "serve"], env=env, stdout=log, stderr=log)
         try:
             for _ in range(60):
                 try:
                     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
                     c.request("GET", "/", headers={"Host": "lab-try-out"})
-                    if c.getresponse().status in (200, 403):  # 403: it answers, but only by its own name
+                    # 403: it answers, but only by its own name
+                    if c.getresponse().status in (200, 403):
                         return
                     break
                 except OSError:
@@ -115,12 +207,19 @@ def try_out(root):
                         break
                     time.sleep(0.25)
             log.seek(0)
-            raise ApiError(f"the new version does not answer, so nothing was changed: {log.read().strip()[-300:]}")
+            raise ApiError(
+                "the new version does not answer, so nothing was changed: "
+                f"{log.read().strip()[-300:]}"
+            )
         finally:
             p.terminate()
             p.wait(20)
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | write | ###
+### --------- ###
+# Puts the new files in place, each one whole.
 def write(root, repo, new, differ, gone):
     for p in sorted(differ):
         mode, blob = new[p]
@@ -134,32 +233,63 @@ def write(root, repo, new, differ, gone):
     for p in gone:
         (root / p).unlink(missing_ok=True)
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | staged | ###
+### ---------- ###
+# A copy of this page with the change made to it.
 def staged(ctx, change):
-    """A copy of this page with the change made to it."""
     folder = tempfile.mkdtemp(prefix="lab-")
     copy = pathlib.Path(folder) / "copy"
-    shutil.copytree(ctx.root, copy, ignore=shutil.ignore_patterns(".git", ".terraform", "facts", "*.bundle"))
+    shutil.copytree(
+        ctx.root, copy, ignore=shutil.ignore_patterns(".git", ".terraform", "facts", "*.bundle")
+    )
     change(copy)
     return folder, copy
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | update | ###
+### ---------- ###
+# Job: updates this page's own code. Refuses when parts that run as root
+# changed: infra-update does those.
 def update(ctx, v):
     repo, folder, kind, keep, new, now, differ, gone = compare(ctx)
     if not differ and not gone:
         raise Stop("This page already runs the newest version")
     roots = sorted(p for p in differ | gone if matches(p, ROOTS))
     if roots:
-        raise Stop("This version also changes parts that run as root, and the page may not touch those. In the Proxmox shell, run: infra-update")
+        raise Stop(
+            "This version also changes parts that run as root, and the page may not touch "
+            "those. In the Proxmox shell, run: infra-update"
+        )
     have = version(repo, folder, keep, now)
-    news = git(repo, "log", "-30", "--format=%s", *([f"{have}..new"] if have else ["-5", "new"]), "--", folder).decode().splitlines()
+    news = (
+        git(
+            repo,
+            "log",
+            "-30",
+            "--format=%s",
+            *([f"{have}..new"] if have else ["-5", "new"]),
+            "--",
+            folder,
+        )
+        .decode()
+        .splitlines()
+    )
     work, copy = staged(ctx, lambda c: write(c, repo, new, differ, gone))
     names = sorted(differ | gone)
-    diff = subprocess.run(["git", "diff", "--no-index", "--no-color", "--", *(["old", "new"])], cwd=sides(work, ctx.root, copy, names), capture_output=True, text=True).stdout
+    diff = subprocess.run(
+        ["git", "diff", "--no-index", "--no-color", "--", *(["old", "new"])],
+        cwd=sides(work, ctx.root, copy, names),
+        capture_output=True,
+        text=True,
+    ).stdout
 
     def check():
         try_out(copy)
         return "a copy of the new version starts and answers"
+
     before = {p: (ctx.root / p).read_bytes() if (ctx.root / p).is_file() else None for p in names}
 
     def go():
@@ -167,14 +297,37 @@ def update(ctx, v):
             raise ApiError("the code here changed after the preview. Preview it again")
         write(ctx.root, repo, new, differ, gone)
         return f"{len(names)} file{'s' * (len(names) != 1)}"
-    return Plan([*news, f"Change {len(names)} file{'s' * (len(names) != 1)}. Your settings, lists, guides and additions stay"], [Step("Try the new version on a copy", check), Step("Switch to it", go, lambda: put(ctx.root, before))],
-                detail=diff, discard=lambda: shutil.rmtree(work, ignore_errors=True),
-                warning="" if have else "This page's code matches no version on GitHub exactly, so something may have been changed by hand here. The full plan shows what would be replaced. It stays in this page's own git history.",
-                after="The page restarts by itself in a few seconds. Reload it then. If something is wrong, run 'Go back to the version before'.")
 
+    return Plan(
+        [
+            *news,
+            f"Change {len(names)} file{'s' * (len(names) != 1)}. Your settings, lists, guides "
+            "and additions stay",
+        ],
+        [
+            Step("Try the new version on a copy", check),
+            Step("Switch to it", go, lambda: put(ctx.root, before)),
+        ],
+        detail=diff,
+        discard=lambda: shutil.rmtree(work, ignore_errors=True),
+        warning=(
+            ""
+            if have
+            else "This page's code matches no version on GitHub exactly, so something may have "
+            "been changed by hand here. The full plan shows what would be replaced. It "
+            "stays in this page's own git history."
+        ),
+        after="The page restarts by itself in a few seconds. Reload it then. If something is "
+        "wrong, run 'Go back to the version before'.",
+    )
 
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | sides | ###
+### --------- ###
+# Two small folders with only the files that change, so the diff has nothing
+# of yours in it.
 def sides(work, old, new, names):
-    """Two small folders with only the files that change, so the diff has nothing of yours in it."""
     for side, root in (("old", old), ("new", new)):
         (pathlib.Path(work) / side).mkdir()
         for p in names:
@@ -184,7 +337,11 @@ def sides(work, old, new, names):
                 shutil.copyfile(root / p, to)
     return work
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------- ###
+### | put | ###
+### ------- ###
+# Puts files back as they were before.
 def put(root, before):
     for p, data in before.items():
         if data is None:
@@ -195,24 +352,62 @@ def put(root, before):
             (root / p).write_bytes(data)
             os.chmod(root / p, mode)
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | go_back | ###
+### ----------- ###
+# Job: undoes the last update of this page.
 def go_back(ctx, v):
     last = git(ctx.root, "log", "-1", "--format=%H", f"--grep=^{TITLE}$").decode().strip()
     if not last:
         raise Stop("This page has not updated itself yet")
     keep = local(ctx.root)
-    names = [p for p in git(ctx.root, "diff", "--name-only", "-z", f"{last}~1", last).decode().split("\0")[:-1] if not matches(p, keep)]
-    listed = set(git(ctx.root, "ls-tree", "-r", "--name-only", "-z", f"{last}~1").decode().split("\0"))
+    names = [
+        p
+        for p in git(ctx.root, "diff", "--name-only", "-z", f"{last}~1", last)
+        .decode()
+        .split("\0")[:-1]
+        if not matches(p, keep)
+    ]
+    listed = set(
+        git(ctx.root, "ls-tree", "-r", "--name-only", "-z", f"{last}~1").decode().split("\0")
+    )
     before = {p: git(ctx.root, "show", f"{last}~1:{p}") if p in listed else None for p in names}
-    if all(((ctx.root / p).read_bytes() if (ctx.root / p).is_file() else None) == data for p, data in before.items()):
+    if all(
+        ((ctx.root / p).read_bytes() if (ctx.root / p).is_file() else None) == data
+        for p, data in before.items()
+    ):
         raise Stop("This page already went back from its last update")
     work, copy = staged(ctx, lambda c: put(c, before))
     current = {p: (ctx.root / p).read_bytes() if (ctx.root / p).is_file() else None for p in names}
     when = git(ctx.root, "log", "-1", "--format=%cs", last).decode().strip()
-    return Plan([f"Put back the code from before the update of {when}: {len(names)} file{'s' * (len(names) != 1)}", "Your settings, lists, guides and additions stay"],
-                [Step("Try it on a copy", lambda: try_out(copy)), Step("Switch to it", lambda: put(ctx.root, before), lambda: put(ctx.root, current))],
-                discard=lambda: shutil.rmtree(work, ignore_errors=True), after="The page restarts by itself in a few seconds. Reload it then.")
+    return Plan(
+        [
+            f"Put back the code from before the update of {when}: {len(names)} "
+            f"file{'s' * (len(names) != 1)}",
+            "Your settings, lists, guides and additions stay",
+        ],
+        [
+            Step("Try it on a copy", lambda: try_out(copy)),
+            Step("Switch to it", lambda: put(ctx.root, before), lambda: put(ctx.root, current)),
+        ],
+        discard=lambda: shutil.rmtree(work, ignore_errors=True),
+        after="The page restarts by itself in a few seconds. Reload it then.",
+    )
 
-
-JOBS = [Job("update-page", TITLE, "This page", "Gets the newest code, tries it on a copy, then switches.", update),
-        Job("go-back", "Go back to the version before", "This page", "Undoes this page's last update.", go_back)]
+JOBS = [
+    Job(
+        "update-page",
+        TITLE,
+        "This page",
+        "Gets the newest code, tries it on a copy, then switches.",
+        update,
+    ),
+    Job(
+        "go-back",
+        "Go back to the version before",
+        "This page",
+        "Undoes this page's last update.",
+        go_back,
+    ),
+]

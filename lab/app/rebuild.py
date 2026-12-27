@@ -1,4 +1,23 @@
-"""Rebuild a container, or the firewall, from git: the recipe in rebuild/, plus the data its nightly backup kept. Tried on a copy for as long as the real one exists."""
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+#
+#   rebuild.py
+#
+#   Version:   1.0.0
+#   Author:    Joshua Miller
+#   Created:   2026-12-27
+#   Updated:   2026-12-27
+#
+#   Purpose:   Rebuilds a container, or the firewall, from git: the recipe in
+#              rebuild/, plus the data its nightly backup kept. It is tried on
+#              a copy for as long as the real one exists.
+#
+#   CHANGELOG
+#   | Version | Date       | Author        | Description                     |
+#   |---------|------------|---------------|---------------------------------|
+#   | 1.0.0   | 2026-12-27 | Joshua Miller | First version.                  |
+#
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import datetime, json
 
 import addons, containers
@@ -6,46 +25,105 @@ from jobkit import Field, Job, Plan, Step, Stop
 
 RECIPES = "rebuild/recipes.json"
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | recipes | ###
+### ----------- ###
+# Every recipe: the public ones and your own.
 def recipes(ctx):
     return {**ctx.code.read(RECIPES), **addons.recipes(ctx.root)}
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | choices | ###
+### ----------- ###
+# What can be rebuilt.
 def choices(ctx):
-    return [(n, f"{n}: {r['about']}") for n, r in recipes(ctx).items()] + [("opnsense", "opnsense: the firewall, from its last saved settings")]
+    return [(n, f"{n}: {r['about']}") for n, r in recipes(ctx).items()] + [
+        ("opnsense", "opnsense: the firewall, from its last saved settings")
+    ]
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | extras | ###
+### ---------- ###
+# What the real container has and the rebuilt one lacks. These are the
+# things the recipe forgot.
 def extras(real, copy):
-    """What the real container has and the rebuilt one lacks. These are the things the recipe forgot."""
     more = {}
-    for kind, name in sorted({tuple(l.split("\t", 1)) for l in real.splitlines() if "\t" in l} - {tuple(l.split("\t", 1)) for l in copy.splitlines() if "\t" in l}):
+    for kind, name in sorted(
+        {tuple(l.split("\t", 1)) for l in real.splitlines() if "\t" in l}
+        - {tuple(l.split("\t", 1)) for l in copy.splitlines() if "\t" in l}
+    ):
         more.setdefault(kind, []).append(name)
     return "; ".join(f"{kind}: {', '.join(names)}" for kind, names in more.items())
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | firewall | ###
+### ------------ ###
+# OPNsense is a VM, and must be possible without this page.
+# rebuild/opnsense.py on the host does the work.
 def firewall(ctx):
-    """OPNsense is a VM, and must be possible without this page. rebuild/opnsense.py on the host does the work."""
-    vm, data = json.loads((ctx.root / "rebuild/opnsense.json").read_text()), ctx.state / "data/opnsense.tgz.enc"
+    vm, data = (
+        json.loads((ctx.root / "rebuild/opnsense.json").read_text()),
+        ctx.state / "data/opnsense.tgz.enc",
+    )
     if not data.exists():
-        raise Stop("There is no copy of OPNsense's settings yet. It is made every night at 1:30. To make one now, run infra-backup on the Proxmox host")
+        raise Stop(
+            "There is no copy of OPNsense's settings yet. It is made every night at 1:30. To "
+            "make one now, run infra-backup on the Proxmox host"
+        )
     room = containers.Room(ctx, 2048)
     here = {g["vmid"]: g.get("name") for g in room.guests}
     real = vm["id"] not in here
     if not real and vm["test_id"] in here:
-        raise Stop(f"There is still a VM {vm['test_id']} from an earlier try. On the Proxmox host, run: /usr/local/lib/lab/opnsense.py delete test")
+        raise Stop(
+            f"There is still a VM {vm['test_id']} from an earlier try. On the Proxmox host, run: "
+            "/usr/local/lib/lab/opnsense.py delete test"
+        )
     mode, saved = "real" if real else "test", datetime.datetime.fromtimestamp(data.stat().st_mtime)
     ask = lambda step: ctx.remote.run("proxmox", f"opnsense {step} {mode}", timeout=3600).strip()
-    steps = [Step("Create it and load the settings", lambda: ask("new"), lambda: ask("delete")), Step("Check it works", lambda: ask("check"))]
-    lines = [f"OPNsense is gone, so this builds VM {vm['id']} again, with the same network cards" if real else f"OPNsense is running and stays as it is. This builds a copy as VM {vm['test_id']}, on a network that leads nowhere",
-             "Start from OPNsense's own image, for the version you run", f"Load its settings from {saved:%A %-d %B, %H:%M}",
-             "Check that it answers names and the internet works" if real else "Check that a pretend device gets an address from it, that it answers names, and that its page opens"]
+    steps = [
+        Step("Create it and load the settings", lambda: ask("new"), lambda: ask("delete")),
+        Step("Check it works", lambda: ask("check")),
+    ]
+    lines = [
+        (
+            f"OPNsense is gone, so this builds VM {vm['id']} again, with the same network cards"
+            if real
+            else "OPNsense is running and stays as it is. This builds a copy as VM "
+            f"{vm['test_id']}, on a network that leads nowhere"
+        ),
+        "Start from OPNsense's own image, for the version you run",
+        f"Load its settings from {saved:%A %-d %B, %H:%M}",
+        (
+            "Check that it answers names and the internet works"
+            if real
+            else "Check that a pretend device gets an address from it, that it answers names, "
+            "and that its page opens"
+        ),
+    ]
     if not real:
         steps.append(Step("Delete the copy", lambda: ask("delete") or None))
         lines.append("Delete the copy")
-    return Plan(lines, steps, after="It now updates itself and adds the plugins it had, such as FreeRADIUS. That takes about 15 minutes and can restart it once." if real else
-                "The rebuild works. Its plugins, such as FreeRADIUS, are only added to a real one, because the copy has no internet.")
+    return Plan(
+        lines,
+        steps,
+        after=(
+            "It now updates itself and adds the plugins it had, such as FreeRADIUS. That takes "
+            "about 15 minutes and can restart it once."
+            if real
+            else "The rebuild works. Its plugins, such as FreeRADIUS, are only added to a real "
+            "one, because the copy has no internet."
+        ),
+    )
 
-
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | rebuild | ###
+### ----------- ###
+# Job: builds a container from its recipe and puts the saved data back.
 def rebuild(ctx, v):
     name = v["container"]
     if name == "opnsense":
@@ -55,54 +133,142 @@ def rebuild(ctx, v):
     data = ctx.state / "data" / f"{name}.tgz.enc"
     kept = data.exists()
     if not kept and not recipe.get("starts_empty"):
-        raise Stop(f"There is no backup of {name}'s data yet. It is made every night at 1:30. To make one now, run infra-backup on the Proxmox host")
-    saved = datetime.datetime.fromtimestamp(data.stat().st_mtime) if kept else datetime.datetime.now()
+        raise Stop(
+            f"There is no backup of {name}'s data yet. It is made every night at 1:30. To make "
+            "one now, run infra-backup on the Proxmox host"
+        )
+    saved = (
+        datetime.datetime.fromtimestamp(data.stat().st_mtime) if kept else datetime.datetime.now()
+    )
     room = containers.Room(ctx, recipe["memory_mb"])
     here = {g["vmid"]: g.get("name") for g in room.guests}
     real = recipe["id"] not in here and name not in here.values()
     if not real and here.get(recipe["id"]) != name:
-        raise Stop(f"The recipe says {name} is number {recipe['id']}, but Proxmox disagrees. Correct rebuild/recipes.json")
+        raise Stop(
+            f"The recipe says {name} is number {recipe['id']}, but Proxmox disagrees. Correct "
+            "rebuild/recipes.json"
+        )
     new = name if real else name + "-test"
     if new in here.values():
-        raise Stop(f"There is still a {new} from an earlier try. Remove it with 'Delete a container' first")
+        raise Stop(
+            f"There is still a {new} from an earlier try. Remove it with 'Delete a container' first"
+        )
     if real:
         if ctx.remote.run("proxmox", f"in-use {recipe['address']}").strip() == "yes":
-            raise Stop(f"Something already answers at {recipe['address']}, the address of {name}. Stop that one first")
+            raise Stop(
+                f"Something already answers at {recipe['address']}, the address of {name}. Stop "
+                "that one first"
+            )
         number, address = recipe["id"], recipe["address"]
     else:
         number, address = room.number(), room.address()
     code = ctx.code.read(containers.FILE)
     row = room.row(number, address, recipe["cores"], recipe["memory_mb"], recipe["disk_gb"])
-    # Others the code knows but Proxmox lost come back empty, or OpenTofu would refuse to do only this one.
+    # Others the code knows but Proxmox lost come back empty, or OpenTofu would
+    # refuse to do only this one.
     lost = [n for n, c in code.items() if n != new and c["id"] not in here]
-    tf = ctx.code.plan("proxmox", {containers.FILE: {**code, new: row}}, {containers.address(n): "create" for n in (new, *lost)})
-    ask = lambda what, stdin="", timeout=600: ctx.remote.run("proxmox", what, stdin, timeout=timeout).strip()
+    tf = ctx.code.plan(
+        "proxmox",
+        {containers.FILE: {**code, new: row}},
+        {containers.address(n): "create" for n in (new, *lost)},
+    )
+    ask = lambda what, stdin="", timeout=600: ctx.remote.run(
+        "proxmox", what, stdin, timeout=timeout
+    ).strip()
 
     def check():
         said = ask(f"recipe {number} check", script)
         missing = "" if real else extras(ask(f"contents {recipe['id']}"), ask(f"contents {number}"))
-        return said + (f". Only the real one has: {missing}" if missing else "" if real else ". Nothing else is on the real one")
+        return said + (
+            f". Only the real one has: {missing}"
+            if missing
+            else "" if real else ". Nothing else is on the real one"
+        )
 
     def remove():
         left = {k: c for k, c in ctx.code.read(containers.FILE).items() if k != new}
-        ctx.code.plan("proxmox", {containers.FILE: left}, {containers.address(new): "delete"}).apply()
-    steps = [Step("Create it", tf.apply, tf.undo), Step("Install Debian's updates", lambda: ask(f"setup-debian {number}", timeout=1800) and None),
-             *([Step("Copy its source code in", lambda: ask(f"source {number} {name}") and None)] if recipe.get("source") else []),
-             Step("Follow the recipe", lambda: ask(f"recipe {number} install", script, 3600) and None),
-             *([Step("Put its data back", lambda: ask(f"restore {number} {name}", timeout=1800))] if kept else []),
-             Step("Start it", lambda: ask(f"recipe {number} start {'real' if real else 'test'}", script) and None), Step("Check it works", check)]
-    lines = [f"{name} is gone, so this builds it again as number {number} at {address}" if real else f"{name} is running and stays as it is. This builds a copy, {new}, as number {number} at {address}",
-             f"Follow the recipe in {file}" + (". It builds some of its parts from source, which can take 20 minutes" if name == "nginxproxymanager" else ""), f"Put back its data from {saved:%A %-d %B, %H:%M}" if kept else "Start it empty"]
+        ctx.code.plan(
+            "proxmox", {containers.FILE: left}, {containers.address(new): "delete"}
+        ).apply()
+
+    steps = [
+        Step("Create it", tf.apply, tf.undo),
+        Step(
+            "Install Debian's updates", lambda: ask(f"setup-debian {number}", timeout=1800) and None
+        ),
+        *(
+            [Step("Copy its source code in", lambda: ask(f"source {number} {name}") and None)]
+            if recipe.get("source")
+            else []
+        ),
+        Step("Follow the recipe", lambda: ask(f"recipe {number} install", script, 3600) and None),
+        *(
+            [Step("Put its data back", lambda: ask(f"restore {number} {name}", timeout=1800))]
+            if kept
+            else []
+        ),
+        Step(
+            "Start it",
+            lambda: ask(f"recipe {number} start {'real' if real else 'test'}", script) and None,
+        ),
+        Step("Check it works", check),
+    ]
+    lines = [
+        (
+            f"{name} is gone, so this builds it again as number {number} at {address}"
+            if real
+            else f"{name} is running and stays as it is. This builds a copy, {new}, as number "
+            f"{number} at {address}"
+        ),
+        f"Follow the recipe in {file}"
+        + (
+            ". It builds some of its parts from source, which can take 20 minutes"
+            if name == "nginxproxymanager"
+            else ""
+        ),
+        f"Put back its data from {saved:%A %-d %B, %H:%M}" if kept else "Start it empty",
+    ]
     if lost:
         lines.append("Also create again, but empty: " + ", ".join(lost))
     if not real:
         steps.append(Step("Delete the copy", remove))
-        lines += ["Check that the copy works, and list what the real one has that the copy lacks", "Delete the copy"]
+        lines += [
+            "Check that the copy works, and list what the real one has that the copy lacks",
+            "Delete the copy",
+        ]
     old = datetime.datetime.now() - saved > datetime.timedelta(days=2)
-    return Plan(lines, steps, detail=tf.text, discard=tf.discard, warning=f"There is no backup of {name}'s data, so it starts empty. That is right the first time." if not kept else
-                "Its data has not been backed up for more than two days. Check infra-backup on the Proxmox host." if old else "",
-                after="" if real else f"The recipe works. Before you trust it alone, look at what only the real {name} has. If something in that list matters, it belongs in the recipe. Keep the normal backup of {name} until then.")
+    return Plan(
+        lines,
+        steps,
+        detail=tf.text,
+        discard=tf.discard,
+        warning=(
+            f"There is no backup of {name}'s data, so it starts empty. That is right the first "
+            "time."
+            if not kept
+            else (
+                "Its data has not been backed up for more than two days. Check infra-backup on "
+                "the Proxmox host."
+                if old
+                else ""
+            )
+        ),
+        after=(
+            ""
+            if real
+            else "The recipe works. Before you trust it alone, look at what only the real "
+            f"{name} has. If something in that list matters, it belongs in the recipe. Keep "
+            f"the normal backup of {name} until then."
+        ),
+    )
 
-
-JOBS = [Job("rebuild-container", "Rebuild from git", "Containers", "Tries it on a copy. If the real one is gone, it builds that.", rebuild,
-            (Field("container", "What", kind="select", choices=choices),))]
+JOBS = [
+    Job(
+        "rebuild-container",
+        "Rebuild from git",
+        "Containers",
+        "Tries it on a copy. If the real one is gone, it builds that.",
+        rebuild,
+        (Field("container", "What", kind="select", choices=choices),),
+    )
+]

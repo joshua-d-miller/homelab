@@ -1,5 +1,24 @@
 #!/usr/bin/env python3
-"""Stand-in for Proxmox's pct, for tests only. Each container is a folder in $CTROOT. $CTROOT/fail holds a pattern of commands to fail."""
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+#
+#   pct
+#
+#   Version:   1.0.0
+#   Author:    Joshua Miller
+#   Created:   2026-12-26
+#   Updated:   2026-12-27
+#
+#   Purpose:   Stand-in for Proxmox's pct, for tests only. Each container is a
+#              folder in $CTROOT. $CTROOT/fail holds a pattern of commands to
+#              fail.
+#
+#   CHANGELOG
+#   | Version | Date       | Author        | Description                     |
+#   |---------|------------|---------------|---------------------------------|
+#   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
+#
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import os, pathlib, re, subprocess, sys
 
 root, args = pathlib.Path(os.environ["CTROOT"]), sys.argv[1:]
@@ -29,7 +48,7 @@ elif what in ("start", "reboot"):
 elif what == "stop":
     (home / "down").touch()
 elif what == "exec":
-    cmd = args[args.index("--") + 1:]
+    cmd = args[args.index("--") + 1 :]
     # Like Proxmox: programs in /usr/local are only found when the caller sets the path.
     wide = cmd[0] == "env" and cmd[1].startswith("PATH=") and "/usr/local/bin" in cmd[1]
     cmd = cmd[2:] if wide else cmd
@@ -38,7 +57,11 @@ elif what == "exec":
     if "upgrade" in cmd:
         (home / "data").write_text("updated")
     elif cmd[:2] == ["apt", "list"]:
-        print("Listing...\nlibssl3t64/stable-security 3.5.4-1 amd64 [upgradable from: 3.5.1-1]" if (home / "data").read_text() == "old" else "Listing...")
+        print(
+            "Listing...\nlibssl3t64/stable-security 3.5.4-1 amd64 [upgradable from: 3.5.1-1]"
+            if (home / "data").read_text() == "old"
+            else "Listing..."
+        )
     elif cmd[:2] == ["bash", "-c"]:  # a recipe
         sys.exit(subprocess.run(cmd).returncode)
     elif cmd[0] in ("apt-get", "systemctl", "ln") or "apt-get" in cmd or "getent" in line:
@@ -49,6 +72,13 @@ elif what == "exec":
         got = "" if sys.stdin.isatty() else sys.stdin.read() if cmd[1] == "add" else ""
         if got:
             (home / "vault").write_text(got)
-        print({"pin": "HASS Bridge: all 24 pinned\nnothing changed (add --apply to pin)", "sync": "0001: in Meross LAN"}.get(cmd[1], "ok"))
+        print(
+            {
+                "pin": "HASS Bridge: all 24 pinned\nnothing changed (add --apply to pin)",
+                "sync": "0001: in Meross LAN",
+            }.get(cmd[1], "ok")
+        )
     else:
-        sys.exit(subprocess.run([re.sub(r"^/(etc|opt)/", rf"{home}/\1/", c) for c in cmd]).returncode)
+        sys.exit(
+            subprocess.run([re.sub(r"^/(etc|opt)/", rf"{home}/\1/", c) for c in cmd]).returncode
+        )
