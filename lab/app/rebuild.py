@@ -81,11 +81,11 @@ def rebuild(ctx, v):
         left = {k: c for k, c in ctx.code.read(containers.FILE).items() if k != new}
         ctx.code.plan("proxmox", {containers.FILE: left}, {containers.address(new): "delete"}).apply()
     steps = [Step("Create it", tf.apply, tf.undo), Step("Install Debian's updates", lambda: ask(f"setup-debian {number}", timeout=1800) and None),
-             Step("Follow the recipe", lambda: ask(f"recipe {number} install", script, 1800) and None),
+             Step("Follow the recipe", lambda: ask(f"recipe {number} install", script, 3600) and None),
              Step("Put its data back", lambda: ask(f"restore {number} {name}")),
              Step("Start it", lambda: ask(f"recipe {number} start {'real' if real else 'test'}", script) and None), Step("Check it works", check)]
     lines = [f"{name} is gone, so this builds it again as number {number} at {address}" if real else f"{name} is running and stays as it is. This builds a copy, {new}, as number {number} at {address}",
-             f"Follow the recipe in rebuild/{name}.sh", f"Put back its data from {saved:%A %-d %B, %H:%M}"]
+             f"Follow the recipe in rebuild/{name}.sh" + (". It builds some of its parts from source, which can take 20 minutes" if name == "nginxproxymanager" else ""), f"Put back its data from {saved:%A %-d %B, %H:%M}"]
     if lost:
         lines.append("Also create again, but empty: " + ", ".join(lost))
     if not real:

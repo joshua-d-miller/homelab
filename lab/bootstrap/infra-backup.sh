@@ -15,7 +15,7 @@ FAILED=0
 data() {   # name, container ID, folders
     local name="$1" ct="$2"; shift 2
     # tar answers 1 when a file changed while it was read. The next night catches that one.
-    pct exec "$ct" -- bash -c 'for p; do [ ! -e "$p" ] || echo "${p#/}"; done | tar -C / -czf - -T - || [ $? = 1 ]' data "$@" | keep "$name"
+    pct exec "$ct" -- bash -c 'for p; do [ ! -e "$p" ] || echo "${p#/}"; done | tar -C / --exclude=data/logs --exclude=data/database.sqlite* -czf - -T - || [ $? = 1 ]' data "$@" | keep "$name"
 }
 keep() {   # name; encrypts what comes in
     pct exec "$CTID" -- runuser -u lab -- bash -c 'set -euo pipefail; umask 077
@@ -30,6 +30,12 @@ keep() {   # name; encrypts what comes in
 pct exec 104 -- rndc sync -clean >/dev/null 2>&1 || true
 data dns 104 /etc/bind /etc/default/named /etc/dns-sync /var/lib/bind /var/cache/bind /var/lib/dns-sync ||
     { echo "The data of dns (104) was not backed up. Yesterday's copy stays." >&2; FAILED=1; }
+# A whole copy of its database, because the live one can change while it is read. The logs stay out: they are hundreds of megabytes.
+{ pct exec 201 -- python3 -Ic 'import os, sqlite3
+os.umask(0o077); new = sqlite3.connect("/data/database.copy"); sqlite3.connect("file:/data/database.sqlite?mode=ro", uri=True).backup(new); new.close()' &&
+    data nginxproxymanager 201 /data /etc/letsencrypt; } ||
+    { echo "The data of nginxproxymanager (201) was not backed up. Yesterday's copy stays." >&2; FAILED=1; }
+pct exec 201 -- rm -f /data/database.copy || true
 pct exec "$CTID" -- runuser -u lab -- lab firewall-copy | keep opnsense ||
     { echo "OPNsense's settings were not backed up. Yesterday's copy stays." >&2; FAILED=1; }
 

@@ -260,6 +260,13 @@ class Containers(unittest.TestCase):
         kept = mock.Mock(state=TMP / "nothing", code=mock.Mock(read=lambda f: {"dns": {}}))
         self.assertRaisesRegex(jobs.Stop, "no backup", rebuild.rebuild, kept, {"container": "dns"})
 
+    def test_every_recipe_has_a_script_and_a_backup(self):
+        backup = (TMP / "repo/bootstrap/infra-backup.sh").read_text()
+        for name, r in json.loads((TMP / "repo" / rebuild.RECIPES).read_text()).items():
+            with self.subTest(name):
+                self.assertEqual(subprocess.run(["bash", "-n", TMP / f"repo/rebuild/{name}.sh"]).returncode, 0)
+                self.assertRegex(backup, rf"(?m)^ *data {name} {r['id']} /")
+
     def test_shell_link(self):
         g = {"id": 104, "name": "a&b", "kind": "LXC", "node": "pve", "running": True}
         self.assertIn(f'href="{SETTINGS["urls"]["proxmox"]}/?console=lxc&amp;xtermjs=1&amp;vmid=104&amp;vmname=a%26b&amp;node=pve&amp;cmd="', page.shell(g, SETTINGS))

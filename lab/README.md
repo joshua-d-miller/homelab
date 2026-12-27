@@ -166,6 +166,8 @@ Every night at 1:30 the Proxmox host copies the private repo, its history and th
 
 The same script keeps the data of each container that has a recipe in `rebuild/`, encrypted with the state passphrase. **Rebuild from git** follows the recipe and puts the data back. While the real container exists it works on a copy, checks it, lists what the copy lacks, and deletes it. When the real one is gone, it builds that. The example rebuilds [dns-sync](../dns) with BIND. If you don't run that, remove it from `rebuild/recipes.json` and `bootstrap/infra-backup.sh`.
 
+The proxy's recipe runs the installer from community-scripts.org, so it needs the internet and takes the newest version. Its logs are not backed up. The copy has the real sites and certificates, but no certbot, so it can't renew or revoke anything.
+
 To rebuild on a new Proxmox host, get the whole `InfraBackup` folder from Restic, copy it to the host and open a shell in it. OPNsense comes first, because without it there is no internet. Its image is in the same folder.
 
 ```sh
@@ -177,7 +179,16 @@ git clone homelab-private.bundle homelab-private
 cd homelab-private && RESTORE=../infra-backup.tgz bootstrap/install.sh
 ```
 
-Both ask for the state passphrase. If Proxmox lacks one of the two networks, the first command says what to make. Then run "Rebuild from git" for each container in the list. Restore the others from their Proxmox backups.
+Both ask for the state passphrase. If Proxmox lacks one of the two networks, the first command says what to make. Then the proxy, then DNS, on the host:
+
+```sh
+pct exec <infra ID> -- lab job rebuild-container container=nginxproxymanager
+pct exec <infra ID> -- lab job rebuild-container container=dns
+```
+
+Restore the containers without a recipe from their Proxmox backups.
+
+The page has no name until Nginx Proxy Manager is back, so use that command until then. `infra` needs neither: while Proxmox doesn't answer by its name, `infra` goes straight to `proxmox_host` in `config/settings.json`, port 8006, and checks its certificate. The installer picks the address that certificate is good for: the IP, or another name in it, tied to the IP in infra's `/etc/hosts`. After you change Proxmox's certificate, run the installer again. Once the name works again, it uses that. If the new host has another IP, change `proxmox_host` and the name first.
 
 ## Updates
 
