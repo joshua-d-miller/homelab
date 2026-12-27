@@ -1,5 +1,5 @@
 """Keeps this page's own code up to date from its public repository. What is local (local/ and the files in bootstrap/local.txt) stays."""
-import fnmatch, http.client, os, pathlib, shutil, socket, subprocess, sys, tempfile, time
+import fnmatch, hashlib, http.client, os, pathlib, shutil, socket, subprocess, sys, tempfile, time
 
 from clients import ApiError
 from jobkit import Job, Plan, Step, Stop
@@ -10,8 +10,8 @@ TITLE = "Update this page"
 ROOTS = ("bootstrap/*", "remote/*", "rebuild/opnsense.py", "*/versions.tf")
 
 
-def git(folder, *args, data=None):
-    r = subprocess.run(["git", "-C", str(folder), *args], input=data, capture_output=True, timeout=300)
+def git(folder, *args):
+    r = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, timeout=300)
     if r.returncode:
         raise ApiError(f"git stopped: {r.stderr.decode(errors='replace').strip()[-300:]}")
     return r.stdout
@@ -28,11 +28,16 @@ def local(root):
 
 def fetch(ctx):
     """The newest code, in a repository of its own next to the page's."""
-    s, repo = {**SOURCE, **ctx.settings.get("code", {})}, ctx.state / "code.git"
+    s = {**SOURCE, **ctx.settings.get("code", {})}
+    found = git(ctx.state, "ls-remote", s["repo"], f"refs/heads/{s['branch']}").decode().split()
+    if not found:
+        raise ApiError(f"{s['repo']} has no branch {s['branch']}")
+    kind = "sha256" if len(found[0]) == 64 else "sha1"  # git has two formats, and can't fetch from one into the other
+    repo = ctx.state / f"code-{kind}.git"
     if not repo.exists():
-        subprocess.run(["git", "init", "-q", "--bare", repo], check=True)
+        subprocess.run(["git", "init", "-q", "--bare", f"--object-format={kind}", repo], check=True)
     git(repo, "fetch", "-q", "--no-tags", s["repo"], f"+refs/heads/{s['branch']}:refs/heads/new")
-    return repo, s["folder"]
+    return repo, s["folder"], kind
 
 
 def files(repo, commit, folder, keep):
@@ -47,25 +52,24 @@ def files(repo, commit, folder, keep):
     return {p: x for p, x in out.items() if not matches(p, keep)}
 
 
-def here(root, keep):
-    """The same for what this page runs now."""
+def here(root, keep, kind="sha1"):
+    """{path: blob} of what this page runs now. Hashed here, because its own repository can have the other format."""
     paths = [p for p in git(root, "ls-files", "-z").decode().split("\0")[:-1] if not matches(p, keep) and (root / p).is_file()]
-    blobs = git(root, "hash-object", "--no-filters", "--stdin-paths", data="\n".join(paths).encode()).decode().split()
-    return dict(zip(paths, blobs))
+    return {p: hashlib.new(kind, b"blob %d\0" % len(data) + data).hexdigest() for p in paths for data in [(root / p).read_bytes()]}
 
 
 def compare(ctx):
-    repo, folder = fetch(ctx)
+    repo, folder, kind = fetch(ctx)
     try:
         git(repo, "cat-file", "-e", f"new:{folder}/app/upgrade.py")
     except ApiError:
         raise ApiError("the public code has no version yet that this page can update to") from None
     keep = local(ctx.root)
-    new, now = files(repo, "new", folder, keep), here(ctx.root, keep)
+    new, now = files(repo, "new", folder, keep), here(ctx.root, keep, kind)
     # A list the new code brings, and this page never had. One you have is never replaced.
     new.update({p: x for p, x in files(repo, "new", folder, ["local"]).items() if p not in new and not (ctx.root / p).exists()})
     differ = {p for p in new if now.get(p) != new[p][1]}
-    return repo, folder, keep, new, now, differ, set(now) - set(new)
+    return repo, folder, kind, keep, new, now, differ, set(now) - set(new)
 
 
 def version(repo, folder, keep, now):
@@ -80,7 +84,7 @@ def version(repo, folder, keep, now):
 
 
 def row(ctx):
-    repo, folder, keep, new, now, differ, gone = compare(ctx)
+    repo, folder, _, keep, new, now, differ, gone = compare(ctx)
     date = lambda c: git(repo, "log", "-1", "--format=%cs", c, "--", folder).decode().strip()
     have = version(repo, folder, keep, now)
     return {"version": date(have) if have else "", "latest": f"the version of {date('new')}" if differ or gone else ""}
@@ -141,7 +145,7 @@ def staged(ctx, change):
 
 
 def update(ctx, v):
-    repo, folder, keep, new, now, differ, gone = compare(ctx)
+    repo, folder, kind, keep, new, now, differ, gone = compare(ctx)
     if not differ and not gone:
         raise Stop("This page already runs the newest version")
     roots = sorted(p for p in differ | gone if matches(p, ROOTS))
@@ -159,7 +163,7 @@ def update(ctx, v):
     before = {p: (ctx.root / p).read_bytes() if (ctx.root / p).is_file() else None for p in names}
 
     def go():
-        if here(ctx.root, keep) != now:
+        if here(ctx.root, keep, kind) != now:
             raise ApiError("the code here changed after the preview. Preview it again")
         write(ctx.root, repo, new, differ, gone)
         return f"{len(names)} files"

@@ -485,6 +485,7 @@ class Live(unittest.TestCase):
 
 class Upgrade(unittest.TestCase):
     """The page's updater, against real git repositories."""
+    FORMAT = "sha1"
 
     def setUp(self):
         d = tempfile.TemporaryDirectory()
@@ -500,7 +501,7 @@ class Upgrade(unittest.TestCase):
         (self.root / "local").mkdir()
         (self.root / "local/own.py").write_text("COMMON = ['x']\n")
         for folder in (self.public, self.root):
-            self.git(folder, "init", "-q", "-b", "main")
+            self.git(folder, "init", "-q", "-b", "main", f"--object-format={self.FORMAT if folder == self.public else 'sha1'}")
             self.save(folder, "Start")
         self.ctx = mock.Mock(root=self.root, state=state, settings=json.loads((self.root / "config/settings.json").read_text()))
 
@@ -576,6 +577,10 @@ class Upgrade(unittest.TestCase):
             (self.root / file).write_text(text)
             self.assertRaisesRegex(clients.ApiError, "nothing was changed", upgrade.try_out, self.root)
             (self.root / file).write_text(good)
+
+
+class UpgradeFromTheOtherFormat(Upgrade):
+    FORMAT = "sha256"
 
 
 class Modules(unittest.TestCase):
