@@ -166,8 +166,8 @@ def update(ctx, v):
         if here(ctx.root, keep, kind) != now:
             raise ApiError("the code here changed after the preview. Preview it again")
         write(ctx.root, repo, new, differ, gone)
-        return f"{len(names)} files"
-    return Plan([*news, f"Change {len(names)} files. Your settings, lists, guides and additions stay"], [Step("Try the new version on a copy", check), Step("Switch to it", go, lambda: put(ctx.root, before))],
+        return f"{len(names)} file{'s' * (len(names) != 1)}"
+    return Plan([*news, f"Change {len(names)} file{'s' * (len(names) != 1)}. Your settings, lists, guides and additions stay"], [Step("Try the new version on a copy", check), Step("Switch to it", go, lambda: put(ctx.root, before))],
                 detail=diff, discard=lambda: shutil.rmtree(work, ignore_errors=True),
                 warning="" if have else "This page's code matches no version on GitHub exactly, so something may have been changed by hand here. The full plan shows what would be replaced. It stays in this page's own git history.",
                 after="The page restarts by itself in a few seconds. Reload it then. If something is wrong, run 'Go back to the version before'.")
@@ -209,7 +209,7 @@ def go_back(ctx, v):
     work, copy = staged(ctx, lambda c: put(c, before))
     current = {p: (ctx.root / p).read_bytes() if (ctx.root / p).is_file() else None for p in names}
     when = git(ctx.root, "log", "-1", "--format=%cs", last).decode().strip()
-    return Plan([f"Put back the code from before the update of {when}: {len(names)} files", "Your settings, lists, guides and additions stay"],
+    return Plan([f"Put back the code from before the update of {when}: {len(names)} file{'s' * (len(names) != 1)}", "Your settings, lists, guides and additions stay"],
                 [Step("Try it on a copy", lambda: try_out(copy)), Step("Switch to it", lambda: put(ctx.root, before), lambda: put(ctx.root, current))],
                 discard=lambda: shutil.rmtree(work, ignore_errors=True), after="The page restarts by itself in a few seconds. Reload it then.")
 

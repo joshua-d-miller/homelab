@@ -77,6 +77,44 @@
      ]
     }
    ]
+  },
+  {
+   "id": "how-files",
+   "group": "how",
+   "title": "How your files are stored",
+   "about": "What is public, what is local, and what an update touches.",
+   "jobs": [],
+   "parts": [
+    {
+     "title": "Two kinds of files",
+     "rows": [
+      [
+       "Public",
+       "The code, the same for everyone. It comes from GitHub, and an update replaces it."
+      ],
+      [
+       "Local",
+       "Your settings, lists, dashboards, roadmap and guides, and the folder `local/`. An update never touches them."
+      ],
+      [
+       "Logins",
+       "In neither. They are in `/etc/lab/secrets.json`, outside git and outside the backup."
+      ]
+     ]
+    },
+    {
+     "title": "Where they are",
+     "points": [
+      "Both kinds are in one git repository on your own server: `/opt/homelab-private` in the page's container. Nothing here sends it to GitHub.",
+      "`bootstrap/local.txt` lists which files are local.",
+      "The nightly backup keeps the repository with its whole history.",
+      "The Code tab shows the OpenTofu files, each marked Public or Local."
+     ]
+    },
+    {
+     "note": "Don't change a public file by hand: the next update replaces it. Put what is yours in `local/`."
+    }
+   ]
   }
  ],
  "facts": [

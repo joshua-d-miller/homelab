@@ -106,7 +106,7 @@ Create a wildcard certificate for your domain once in Nginx Proxy Manager, throu
 lab job publish-site name=lab title=Lab scheme=http host=10.0.10.21 port=8080
 ```
 
-Open it, sign in, and run **Jobs → Describe your network** to give the page a name and add your provider and modem to the map.
+Open it, sign in, and run **Jobs → Set up this page** to name it and turn on the [modules](#modules) you use. **Describe your network** adds your provider and modem to the map.
 
 Then, if you want to change firewall rules and lists (aliases) from the page, run **Jobs → Copy the firewall into the code** once. It changes nothing in OPNsense.
 
