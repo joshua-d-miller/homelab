@@ -21,6 +21,7 @@ class Plan:
     detail: str = ""      # the full OpenTofu plan or a diff
     after: str = ""       # what is left for the person to do
     discard: object = None
+    alone: bool = False   # if a step fails, put everything back without asking: the person may not be able to reach this page
     confirm: str = ""     # ask "does it still work?" afterwards. Without a yes, or if a step fails, it undoes itself
 
 
@@ -45,3 +46,23 @@ class Job:
     plan: object
     fields: tuple = ()
     hidden: bool = False  # started from the thing it changes, not from the list of jobs
+
+
+def snapshot(ctx, number):
+    """The first and the last step around an update. Going back only ever uses a snapshot this run took, never one it found."""
+    taken = []
+
+    def take():
+        ctx.remote.run("proxmox", f"snapshot {number}", timeout=600)
+        taken.append(number)
+
+    def back():
+        if taken:
+            ctx.remote.run("proxmox", f"rollback {number}", timeout=1200)
+
+    def drop():
+        try:
+            ctx.remote.run("proxmox", f"keep {number}", timeout=600)
+        except Exception as e:  # the update itself worked, so this is no reason to go back
+            return f"it is still there, so delete the snapshot 'lab-update' of {number} in Proxmox ({e})"
+    return Step("Take a snapshot", take, back), Step("Delete the snapshot", drop)

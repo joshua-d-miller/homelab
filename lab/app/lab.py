@@ -1,7 +1,7 @@
 """The lab: collects facts, runs the checks, runs jobs and keeps the git history."""
 import contextlib, datetime, fcntl, json, os, pathlib, secrets as random, subprocess, threading, time
 
-import collect, firewall, jobs, lists, roadmap, rules, speed, tailnet, wifi
+import collect, firewall, jobs, lists, roadmap, rules, speed, tailnet, updates, wifi
 from clients import ApiError, HomeAssistant
 
 ROOT = pathlib.Path(os.environ.get("LAB_ROOT") or pathlib.Path(__file__).resolve().parent.parent)
@@ -164,6 +164,9 @@ class Lab:
     def measure_later(self):
         threading.Thread(target=speed.measure, args=(STATE,), daemon=True).start()
 
+    def look_later(self):
+        threading.Thread(target=updates.look, args=(self.context(),), daemon=True).start()
+
     def check_hours(self, facts, settings):
         late = [d for d, a in load(ROOT / "opnsense/allowed.json", {}).items() if a["until"] and a["until"] < now() - 900]
         if late:
@@ -228,7 +231,7 @@ class Lab:
             try:
                 key, p = self.preview(job_id, values)
                 out = {"state": "ready", "key": key, "lines": p.lines, "steps": [{"label": s.label, "undo": bool(s.undo)} for s in p.steps],
-                       "warning": p.warning, "confirm": bool(p.confirm), "detail": p.detail[:200000]}
+                       "warning": p.warning, "confirm": bool(p.confirm), "alone": p.alone, "detail": p.detail[:200000]}
             except Busy as e:
                 out = {"state": "error", "error": str(e)}
             except Exception as e:
@@ -308,7 +311,7 @@ class Lab:
                     run["can_undo"] = any(s.undo for s, r in zip(plan.steps, run["steps"]) if r["state"] in ("done", "failed"))
                     self.save_run(run)
                     break
-            if plan.confirm and (end == "failed" or not self.confirmed(run, plan)):
+            if (end == "failed" and (plan.confirm or plan.alone)) or (plan.confirm and not self.confirmed(run, plan)):
                 run["error"] = run["error"] or "Nobody said it still works, so everything was put back"
                 end = "undo failed" if self.put_back(run, plan) else "undone"
                 if end == "undone":
@@ -356,6 +359,8 @@ class Lab:
         except Exception as e:
             run["after"] = (run["after"] + f" The checks could not run afterwards: {self.reason(e)}").strip()
             self.save_run(run)
+        if run["job"].startswith("update-"):
+            self.look_later()
 
     def undo(self, run_id):
         run, plan = self.run(run_id), self.undos.get(run_id)

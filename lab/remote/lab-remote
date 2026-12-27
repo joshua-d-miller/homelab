@@ -5,15 +5,15 @@ Installed as /usr/local/sbin/lab-remote by bootstrap/install.sh. The page's SSH 
 """
 import json, os, re, subprocess, sys
 
-DNS, HOMEKIT, HOMEPAGE, SYNC, OWN = "104", "105", "206", "204", os.environ.get("LAB_CTID", "106")
+DNS, HOMEKIT, HOMEPAGE, SYNC, FIREWALL, OWN = "104", "105", "206", "204", "100", os.environ.get("LAB_CTID", "106")
 POOL = "terraform"  # only containers built from the page are in it
 NAMES, SERVICES = "/etc/dns-sync/names.ini", "/opt/homepage/config/services.yaml"
 START, END = "# lab: start (written by the lab page, changes here are lost)", "# lab: end"
 MAC, IP, SNAP = r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}", r"\d{1,3}(?:\.\d{1,3}){3}", "lab-update"
 
 
-def run(*cmd, stdin=None, ok=(0,)):
-    r = subprocess.run(cmd, input=stdin, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def run(*cmd, stdin=None, ok=(0,), env=None):
+    r = subprocess.run(cmd, input=stdin, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if r.returncode not in ok:
         sys.exit((r.stderr.strip() or r.stdout.strip() or f"{cmd[0]} failed")[-600:])
     return r.stdout
@@ -145,25 +145,61 @@ systemctl list-unit-files --state=enabled --no-legend | awk '{print "services\t"
 find /etc/systemd/system /etc/cron.d /usr/local /opt /root /var/spool/cron -maxdepth 2 ! -type d ! -path '*/.*' ! -path '*.wants/*' 2>/dev/null | sed 's/^/files\t/'"""), end="")
 
 
+def tool(ct):
+    """Proxmox has one command for containers and one for VMs. The firewall is the only VM the page may touch."""
+    return "qm" if ct == FIREWALL else container(ct) and "pct"
+
+
 def has_snapshot(ct):
-    return re.search(rf"\b{SNAP}\b", run("pct", "listsnapshot", ct)) is not None
+    return re.search(rf"\b{SNAP}\b", run(tool(ct), "listsnapshot", ct)) is not None
 
 
 def snapshot(ct):
-    if has_snapshot(container(ct)):
-        sys.exit(f"{ct} still has a {SNAP} snapshot from an earlier update. Check that the container works, then delete it in Proxmox")
-    run("pct", "snapshot", ct, SNAP, "--description", "Before an update from the lab page")
+    if has_snapshot(ct):
+        sys.exit(f"{ct} still has a {SNAP} snapshot from an earlier update. Check that it works, then delete it in Proxmox")
+    run(tool(ct), "snapshot", ct, SNAP, "--description", "Before an update from the lab page")
 
 
 def rollback(ct):
-    if not has_snapshot(container(ct)):
+    if not has_snapshot(ct):
         print("there was no snapshot, so nothing to roll back")
         return
-    run("pct", "stop", ct, ok=range(256))  # it may already be down
-    run("pct", "rollback", ct, SNAP)
-    if "running" not in run("pct", "status", ct):
-        run("pct", "start", ct)
-    run("pct", "delsnapshot", ct, SNAP)
+    cmd = tool(ct)
+    run(cmd, "stop", ct, ok=range(256))  # it may already be down
+    run(cmd, "rollback", ct, SNAP)
+    if "running" not in run(cmd, "status", ct):
+        run(cmd, "start", ct)
+    run(cmd, "delsnapshot", ct, SNAP)
+
+
+def app(ct, name):
+    """The installed version of an app from community-scripts.org, if it brought its own update command."""
+    print(inside(container(ct), "sh", "-c", 'test -x /usr/bin/update && cat "/root/.$1" 2>/dev/null || true', "sh", name), end="")
+
+
+def app_update(ct):
+    """The app's own update command, told not to ask anything. It stops by itself when the disk is nearly full."""
+    inside(container(ct), "env", "HOME=/root", "TERM=dumb", "PHS_SILENT=1", "bash", "/usr/bin/update", stdin="")
+
+
+def host_pending():
+    run("apt-get", "update", "-qq")
+    plan = run("apt-get", "-s", "dist-upgrade")
+    if re.search(r"^Remv (proxmox-ve|pve-manager|qemu-server) ", plan, re.M):
+        sys.exit("this update would remove Proxmox itself, so its package sources are wrong. Check them in Proxmox, under Updates → Repositories")
+    print("\n".join(l[5:] for l in plan.splitlines() if l.startswith("Inst ")))
+
+
+def host_upgrade():
+    # In its own unit, so it finishes even when the network or this login drops halfway.
+    run("systemd-run", "--unit=lab-host-upgrade", "--collect", "--wait", "--quiet", "--setenv=DEBIAN_FRONTEND=noninteractive",
+        "apt-get", "-y", "-qq", "-o", "Dpkg::Options::=--force-confold", "dist-upgrade")
+    newest = run("sh", "-c", "ls /boot/vmlinuz-* | sort -V | tail -1").strip().removeprefix("/boot/vmlinuz-")
+    print("Installed" + ("" if os.uname().release == newest else ". There is a new kernel: restart Proxmox when nobody minds, because everything goes down with it"))
+
+
+def opnsense(step, mode):
+    print(run("/usr/local/lib/lab/opnsense.py", step, mode, env={**os.environ, "CTID": OWN}), end="")
 
 
 def add(last4):
@@ -191,8 +227,9 @@ COMMANDS = {
     r"homepage tiles ([a-z0-9.-]+)": tiles,
     rf"proxmox pending {CT}": pending, rf"proxmox snapshot {CT}": snapshot, rf"proxmox upgrade {CT}": upgrade, rf"proxmox setup-debian {CT}": setup, rf"proxmox setup-docker {CT}": setup_docker, rf"proxmox rollback {CT}": rollback,
     rf"proxmox recipe {CT} (install|start|check)(?: (real|test))?": recipe, rf"proxmox restore {CT} ([a-z0-9-]+)": restore, rf"proxmox contents {CT}": contents,
-    rf"proxmox keep {CT}": lambda c: run("pct", "delsnapshot", container(c), SNAP), rf"proxmox status {CT}": lambda c: print(run("pct", "status", container(c))),
-    rf"proxmox in-use ({IP})": in_use, r"sync ages": backup_ages,
+    rf"proxmox keep {CT}": lambda c: run(tool(c), "delsnapshot", c, SNAP), rf"proxmox status {CT}": lambda c: print(run("pct", "status", container(c))),
+    rf"proxmox app {CT} ([a-z0-9-]+)": app, rf"proxmox app-update {CT}": app_update, r"proxmox host-pending": host_pending, r"proxmox host-upgrade": host_upgrade,
+    r"proxmox opnsense (new|check|delete) (real|test)": opnsense, rf"proxmox in-use ({IP})": in_use, r"sync ages": backup_ages,
 }
 
 if __name__ == "__main__":

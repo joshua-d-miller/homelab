@@ -1,10 +1,10 @@
 """Every job the page can run. A job first makes a Plan (what will happen); Apply then runs its steps in order."""
 import datetime, ipaddress, json, re, socket, ssl, time
 
-import boards, collect, containers, firewall, lists, netmap, rebuild, tailnet, wifi
+import boards, collect, containers, firewall, lists, netmap, rebuild, tailnet, updates, wifi
 from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox, Remote, Tailscale
 from code_tools import Code, reservation
-from jobkit import Field, Job, Plan, Step, Stop
+from jobkit import Field, Job, Plan, Step, Stop, snapshot
 from rules import RESTART
 
 SITE = containers.SITE
@@ -531,28 +531,39 @@ def container_choices(ctx):
 def update_container(ctx, v):
     i = v["container"]
     name = dict(container_choices(ctx))[i]
-    pending = ctx.remote.run("proxmox", f"pending {i}", timeout=600).strip()
-    if not pending:
-        raise Stop(f"{name} has no system updates waiting")
+    short = next(g["name"] for g in ctx.facts["proxmox"]["guests"] if str(g["id"]) == i)
+    pending, pair = ctx.remote.run("proxmox", f"pending {i}", timeout=600).strip(), updates.app(ctx, i, short)
+    app = updates.waits(pair)
+    if not pending and not app:
+        raise Stop(f"{name} is up to date")
     health = ctx.settings["health"].get(i)
 
     def check():
         if health:
             host, port = health.rsplit(":", 1)
-            ctx.wait(f"{health} answering", lambda: socket.create_connection((host, int(port)), 5).close() is None, 3)
+            ctx.wait(f"{health} answering", lambda: socket.create_connection((host, int(port)), 5).close() is None, 10)
             return f"{health} answers"
         if "running" not in ctx.remote.run("proxmox", f"status {i}"):
             raise Stop("the container is not running")
         return "running. No health address is set for it, so check its service yourself"
-    n = len(pending.splitlines())
-    return Plan([f"Install {n} system update{'s' * (n > 1)} in {name}", "Take a snapshot first, and restart the container afterwards",
-                 "Delete the snapshot once it answers. If it doesn't, Undo rolls it back"],
-                [Step("Take a snapshot", lambda: ctx.remote.run("proxmox", f"snapshot {i}", timeout=600) and None,
-                      lambda: ctx.remote.run("proxmox", f"rollback {i}", timeout=1200)),
-                 Step("Install the updates", lambda: ctx.remote.run("proxmox", f"upgrade {i}", timeout=3600) and None),
-                 Step("Check it works", check), Step("Delete the snapshot", lambda: ctx.remote.run("proxmox", f"keep {i}", timeout=600) and None)],
-                detail=pending, warning="This updates Debian packages only, not apps installed another way (Omada, NPM and Homepage update themselves "
-                "with their own steps). The container is down for a minute. Undo also loses anything it saved since the snapshot.")
+
+    def update_app():
+        ctx.remote.run("proxmox", f"app-update {i}", timeout=3600)
+        have = ctx.remote.run("proxmox", f"app {i} {short}").strip()
+        if updates.waits((have, pair[1])):
+            raise Stop(f"the app is still {have}")
+        return f"now {have}"
+    n, lines, steps = len(pending.splitlines()), [], []
+    if app:
+        lines.append(f"Update the app in {name} from {pair[0]} to {pair[1]}, with its own update command")
+        steps.append(Step("Update the app", update_app))
+    if n:
+        lines.append(f"Install {n} system update{'s' * (n > 1)} in {name}, then restart it")
+        steps.append(Step("Install the updates", lambda: ctx.remote.run("proxmox", f"upgrade {i}", timeout=3600) and None))
+    first, last = snapshot(ctx, i)
+    return Plan([*lines, "Take a snapshot first", "Delete the snapshot once it answers. If it doesn't, Undo rolls it back"],
+                [first, *steps, Step("Check it works", check), last],
+                detail=pending, warning=("" if pair else "Only Debian's packages are updated here, not apps installed another way. ") + "The app is down for a few minutes. Undo also loses anything it saved since the snapshot.")
 
 
 mac = Field("mac", "MAC address", MAC, hint="six pairs, like aa:bb:cc:dd:ee:ff")
@@ -592,6 +603,6 @@ JOBS = {j.id: j for j in [
         Field("modem", "Modem", NAME, optional=True, default=lambda c: c.settings.get("network", {}).get("modem", ""), hint="make or model"),
         Field("modem_mode", "The modem is in", kind="select", choices=lambda c: list(netmap.MODES.items()), default=lambda c: c.settings.get("network", {}).get("modem_mode", "bridge")))),
     Job("update-container", "Update a container", "Containers", "Snapshot, update, check, clean up.", update_container, (Field("container", "Container", kind="select", choices=container_choices),)),
-    *containers.JOBS, *rebuild.JOBS,
+    *updates.JOBS, *containers.JOBS, *rebuild.JOBS,
     *firewall.JOBS, *lists.JOBS, *wifi.JOBS, *tailnet.JOBS,
 ]}

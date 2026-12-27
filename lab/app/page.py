@@ -163,6 +163,7 @@ HOME = """
     <div class="stack">
       <div class="part first"><h2>House</h2><div id="house"></div></div>
       <div class="part"><h2>Server</h2><div id="server"></div></div>
+      <div class="part"><h2>Versions and updates</h2><div id="updates"></div></div>
       <div class="part"><h2>Internet speed</h2><div id="speed"></div></div>
       <div class="part"><h2>Backups</h2><div id="saved"></div></div>
     </div>

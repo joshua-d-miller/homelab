@@ -50,7 +50,7 @@ if ! pct exec "$CTID" -- test -d "$REPO/.git"; then
         pct exec "$CTID" -- sh -c 'set -e; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git >/dev/null
             cd /root; tar -xzf restore.tgz; git clone -q homelab-private.bundle /opt/homelab-private; git -C /opt/homelab-private remote remove origin
             mkdir -p /var/lib/lab; cp -r state runs /var/lib/lab/; [ ! -e data ] || cp -rp data /var/lib/lab/; [ ! -e status.json ] || cp status.json /var/lib/lab/
-            rm -rf restore.tgz homelab-private.bundle state runs data status.json'
+            rm -rf restore.tgz homelab-private.bundle state runs data rebuild status.json'
     else
         tar -C "$HERE" --exclude=.git --exclude=.terraform --exclude='*.tfstate*' -cf "$TMP/repo.tar" .
         pct push "$CTID" "$TMP/repo.tar" /root/repo.tar
@@ -90,6 +90,9 @@ step "Installing the helper on this host"
 command -v python3 >/dev/null || apt-get install -y -qq python3 >/dev/null
 sed "s/\"LAB_CTID\", \"106\"/\"LAB_CTID\", \"$CTID\"/" "$HERE/remote/lab-remote" > "$TMP/lab-remote"
 install -m 755 "$TMP/lab-remote" /usr/local/sbin/lab-remote
+install -d /usr/local/lib/lab
+install -m 755 "$HERE/rebuild/opnsense.py" /usr/local/lib/lab/opnsense.py
+install -m 600 "$HERE/rebuild/opnsense.json" /usr/local/lib/lab/opnsense.json
 KEY="$(pct exec "$CTID" -- cat /var/lib/lab/ssh/id_ed25519.pub)"
 KEYS=/root/.ssh/authorized_keys
 mkdir -p /root/.ssh; touch "$KEYS"

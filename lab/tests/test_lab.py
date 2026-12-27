@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 sys.path[:0] = [str(TMP / "repo/app"), str(HERE)]
 from unittest import mock
 
-import boards, clients, collect, containers, firewall, jobs, lab as labs, lists, live, netmap, page, rebuild, roadmap, rules, server, speed, tailnet, wifi  # noqa: E402
+import boards, clients, collect, containers, firewall, jobs, lab as labs, lists, live, netmap, page, rebuild, roadmap, rules, server, speed, tailnet, updates, wifi  # noqa: E402
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
 
 subprocess.run(["git", "init", "-q", "-b", "main", TMP / "repo"], check=True)
@@ -231,6 +231,29 @@ class Containers(unittest.TestCase):
         self.assertIn("recipe 104 start real", asked)
         self.assertEqual(plans[0].args[2], {containers.address(n): "create" for n in ("dns", "photos")})
 
+    def test_the_firewall_is_rebuilt_on_the_host(self):
+        kept = TMP / "state/data/opnsense.tgz.enc"
+        kept.parent.mkdir(exist_ok=True)
+        ctx, asked = mock.Mock(settings=SETTINGS, state=TMP / "state", root=TMP / "repo"), []
+        ctx.remote.run = lambda where, command, **k: asked.append(command) or "ok"
+        vm = json.loads((TMP / "repo/rebuild/opnsense.json").read_text())
+
+        def plan(*ids):
+            answers = {"/cluster/resources?type=vm": [{"vmid": i, "name": "x", "type": "qemu", "node": "pve"} for i in ids], "/nodes": [{"node": "pve"}], "/nodes/pve/status": {"memory": {"used": 1, "total": 2**34}}}
+            ctx.proxmox.get = answers.get
+            return rebuild.rebuild(ctx, {"container": "opnsense"})
+        self.assertRaisesRegex(jobs.Stop, "no copy of OPNsense", plan, vm["id"])
+        kept.touch()
+        self.addCleanup(kept.unlink)
+        for s in plan(vm["id"]).steps:
+            s.do()
+        self.assertEqual(asked, ["opnsense new test", "opnsense check test", "opnsense delete test"])
+        asked.clear()
+        for s in plan().steps:
+            s.do()
+        self.assertEqual(asked, ["opnsense new real", "opnsense check real"])
+        self.assertRaisesRegex(jobs.Stop, "earlier try", plan, vm["id"], vm["test_id"])
+
     def test_a_rebuild_stops_early(self):
         self.assertRaisesRegex(jobs.Stop, "still a dns-test", self.rebuild, made="dns-test")
         self.assertRaisesRegex(jobs.Stop, "disagrees", self.rebuild, gone=True, made="dns")
@@ -278,6 +301,18 @@ class Helper(unittest.TestCase):
         for c in ("proxmox recipe 104 install", "proxmox restore 104 dns", "proxmox recipe 208 other", "proxmox restore 208 ../x", "proxmox contents 208; id"):
             self.ask(c, "echo ran > " + str(TMP / "bad"), fails=True)
         self.assertFalse((TMP / "bad").exists())
+
+    def test_the_firewall_is_the_only_vm_it_may_snapshot(self):
+        for vm in ("100", "102"):
+            (TMP / "ct/vm" / vm).mkdir(parents=True)
+            (TMP / "ct/vm" / vm / "data").write_text("old")
+        data = TMP / "ct/vm/100/data"
+        self.ask("proxmox snapshot 100")
+        data.write_text("broken")
+        self.ask("proxmox rollback 100")
+        self.assertEqual((data.read_text(), (TMP / "ct/vm/100/snap").exists(), (TMP / "ct/vm/100/down").exists()), ("old", False, False))
+        for c in ("snapshot 102", "rollback 102", "keep 102", "upgrade 100", "app-update 100", "opnsense new", "opnsense new real; id", "app 101 ../x"):
+            self.ask("proxmox " + c, fails=True)
 
     def test_names(self):
         self.ask("dns name-set", "02:00:00:00:00:02 = B | Two\n")
@@ -496,6 +531,13 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.log, ["a", "b", "c", "undo c", "undo a"])
         self.lab.drop(self.lab.preview("test", {})[0])
 
+    def test_a_plan_can_put_itself_back(self):
+        steps = [self.step("a"), self.step("b", fails=True)]
+        jobs.JOBS["test"] = jobs.Job("test", "Test", "", "", lambda c, v: jobs.Plan(["x"], steps, alone=True))
+        self.addCleanup(jobs.JOBS.pop, "test", None)
+        r = self.wait(self.lab.start(self.lab.preview("test", {})[0]))
+        self.assertEqual((r["state"], r["error"], self.log), ("undone", "broke", ["a", "b", "undo b", "undo a"]))
+
     def test_undo_is_never_offered_while_checks_run(self):
         seen = []
         self.lab.refresh = lambda *a, **k: (time.sleep(.1), seen.append(self.lab.runs()[0]["state"]))
@@ -600,6 +642,89 @@ class Firewall(unittest.TestCase):
         gone[second] = {**gone[second], "description": "Other"}
         rows = {r["key"]: r for n in firewall.view({"opnsense": self.facts}, gone, {})["networks"] for r in n["rules"]}
         self.assertEqual((rows[first]["managed"], rows[second]["differs"], firewall.view({"opnsense": self.facts}, gone, {})["gone"]), (False, True, ["Gone"]))
+
+
+class Updates(unittest.TestCase):
+    def ctx(self, answers, remote={}):
+        """OPNsense answers from a list, the last one again and again. An exception in it is raised."""
+        self.asked = []
+
+        def call(path, body=None):
+            self.asked.append(path.rsplit("/", 1)[1])
+            left = answers[self.asked[-1]]
+            got = left.pop(0) if len(left) > 1 else left[0]
+            if isinstance(got, Exception):
+                raise got
+            return got
+
+        def run(where, command, **k):
+            self.asked.append(command)
+            return remote.get(command, "")
+        ctx = jobs.Context(TMP / "repo", TMP / "state", SETTINGS, {}, good(), poll=.001)
+        ctx.remote = mock.Mock(run=run)
+        for name, value in (("opnsense", mock.Mock(call=call)), ("proxmox", mock.Mock(get=lambda p: {"/nodes": [{"node": "pve"}], "/nodes/pve/status": {"pveversion": "pve-manager/9.2.3/abc"}}[p])),
+                            ("ha", mock.Mock(get=lambda p: {"state": "on", "attributes": {"installed_version": "1", "latest_version": "2"}}))):
+            p = mock.patch.object(jobs.Context, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        return ctx
+
+    WAITING = {"status": "update", "status_msg": "", "status_reboot": "1", "product": {"product_version": "26.7.11_3", "product_check": {}}, "all_packages": {"opnsense": {"old": "26.7.11_3", "new": "26.7.12", "reason": "upgrade"}}}
+    THERE = {"status": "none", "product": {"product_version": "26.7.12", "product_check": {}}}
+    DOWN = clients.ApiError("no answer")
+
+    def test_opnsense(self):
+        for name, progress in (("seen restarting", [{"status": "running"}, self.DOWN, {"status": "reboot"}]), ("restart missed", [{"status": "running"}, self.DOWN, {"status": "error"}]), ("no restart", [{"status": "error"}, {"status": "running"}, {"status": "done"}])):
+            with self.subTest(name), mock.patch("live.internet", return_value={"ms": 9}):
+                ctx = self.ctx({"status": [self.WAITING, self.WAITING, self.DOWN, {"status": "error", "status_msg": "aborted"}, self.THERE], "update": [{"status": "ok"}], "upgradestatus": progress})
+                plan = updates.update_opnsense(ctx, {})
+                self.assertIn("from 26.7.11_3 to 26.7.12", plan.lines[0])
+                self.assertEqual([s.do() or None for s in plan.steps], [None, "now 26.7.12", "the internet answers in 9 ms", None])
+                self.assertEqual([a for a in self.asked if "proxmox" in a or a[-3:] == "100"], ["snapshot 100", "keep 100"])
+                self.assertTrue(plan.alone)
+
+    def test_goes_back_only_to_its_own_snapshot(self):
+        ctx = mock.Mock()
+        first, last = updates.snapshot(ctx, 100)
+        ctx.remote.run.side_effect = jobs.Stop("there is already a snapshot")
+        self.assertRaises(jobs.Stop, first.do)
+        first.undo()
+        self.assertIn("still there", last.do())  # and that does not fail the job
+        self.assertNotIn("rollback 100", str(ctx.remote.run.mock_calls))
+        ctx.remote.run.side_effect = None
+        first.do(), first.undo()
+        self.assertEqual(ctx.remote.run.mock_calls[-1].args[1], "rollback 100")
+
+    def test_opnsense_leaves_the_rest_alone(self):
+        for status, why in ((self.THERE, "up to date"), ({**self.WAITING, "status": "upgrade"}, "major version"), ({**self.WAITING, "status": "error", "status_msg": "No address record found"}, "No address record")):
+            self.assertRaisesRegex(jobs.Stop, why, updates.update_opnsense, self.ctx({"status": [status]}), {})
+        busy = {"status": "none", "status_msg": "", "product": {"product_version": "26.7", "product_check": None}}
+        self.assertRaisesRegex(clients.ApiError, "busy", updates.update_opnsense, self.ctx({"status": [busy]}), {})
+        refused = clients.ApiError("OPNsense refused access")
+        refused.code = 403
+        self.assertRaisesRegex(clients.ApiError, "System: Firmware", updates.update_opnsense, self.ctx({"status": [refused]}), {})
+
+    def test_one_that_does_not_answer_does_not_hide_the_others(self):
+        ctx = self.ctx({"status": [self.DOWN]}, {"host-pending": "a\nb\n", "pending 104": "x\n"})
+        updates.look(ctx)
+        self.addCleanup((TMP / "state/updates.json").unlink)
+        rows = {r["id"]: r for r in updates.read(TMP / "state")["rows"]}
+        self.assertEqual({k: (r["version"], r["latest"], r["waiting"], r["error"]) for k, r in rows.items()},
+                         {"opnsense": ("", "", 0, "no answer"), "proxmox": ("9.2.3", "", 2, ""), "home_assistant": ("1", "2", 1, ""), "104": ("", "", 1, "")})
+
+    def test_an_app_and_its_packages(self):
+        page = b'<a href="https://static.tp-link.com/upload/software/2026/a/Omada_Network_Application_v6.4.0.53_linux_x64_1.deb"><a href="https://static.tp-link.com/upload/software/2026/b/Omada_Network_Application_v6.10.0.1_linux_x64_2.deb">'
+        with mock.patch("updates.request", return_value=page):
+            self.assertEqual(updates.newest("omada"), "6.10.0.1")
+            ctx = self.ctx({}, {"app 101 omada": "6.4.0.53\n", "status 101": "status: running"})
+            ctx.facts["proxmox"]["guests"].append({"id": 101, "name": "omada", "kind": "LXC", "running": True})
+            plan = jobs.update_container(ctx, {"container": "101"})
+            self.assertEqual([s.label for s in plan.steps], ["Take a snapshot", "Update the app", "Check it works", "Delete the snapshot"])
+            self.assertRaisesRegex(jobs.Stop, "still 6.4.0.53", plan.steps[1].do)
+            self.assertIn("app-update 101", self.asked)
+            same = self.ctx({}, {"app 101 omada": "6.10.0.1"})
+            same.facts = ctx.facts
+            self.assertRaisesRegex(jobs.Stop, "up to date", jobs.update_container, same, {"container": "101"})
 
 
 class Refused(unittest.TestCase):

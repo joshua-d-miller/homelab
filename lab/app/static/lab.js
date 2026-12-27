@@ -79,7 +79,7 @@ function showStatus() {
 const COMMON = ["unblock", "add-device", "create-container", "update-container", "update-ha"];
 const JOB_ICONS = {"update-ha": "refresh-cw", "restore-tested": "clipboard-check", "fix-no-response": "wrench", "fix-tv": "tv", "publish-dashboard": "upload", "add-device": "plus", "add-meross": "plus",
   "pin-meross": "pin", "rename-device": "tag", "publish-site": "globe", "remove-site": "trash-2", "use-wildcard": "badge-check", unblock: "lock-open", "block-again": "shield", "remove-list": "list-x",
-  "match-code": "git-compare", describe: "network", "update-container": "refresh-cw", "create-container": "box", "delete-container": "trash-2", "rebuild-container": "rotate-ccw",
+  "update-opnsense": "shield", "update-proxmox": "server", "match-code": "git-compare", describe: "network", "update-container": "refresh-cw", "create-container": "box", "delete-container": "trash-2", "rebuild-container": "rotate-ccw",
   "copy-rules": "shield", "copy-wifi": "wifi", "match-wifi": "git-compare", "add-wifi": "plus", "add-omada-device": "router", "copy-tailscale": "network", "match-tailscale": "git-compare"};
 const jobText = (title, about) => el("span", {}, title, el("small", {}, about));
 const jobButton = (j) => el("button", {type: "button", className: "job", disabled: !!j.unavailable, onclick: () => openJob(j)}, icon(JOB_ICONS[j.id] || "wrench"), jobText(j.title, j.unavailable || j.about));
@@ -227,6 +227,34 @@ function showSpeed(p) {
     trend(good.map((r) => r.down), `Download, last ${good.length} tests.`), el("p", {className: "hint"}, top ? `Tested ${time(top.at)}, and every night. ` : "Runs every night. ", go)].filter(Boolean));
 }
 
+// What runs where. A list of its own, because asking every system takes minutes, so it is only done at night or on request.
+async function showUpdates() {
+  let u;
+  try { u = await api("/api/updates"); } catch (x) { return $("updates").replaceChildren(el("p", {className: "down"}, x.message)); }
+  for (const r of u.rows) for (const x of document.querySelectorAll(`[data-version="${r.id}"]`)) if (r.version) x.textContent = r.version;
+  const pictures = {opnsense: "shield", proxmox: "server", home_assistant: "house"}, wants = (r) => r.latest || r.waiting;
+  const line = (r) => {
+    const job = state && state.jobs.find((j) => j.id === r.job && !j.unavailable);
+    const what = r.error || [r.latest && `${r.latest} is out`, r.waiting && r.id !== "home_assistant" ? many(r.waiting, "package") + " waiting" : ""].filter(Boolean).join(", ");
+    return el("li", {}, el("span", {}, icon(pictures[r.id] || "box"), r.name, r.version ? ` ${r.version}` : ""),
+      wants(r) && job ? el("button", {type: "button", className: "quiet turn-off", ariaLabel: `Update ${r.name}`, onclick: () => openJob(job, r.values)}, "Update") : null,
+      wants(r) || r.error ? el("small", {className: r.error ? "error" : ""}, what) : null);
+  };
+  const some = u.rows.filter((r) => wants(r) || r.error), rest = u.rows.filter((r) => !some.includes(r));
+  const go = el("button", {type: "button", className: "quiet turn-off", disabled: u.running, onclick: async () => {
+    go.disabled = true; go.textContent = "Looking…";
+    try { await api("/api/updates", {}); await waitUpdates(); } catch (x) { go.after(el("span", {className: "error"}, x.message)); }
+  }}, u.running ? "Looking…" : "Look now");
+  $("updates").replaceChildren(...[some.length ? el("ul", {className: "facts"}, some.map(line)) : el("p", {className: "lead"}, u.at ? "Everything is up to date." : "Not looked up yet."),
+    rest.length ? fold("versions", `Up to date (${rest.length})`, "", el("ul", {className: "facts"}, rest.map(line))) : null,
+    el("p", {className: "hint"}, u.at ? `Looked ${time(u.at)}, and every night. ` : "Looks every night. ", go)].filter(Boolean));
+  return u.running;
+}
+
+async function waitUpdates() {
+  do await pause(4000); while (await showUpdates());
+}
+
 function showSaved(p) {
   if (!p.backups.data) return $("saved").replaceChildren(down(p.backups, "Backups"));
   $("saved").replaceChildren(el("ul", {className: "facts"}, p.backups.data.map((b) => el("li", {}, el("span", {}, icon("database-backup"), b.name), el("b", {className: b.ok ? "" : "look"}, b.at ? since(b.at * 1000) + " ago" : "Unknown"), b.note ? el("small", {}, b.note) : null))));
@@ -333,7 +361,7 @@ function showPreview(job, p, values) {
   show(job.title, el("p", {}, el("b", {}, "This will:")), el("ul", {className: "plain"}, p.lines.map((l) => el("li", {}, l))),
     p.warning ? el("div", {className: "callout warn"}, p.warning) : null,
     el("p", {className: "hint"}, "Steps: " + p.steps.map((s) => s.label).join(" → ") + ". " +
-      (p.confirm ? "Then you have two minutes to say it still works. Without a yes, everything goes back by itself." : p.steps.some((s) => s.undo) ? "If one fails, it stops there and offers to undo." : "If one fails, it stops there. There is no automatic undo.")),
+      (p.alone ? "If one fails, it goes back by itself." : p.confirm ? "Then you have two minutes to say it still works. Without a yes, everything goes back by itself." : p.steps.some((s) => s.undo) ? "If one fails, it stops there and offers to undo." : "If one fails, it stops there. There is no automatic undo.")),
     p.detail ? el("details", {className: "notes"}, el("summary", {}, "Full details"), el("pre", {className: "plan", tabIndex: 0}, p.detail)) : null,
     problem, el("div", {className: "row"}, apply, el("button", {type: "button", className: "quiet", onclick: () => openJob(job, values)}, "Back"), closer("Cancel")));
 }
@@ -347,7 +375,7 @@ async function watch(id) {
     if (mine !== watching) return;
     if (r) showRun(r);
     if (r && !["running", "undoing"].includes(r.state)) break;
-    if (misses > 200) { show("Lost contact", el("p", {}, "The job may still be running. Reload the page to see it."), closer()); break; }
+    if (misses > 800) { show("Lost contact", el("p", {}, "The job may still be running. Reload the page to see it."), closer()); break; }
     await pause(1500);
   }
   refresh();
@@ -388,6 +416,7 @@ $("theme").onchange = () => {
 $("logout").onclick = async () => { await api("/api/logout", {}); location.reload(); };
 addEventListener("hashchange", () => { showView(); showLive(); });
 showView();
-const ready = refresh().then(showLive);
+const ready = refresh().then(() => { showLive(); return showUpdates(); }).then((busy) => busy && waitUpdates());
+addEventListener("changed", () => waitUpdates());
 setInterval(showLive, 30000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) { showLive(); if (!dialog.open) refresh(); } });

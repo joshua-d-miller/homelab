@@ -1,7 +1,7 @@
 """The web server. Only Nginx Proxy Manager may connect, and nothing is shown before signing in."""
 import collections, hashlib, hmac, http.server, json, re, secrets, threading, time, traceback, urllib.parse
 
-import boards, jobs, live, page, roadmap
+import boards, jobs, live, page, roadmap, updates
 from clients import ApiError
 from lab import Busy, Lab, ROOT
 
@@ -122,6 +122,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(200, boards.show(ctx, url) if url else boards.listing(ctx))
             except (jobs.Stop, ApiError) as x:
                 return self.send(409, {"error": str(x)})
+        if path == "/api/updates":
+            return self.send(200, {**updates.read(self.lab.state), "running": updates.running.locked()})
         if path == "/api/guides":
             return self.send(200, (self.lab.root / "guides.json").read_bytes())
         if path.startswith("/api/previews/"):
@@ -172,6 +174,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(200, {})
             if path == "/api/plans":
                 return self.send(200, self.lab.change_plan(body))
+            if path == "/api/updates":
+                self.lab.look_later()
+                return self.send(200, {})
             if path == "/api/speed":
                 self.lab.measure_later()
                 return self.send(200, {})

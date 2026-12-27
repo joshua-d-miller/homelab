@@ -1,0 +1,15 @@
+{
+  "id": 100,
+  "test_id": 900,
+  "name": "opnsense",
+  "address": "10.0.10.1",
+  "cores": 2,
+  "memory_mb": 4096,
+  "memory_min_mb": 3072,
+  "disk_gb": 20,
+  "storage": "local-lvm",
+  "lan_bridge": "vmbr0",
+  "lan_mac": "02:00:00:00:00:A1",
+  "wan_bridge": "vmbr1",
+  "wan_mac": "02:00:00:00:00:A2"
+}

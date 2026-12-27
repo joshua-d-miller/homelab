@@ -9,11 +9,13 @@
   lab proxmox <command>     the same for containers
   lab tailscale <command>   the same for Tailscale's access rules
   lab speed                 test the internet connection now
+  lab updates               look for updates everywhere now
+  lab firewall-copy         OPNsense's settings and version, for infra-backup. Full of keys: never send it to a screen
 """
-import getpass, json, os, pathlib, shutil, subprocess, sys, time
+import getpass, io, json, os, pathlib, shutil, subprocess, sys, tarfile, time
 
-import jobs, speed
-from clients import ApiError
+import jobs, speed, updates
+from clients import ApiError, OPNsense
 from lab import Busy, Lab, ROOT, SECRETS, load
 
 LOGINS = [
@@ -172,6 +174,21 @@ def import_blocklists(lab):
     print(f"{len(out)} blocklist policies are now in opnsense/blocklists.json. Nothing in OPNsense changed.")
 
 
+def firewall_copy(lab):
+    if sys.stdout.isatty():
+        sys.exit("This is full of keys. infra-backup encrypts it")
+    try:
+        version = updates.firmware(lab.context(), look=False)["product"]["product_version"]
+    except (ApiError, KeyError):
+        version = ""  # the settings matter more; without it a rebuild uses the newest OPNsense
+    with tarfile.open(fileobj=sys.stdout.buffer, mode="w|gz") as tar:
+        for name, data in (("config.xml", OPNsense(lab.settings, lab.secrets, "view").config_xml()), ("version", version.encode())):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode, info.mtime = len(data), 0o600, int(time.time())
+            tar.addfile(info, io.BytesIO(data))
+    return 0
+
+
 def main(argv):
     if not argv or argv[0] in ("help", "-h", "--help"):
         print(__doc__.strip())
@@ -188,11 +205,19 @@ def main(argv):
     if command == "nightly":
         speed.measure(lab.state)
         check(lab, "Nightly check", tell=True, wait=3600)
+        updates.look(lab.context())
         return 0  # a failed check is news for the page and phone, not a broken service
     if command == "speed":
         r = speed.measure(lab.state)
         print(r.get("error") or f"{r['down']} Mbps down, {r['up']} Mbps up, {r['ping']} ms")
         return 0
+    if command == "updates":
+        updates.look(lab.context())
+        for r in updates.read(lab.state)["rows"]:
+            print(f"{r['name']:20} {r['version'] or '-':16} " + (r["error"] or (f"new: {r['latest']} " if r["latest"] else "") + (f"{r['waiting']} waiting" if r["waiting"] else "up to date")))
+        return 0
+    if command == "firewall-copy":
+        return firewall_copy(lab)
     if command == "jobs":
         for j in jobs.JOBS.values():
             print(f"{j.id:18} {j.title}: {j.about}")

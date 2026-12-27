@@ -47,7 +47,7 @@ Save each in your password manager. Press Enter at a prompt to skip one for now.
 | Login | Where | What it needs |
 |---|---|---|
 | OPNsense, view | System → Access → Users: `lab-view` | Only *Diagnostics: Configuration History* and *Deny config write*. Create an API key |
-| OPNsense, jobs | The same: `lab-jobs` | Only *Services: Unbound*, *Services: FreeRADIUS*, *Services: DHCP: Kea(v4)*, *Firewall: Rules [new]* (just *Firewall: Rules* from 26.7 on), *Firewall: Alias: Edit* and *Diagnostics: PF Table IP addresses*. Create an API key |
+| OPNsense, jobs | The same: `lab-jobs` | Only *Services: Unbound*, *Services: FreeRADIUS*, *Services: DHCP: Kea(v4)*, *Firewall: Rules [new]* (just *Firewall: Rules* from 26.7 on), *Firewall: Alias: Edit*, *Diagnostics: PF Table IP addresses* and *System: Firmware* (only for updating OPNsense from the page; OPNsense counts it as close to full control, so leave it out if you would rather not). Create an API key |
 | Omada | Global view → Settings → Platform Integration → Open API | A new app in client mode with the **Viewer** role |
 | Omada, jobs, optional | The same place | A second app in client mode with the **Admin** role, for this site only. Without it the page can look but not change |
 | Nginx Proxy Manager | Users → Add User: `lab` | Not an administrator. Item visibility *All*, Proxy Hosts *Manage*, Access Lists *View*, SSL Certificates *View*, the rest *Hidden* |
@@ -152,7 +152,7 @@ These go in `config/settings.json` inside the container:
 | Folder | Holds |
 |---|---|
 | `opnsense/`, `proxmox/`, `tailscale/` | OpenTofu code, and the `.json` lists it reads |
-| `rebuild/` | Recipes to make a container again from nothing. `dns.sh` is the example |
+| `rebuild/` | Recipes to make a container again from nothing. `dns.sh` is the example. `opnsense.py` rebuilds the firewall VM; put your own VM's number, address, bridges and MAC addresses in `opnsense.json` |
 | `app/` | The page (Python standard library and PyYAML, no framework), the jobs and the checks |
 | `config/` | Your settings |
 | `dashboards/`, `roadmap.json`, `guides.json` | What the tabs with those names show |
@@ -164,15 +164,33 @@ These go in `config/settings.json` inside the container:
 
 Every night at 1:30 the Proxmox host copies the private repo, its history and the encrypted state to a folder in your Syncthing container, set in `bootstrap/infra-backup.sh`. Logins are left out.
 
-The same script keeps the data of each container that has a recipe in `rebuild/`, encrypted with the state passphrase. **Rebuild a container from git** follows the recipe and puts the data back. While the real container exists it works on a copy, checks it, lists what the copy lacks, and deletes it. When the real one is gone, it builds that. The example rebuilds [dns-sync](../dns) with BIND. If you don't run that, remove it from `rebuild/recipes.json` and `bootstrap/infra-backup.sh`.
+The same script keeps the data of each container that has a recipe in `rebuild/`, encrypted with the state passphrase. **Rebuild from git** follows the recipe and puts the data back. While the real container exists it works on a copy, checks it, lists what the copy lacks, and deletes it. When the real one is gone, it builds that. The example rebuilds [dns-sync](../dns) with BIND. If you don't run that, remove it from `rebuild/recipes.json` and `bootstrap/infra-backup.sh`.
 
-To rebuild the page itself:
+To rebuild on a new Proxmox host, get the whole `InfraBackup` folder from Restic, copy it to the host and open a shell in it. OPNsense comes first, because without it there is no internet. Its image is in the same folder.
 
 ```sh
-RESTORE=infra-backup.tgz bootstrap/install.sh
+tar -xzf infra-backup.tgz
+rebuild/opnsense.py rebuild real
+# Once the internet works:
+apt-get update && apt-get install -y git
+git clone homelab-private.bundle homelab-private
+cd homelab-private && RESTORE=../infra-backup.tgz bootstrap/install.sh
 ```
 
-Enter the same state passphrase when asked.
+Both ask for the state passphrase. If Proxmox lacks one of the two networks, the first command says what to make. Then run "Rebuild from git" for each container in the list. Restore the others from their Proxmox backups.
+
+## Updates
+
+**Home → Versions and updates** shows what everything runs and what is waiting, as of last night or when you press "Look now".
+
+| What | How it is updated |
+|---|---|
+| OPNsense | Through its own API, with a snapshot of the VM. If the update fails or the internet doesn't come back, it goes back to the snapshot by itself. New major versions are left to you |
+| Home Assistant | Through its own API, with its own backup |
+| Containers | Debian's packages, plus the app when it came from community-scripts.org (Omada, NPM, Homepage), with a snapshot |
+| Proxmox | Its own packages, without a restart. There is no undo |
+
+An app in another container updates in its own way. To add one that brought an `update` command, add its container name to `APPS` in `app/updates.py`.
 
 ## If something goes wrong
 

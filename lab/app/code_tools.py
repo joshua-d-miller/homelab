@@ -26,7 +26,7 @@ class Code:
         if r.returncode not in ok:
             if part == "opnsense" and "status code 403" in r.stderr:
                 raise ApiError("OPNsense refused access. Give the lab-jobs user these privileges: 'Firewall: Rules [new]' "
-                               "(called 'Firewall: Rules' from 26.7 on), 'Firewall: Alias: Edit', and the others listed in the README")
+                               "(just 'Firewall: Rules' from 26.7 on), 'Firewall: Alias: Edit', and the others listed in the README")
             lines = [l.strip("│╷╵ ") for l in r.stderr.splitlines()]
             raise ApiError("OpenTofu stopped: " + " ".join(l for l in lines if l)[:900])
         return r

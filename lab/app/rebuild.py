@@ -1,5 +1,5 @@
-"""Rebuild a container from git: the recipe in rebuild/, plus the data its nightly backup kept. Tried on a copy for as long as the real one exists."""
-import datetime
+"""Rebuild a container, or the firewall, from git: the recipe in rebuild/, plus the data its nightly backup kept. Tried on a copy for as long as the real one exists."""
+import datetime, json
 
 import containers
 from jobkit import Field, Job, Plan, Step, Stop
@@ -8,7 +8,7 @@ RECIPES = "rebuild/recipes.json"
 
 
 def choices(ctx):
-    return [(n, f"{n}: {r['about']}") for n, r in ctx.code.read(RECIPES).items()]
+    return [(n, f"{n}: {r['about']}") for n, r in ctx.code.read(RECIPES).items()] + [("opnsense", "opnsense: the firewall, from its last saved settings")]
 
 
 def extras(real, copy):
@@ -19,8 +19,33 @@ def extras(real, copy):
     return "; ".join(f"{kind}: {', '.join(names)}" for kind, names in more.items())
 
 
+def firewall(ctx):
+    """OPNsense is a VM, and must be possible without this page. rebuild/opnsense.py on the host does the work."""
+    vm, data = json.loads((ctx.root / "rebuild/opnsense.json").read_text()), ctx.state / "data/opnsense.tgz.enc"
+    if not data.exists():
+        raise Stop("There is no copy of OPNsense's settings yet. It is made every night at 1:30. To make one now, run infra-backup on the Proxmox host")
+    room = containers.Room(ctx, 2048)
+    here = {g["vmid"]: g.get("name") for g in room.guests}
+    real = vm["id"] not in here
+    if not real and vm["test_id"] in here:
+        raise Stop(f"There is still a VM {vm['test_id']} from an earlier try. On the Proxmox host, run: /usr/local/lib/lab/opnsense.py delete test")
+    mode, saved = "real" if real else "test", datetime.datetime.fromtimestamp(data.stat().st_mtime)
+    ask = lambda step: ctx.remote.run("proxmox", f"opnsense {step} {mode}", timeout=3600).strip()
+    steps = [Step("Create it and load the settings", lambda: ask("new"), lambda: ask("delete")), Step("Check it works", lambda: ask("check"))]
+    lines = [f"OPNsense is gone, so this builds VM {vm['id']} again, with the same network cards" if real else f"OPNsense is running and stays as it is. This builds a copy as VM {vm['test_id']}, on a network that leads nowhere",
+             "Start from OPNsense's own image, for the version you run", f"Load its settings from {saved:%A %-d %B, %H:%M}",
+             "Check that it answers names and the internet works" if real else "Check that a pretend device gets an address from it, that it answers names, and that its page opens"]
+    if not real:
+        steps.append(Step("Delete the copy", lambda: ask("delete") or None))
+        lines.append("Delete the copy")
+    return Plan(lines, steps, after="It now updates itself and adds the plugins it had, such as FreeRADIUS. That takes about 15 minutes and can restart it once." if real else
+                "The rebuild works. Its plugins, such as FreeRADIUS, are only added to a real one, because the copy has no internet.")
+
+
 def rebuild(ctx, v):
     name = v["container"]
+    if name == "opnsense":
+        return firewall(ctx)
     recipe, script = ctx.code.read(RECIPES)[name], ctx.code.read(f"rebuild/{name}.sh")
     data = ctx.state / "data" / f"{name}.tgz.enc"
     if not data.exists():
@@ -71,5 +96,5 @@ def rebuild(ctx, v):
                 after="" if real else f"The recipe works. Before you trust it alone, look at what only the real {name} has. If something in that list matters, it belongs in the recipe. Keep the normal backup of {name} until then.")
 
 
-JOBS = [Job("rebuild-container", "Rebuild a container from git", "Containers", "Tries it on a copy. If the real one is gone, it builds that.", rebuild,
-            (Field("container", "Container", kind="select", choices=choices),))]
+JOBS = [Job("rebuild-container", "Rebuild from git", "Containers", "Tries it on a copy. If the real one is gone, it builds that.", rebuild,
+            (Field("container", "What", kind="select", choices=choices),))]

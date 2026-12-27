@@ -141,6 +141,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 hit = d.startswith("ads.") and "hgz003" in b["type"] and d not in b["allowlists"].split(",")
                 out = [{"status": "OK", "domain": d, **({"action": "Block", "bl": BLOCKS["hgz003"], "category": "HaGeZi", "source_nets": []} if hit else {"action": "Pass"})}]
             return self.reply(out)
+        if path == "/api/core/firmware/status":
+            return self.reply({"status": "none", "status_msg": "", "product": {"product_version": "26.7.11_3", "product_check": {}}, "all_packages": {}})
         if path == "/api/kea/leases4/search":
             return self.reply(S["leases"])
         if path == "/api/freeradius/user/searchuser":
