@@ -1,5 +1,5 @@
 """Talks to OPNsense, Omada, Proxmox, Nginx Proxy Manager, Home Assistant and the helper on other machines."""
-import base64, http.client, json, os, socket, ssl, struct, subprocess, urllib.error, urllib.parse, urllib.request
+import base64, http.client, json, os, socket, ssl, struct, subprocess, time, urllib.error, urllib.parse, urllib.request
 
 
 class ApiError(Exception):
@@ -18,13 +18,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
-def request(name, method, url, headers=None, body=None, timeout=30, raw=False):
+def _trusting(ca):
+    """Accept only certificates from this authority. Older Proxmox ones lack a field that Python's strict mode wants; everything else is still checked."""
+    context = ssl.create_default_context(cafile=ca)
+    context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, urllib.request.HTTPSHandler(context=context))
+
+
+def request(name, method, url, headers=None, body=None, timeout=30, raw=False, ca=None):
     data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers=dict(headers or {}))
     if data is not None and not isinstance(body, bytes):
         req.add_header("Content-Type", "application/json")
     try:
-        with _opener.open(req, timeout=timeout) as r:
+        with (_trusting(ca) if ca else _opener).open(req, timeout=timeout) as r:
             out = r.read()
     except urllib.error.HTTPError as e:
         why = {401: "refused the login", 403: "refused access"}.get(e.code, f"answered with error {e.code}")
@@ -111,13 +118,37 @@ class Omada:
             page += 1
 
 
+PROXMOX_CA = os.environ.get("LAB_PROXMOX_CA", "/etc/lab/proxmox-ca.pem")  # the installer copies it from the host
+_way = {}  # name: (until when, what proxmox_way found)
+
+
+def proxmox_way(settings):
+    """How to reach Proxmox: (address, certificate authority). By its name, or straight at its IP while Nginx Proxy Manager is gone."""
+    name, direct = settings["urls"]["proxmox"], f"https://{settings['proxmox_host']}:8006"
+    until, found = _way.get(name, (0, None))
+    if until > time.monotonic():
+        return found
+
+    def answers(url, ca):
+        try:
+            request("Proxmox", "GET", url + "/api2/json/version", timeout=4, ca=ca)
+        except ApiError as e:
+            return getattr(e, "code", 0) == 401  # Proxmox itself, asking for a login
+        return True
+    # When neither answers, the name stays, so the error is about the address people know.
+    found = (direct, PROXMOX_CA) if not answers(name, None) and os.path.exists(PROXMOX_CA) and answers(direct, PROXMOX_CA) else (name, None)
+    _way[name] = (time.monotonic() + 60, found)
+    return found
+
+
 class Proxmox:
     def __init__(self, settings, secrets):
-        self.url = settings["urls"]["proxmox"]
+        self.settings = settings
         self.headers = {"Authorization": "PVEAPIToken=" + need(secrets, "proxmox_view_token")[0]}
 
     def get(self, path):
-        return request("Proxmox", "GET", f"{self.url}/api2/json{path}", self.headers)["data"]
+        url, ca = proxmox_way(self.settings)
+        return request("Proxmox", "GET", f"{url}/api2/json{path}", self.headers, ca=ca)["data"]
 
 
 class NPM:

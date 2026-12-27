@@ -214,7 +214,7 @@ def main(argv):
     if command == "updates":
         updates.look(lab.context())
         for r in updates.read(lab.state)["rows"]:
-            print(f"{r['name']:20} {r['version'] or '-':16} " + (r["error"] or (f"new: {r['latest']} " if r["latest"] else "") + (f"{r['waiting']} waiting" if r["waiting"] else "up to date")))
+            print(f"{r['name']:20} {r['version'] or '-':16} " + (r["error"] or (f"new: {r['latest']} " if r["latest"] else "") + (f"{r['waiting']} waiting" if r["waiting"] else "" if r.get("unknown") else "up to date") + (" the app's own version can't be read" if r.get("unknown") else "")))
         return 0
     if command == "firewall-copy":
         return firewall_copy(lab)

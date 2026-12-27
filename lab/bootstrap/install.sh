@@ -100,6 +100,9 @@ grep -v 'command="/usr/local/sbin/lab-remote"' "$KEYS" > "$TMP/keys" || true
 echo "command=\"/usr/local/sbin/lab-remote\",from=\"$IP\",restrict $KEY" >> "$TMP/keys"
 cat "$TMP/keys" > "$KEYS"   # written in place: on Proxmox this file is a link into /etc/pve
 
+# To check the host's own certificate when infra reaches it by IP, which it does while Nginx Proxy Manager is gone.
+pct push "$CTID" /etc/pve/pve-root-ca.pem /etc/lab/proxmox-ca.pem --perms 644
+
 step "Creating the Proxmox logins"
 pvesh get /pools/terraform >/dev/null 2>&1 || pvesh create /pools --poolid terraform --comment "Containers the lab page builds"
 for user in labview labbuild; do pveum user list --output-format json | grep "\"$user@pve\"" >/dev/null || pveum user add "$user@pve" --comment "Lab page"; done

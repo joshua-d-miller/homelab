@@ -2,7 +2,7 @@
 
 Run: python3 -m unittest discover tests
 """
-import copy, datetime, http.client, http.server, json, os, pathlib, re, shutil, subprocess, sys, tempfile, threading, time, unittest
+import copy, datetime, http.client, http.server, json, os, pathlib, re, shutil, ssl, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 TMP = pathlib.Path(tempfile.mkdtemp())
@@ -726,6 +726,75 @@ class Updates(unittest.TestCase):
             same = self.ctx({}, {"app 101 omada": "6.10.0.1"})
             same.facts = ctx.facts
             self.assertRaisesRegex(jobs.Stop, "up to date", jobs.update_container, same, {"container": "101"})
+            old = self.ctx({}, {"app 101 omada": ""})
+            old.facts = ctx.facts
+            self.assertTrue(updates.container_row(old, 101, "omada")["unknown"])
+            self.assertRaisesRegex(jobs.Stop, "can't be read here", jobs.update_container, old, {"container": "101"})
+
+
+class Way(unittest.TestCase):
+    """Reaching Proxmox while Nginx Proxy Manager is gone."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = TMP / "way"
+        cls.dir.mkdir()
+        run = lambda *a: subprocess.run(["openssl", *a], cwd=cls.dir, check=True, capture_output=True)
+        # The way Proxmox makes them, without the key usage that older ones lack.
+        (cls.dir / "old.cnf").write_text("[req]\ndistinguished_name=d\nx509_extensions=x\n[d]\n[x]\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always,issuer\nbasicConstraints=CA:TRUE\n")
+        for ca in ("ca", "other"):
+            run("req", "-config", "old.cnf", "-batch", "-days", "30", "-new", "-x509", "-nodes", "-newkey", "rsa:2048", "-keyout", ca + ".key", "-out", ca + ".pem", "-subj", "/CN=Proxmox Virtual Environment/OU=x/O=PVE Cluster Manager CA/")
+        run("req", "-batch", "-new", "-nodes", "-newkey", "rsa:2048", "-keyout", "ssl.key", "-out", "ssl.csr", "-subj", "/OU=PVE Cluster Node/CN=pve.home",
+            "-addext", "basicConstraints=CA:FALSE", "-addext", "extendedKeyUsage=serverAuth", "-addext", "subjectAltName=IP:127.0.0.1,DNS:pve")
+        run("x509", "-req", "-in", "ssl.csr", "-days", "30", "-out", "ssl.pem", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-copy_extensions", "copyall")
+
+        class Answer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                known = "Authorization" in self.headers
+                self.send_response(404 if self.server.empty else 200 if known else 401)
+                self.end_headers()
+                self.wfile.write(b'{"data": "direct"}')
+
+            def log_message(self, *a):
+                pass
+
+        def serve(port, tls):
+            s = http.server.ThreadingHTTPServer(("127.0.0.1", port), Answer)
+            s.empty = not tls
+            if tls:
+                context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.load_cert_chain(cls.dir / "ssl.pem", cls.dir / "ssl.key")
+                s.socket = context.wrap_socket(s.socket, server_side=True)
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+            cls.addClassCleanup(s.server_close)
+            cls.addClassCleanup(s.shutdown)
+            return s
+        serve(8006, True)
+        cls.proxy = serve(0, False)
+        cls.name = f"http://127.0.0.1:{cls.proxy.server_port}"
+
+    def way(self, name, ca="ca"):
+        clients._way.clear()
+        self.settings = {**SETTINGS, "proxmox_host": "127.0.0.1", "urls": {**SETTINGS["urls"], "proxmox": name}}
+        with mock.patch("clients.PROXMOX_CA", str(self.dir / (ca + ".pem"))):
+            return clients.proxmox_way(self.settings)
+
+    def test_the_name_first_then_the_ip(self):
+        direct = ("https://127.0.0.1:8006", str(self.dir / "ca.pem"))
+        self.addCleanup(setattr, self.proxy, "empty", True)
+        self.assertEqual(self.way("https://127.0.0.1:1"), direct)
+        self.assertEqual(clients.Proxmox(self.settings, {"proxmox_view_token": "x"}).get("/nodes"), "direct")
+        env = jobs.Code(TMP / "repo", TMP / "state", self.settings, {"proxmox_build_token": "x", "state_passphrase": "x"}).env("proxmox")
+        self.assertEqual((env["PROXMOX_VE_ENDPOINT"], env["SSL_CERT_FILE"]), direct)
+        self.assertEqual(self.way(self.name), direct)  # a proxy that is back, but without its sites
+        self.proxy.empty = False
+        self.assertEqual(self.way(self.name), (self.name, None))
+        env = jobs.Code(TMP / "repo", TMP / "state", self.settings, {"proxmox_build_token": "x", "state_passphrase": "x"}).env("proxmox")
+        self.assertEqual((env["PROXMOX_VE_ENDPOINT"], "SSL_CERT_FILE" in env), (self.name, "SSL_CERT_FILE" in os.environ))
+
+    def test_never_an_unknown_certificate(self):
+        self.assertEqual(self.way("https://127.0.0.1:1", "other"), ("https://127.0.0.1:1", None))
+        self.assertEqual(self.way("https://127.0.0.1:1", "none"), ("https://127.0.0.1:1", None))
 
 
 class Refused(unittest.TestCase):

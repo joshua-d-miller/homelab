@@ -232,15 +232,15 @@ async function showUpdates() {
   let u;
   try { u = await api("/api/updates"); } catch (x) { return $("updates").replaceChildren(el("p", {className: "down"}, x.message)); }
   for (const r of u.rows) for (const x of document.querySelectorAll(`[data-version="${r.id}"]`)) if (r.version) x.textContent = r.version;
-  const pictures = {opnsense: "shield", proxmox: "server", home_assistant: "house"}, wants = (r) => r.latest || r.waiting;
+  const pictures = {opnsense: "shield", proxmox: "server", home_assistant: "house"}, wants = (r) => r.latest || r.waiting;  // unknown: its app does not say its version, so only Debian's packages were looked at
   const line = (r) => {
     const job = state && state.jobs.find((j) => j.id === r.job && !j.unavailable);
-    const what = r.error || [r.latest && `${r.latest} is out`, r.waiting && r.id !== "home_assistant" ? many(r.waiting, "package") + " waiting" : ""].filter(Boolean).join(", ");
+    const what = r.error || [r.latest && `${r.latest} is out`, r.waiting && r.id !== "home_assistant" ? many(r.waiting, "package") + " waiting" : "", r.unknown && "The app's own version can't be read here"].filter(Boolean).join(", ");
     return el("li", {}, el("span", {}, icon(pictures[r.id] || "box"), r.name, r.version ? ` ${r.version}` : ""),
       wants(r) && job ? el("button", {type: "button", className: "quiet turn-off", ariaLabel: `Update ${r.name}`, onclick: () => openJob(job, r.values)}, "Update") : null,
-      wants(r) || r.error ? el("small", {className: r.error ? "error" : ""}, what) : null);
+      what ? el("small", {className: r.error ? "error" : ""}, what) : null);
   };
-  const some = u.rows.filter((r) => wants(r) || r.error), rest = u.rows.filter((r) => !some.includes(r));
+  const some = u.rows.filter((r) => wants(r) || r.error || r.unknown), rest = u.rows.filter((r) => !some.includes(r));
   const go = el("button", {type: "button", className: "quiet turn-off", disabled: u.running, onclick: async () => {
     go.disabled = true; go.textContent = "Looking…";
     try { await api("/api/updates", {}); await waitUpdates(); } catch (x) { go.after(el("span", {className: "error"}, x.message)); }

@@ -1,7 +1,7 @@
 """Changes settings through OpenTofu: edit a list, plan, check the plan does only what was asked, apply."""
 import json, os, pathlib, subprocess, tempfile
 
-from clients import ApiError
+from clients import ApiError, proxmox_way
 from jobkit import Stop
 
 
@@ -13,13 +13,14 @@ class Code:
 
     def env(self, part):
         s = self.secrets
+        proxmox, ca = proxmox_way(self.settings) if part == "proxmox" else ("", None)
         login = {"opnsense": {"OPNSENSE_URI": self.settings["urls"]["opnsense"], "OPNSENSE_API_KEY": s.get("opnsense_jobs_key", ""),
                               "OPNSENSE_API_SECRET": s.get("opnsense_jobs_secret", "")},
-                 "proxmox": {"PROXMOX_VE_ENDPOINT": self.settings["urls"]["proxmox"], "PROXMOX_VE_API_TOKEN": s.get("proxmox_build_token", "")},
+                 "proxmox": {"PROXMOX_VE_ENDPOINT": proxmox, "PROXMOX_VE_API_TOKEN": s.get("proxmox_build_token", "")},
                  "tailscale": {"TAILSCALE_OAUTH_CLIENT_ID": s.get("tailscale_client_id", ""), "TAILSCALE_OAUTH_CLIENT_SECRET": s.get("tailscale_client_secret", "")}}
         if not s.get("state_passphrase") or not all(login[part].values()):
             raise ApiError(f"the {part} login for changes is not set up yet: run 'lab setup'")
-        return {**os.environ, **login[part], "TF_VAR_state_passphrase": s["state_passphrase"], "TF_IN_AUTOMATION": "1"}
+        return {**os.environ, **login[part], "TF_VAR_state_passphrase": s["state_passphrase"], "TF_IN_AUTOMATION": "1", **({"SSL_CERT_FILE": ca} if ca else {})}
 
     def tofu(self, part, *args, ok=(0,), timeout=900):
         r = subprocess.run(["tofu", f"-chdir={self.root / part}", *args], env=self.env(part), text=True, capture_output=True, timeout=timeout)

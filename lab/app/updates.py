@@ -86,7 +86,7 @@ def home_assistant_row(ctx):
 
 def container_row(ctx, number, name):
     pair = app(ctx, number, name)
-    return {"version": pair[0] if pair else "", "latest": pair[1] if waits(pair) else "", "waiting": len(ctx.remote.run("proxmox", f"pending {number}", timeout=600).splitlines())}
+    return {"unknown": name in APPS and not pair, "version": pair[0] if pair else "", "latest": pair[1] if waits(pair) else "", "waiting": len(ctx.remote.run("proxmox", f"pending {number}", timeout=600).splitlines())}
 
 
 def read(state):
@@ -107,7 +107,7 @@ def look(ctx):
                   for g in (ctx.facts.get("proxmox") or {}).get("guests", []) if g["kind"] == "LXC" and g["running"] and g["id"] != ctx.settings["proxmox"]["own_id"]]
         old, rows = {r["id"]: r for r in read(ctx.state)["rows"]}, []
         for key, name, job, values, ask in every:
-            row = {"id": key, "name": name, "job": job, "values": values, "version": old.get(key, {}).get("version", ""), "latest": "", "waiting": 0, "error": ""}
+            row = {"id": key, "name": name, "job": job, "values": values, "version": old.get(key, {}).get("version", ""), "latest": "", "waiting": 0, "error": "", "unknown": False}
             try:
                 row.update(ask())
             except Exception as e:

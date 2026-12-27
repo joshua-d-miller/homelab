@@ -535,7 +535,7 @@ def update_container(ctx, v):
     pending, pair = ctx.remote.run("proxmox", f"pending {i}", timeout=600).strip(), updates.app(ctx, i, short)
     app = updates.waits(pair)
     if not pending and not app:
-        raise Stop(f"{name} is up to date")
+        raise Stop(f"Debian's packages in {name} are up to date. The app's own version can't be read here" if short in updates.APPS and not pair else f"{name} is up to date")
     health = ctx.settings["health"].get(i)
 
     def check():
