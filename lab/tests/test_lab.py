@@ -602,6 +602,13 @@ class Firewall(unittest.TestCase):
         self.assertEqual((rows[first]["managed"], rows[second]["differs"], firewall.view({"opnsense": self.facts}, gone, {})["gone"]), (False, True, ["Gone"]))
 
 
+class Refused(unittest.TestCase):
+    def test_a_refusal_names_the_privileges(self):
+        code = jobs.Code(TMP / "repo", TMP / "state", SETTINGS, {k: "x" for k in ("opnsense_jobs_key", "opnsense_jobs_secret", "state_passphrase")})
+        with mock.patch("code_tools.subprocess.run", return_value=mock.Mock(returncode=1, stderr="Unable to read firewall filter, got error: status code non-200; status code 403")):
+            self.assertRaisesRegex(clients.ApiError, "Rules \\[new\\].*Alias: Edit", code.tofu, "opnsense", "plan")
+
+
 class Lists(unittest.TestCase):
     def setUp(self):
         self.facts = good()["opnsense"]

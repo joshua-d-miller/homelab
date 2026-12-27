@@ -306,7 +306,7 @@ def copy_rules(ctx, v):
     try:
         rows = ctx.opnsense.call("firewall/alias/searchItem", {"current": 1, "rowCount": 5000, "searchPhrase": ""})["rows"]
     except ctx.code.Error as e:
-        raise Stop(f"The lists that rules use can't be read. In OPNsense, give the lab-jobs login the privilege 'Firewall: Aliases'. {e}") from None
+        raise Stop(f"The lists that rules use can't be read. In OPNsense, give the lab-jobs login the privilege 'Firewall: Alias: Edit'. {e}") from None
     held = {n for n, a in now["aliases"].items() if a["type"] in lists.HELD}
     parts = [(FILE, ADOPT, KIND, KIND + ".rule", {r["id"]: r["id"] for r in now["rules"]}, lambda key: {"filter": {"action": "pass", "direction": "in", "protocol": "any"}}),
              (lists.FILE, lists.ADOPT, lists.KIND, lists.KIND + ".list", {r["uuid"]: r["name"] for r in rows if r["name"] in held}, lambda key: {"name": key, "type": "host"})]
