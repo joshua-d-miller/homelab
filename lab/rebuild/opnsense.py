@@ -197,6 +197,8 @@ def nowhere(up):
         for cmd in (f"link add {LAN} type bridge", f"link add {WAN} type bridge", f"link set {LAN} up", f"link set {WAN} up", f"netns add {NETNS}",
                     f"link add labtest-v type veth peer name eth0 netns {NETNS}", f"link set labtest-v master {LAN} up", f"-n {NETNS} link set eth0 up"):
             run("ip", *cmd.split())
+        # Debian drops answers from addresses it has no route to. A device that is still asking for its address has no routes.
+        run("ip", "netns", "exec", NETNS, "sysctl", "-qw", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.eth0.rp_filter=0")
 
 
 def new(real):
@@ -295,7 +297,7 @@ def probe(name, port, real):
     lan = VM["address"]
     if not real:
         given = patiently("OPNsense gives out no addresses", lambda: ask_dhcp("eth0"))
-        run("ip", "addr", "add", f"{given}/24", "dev", "eth0")
+        run("ip", "addr", "replace", f"{given}/24", "dev", "eth0")
     patiently("OPNsense does not answer DNS questions", lambda: ask_dns(name, lan))
     patiently("OPNsense's own page does not open", lambda: socket.create_connection((lan, port), 3).close() or True)
     if real:
