@@ -10,7 +10,7 @@ opnsense.py rebuild real   only when the real VM is gone
 opnsense.py new|check|delete test|real    one step of it
 opnsense.py image          download the image if it isn't here yet, and print where it is
 """
-import bz2, getpass, hashlib, io, json, os, pathlib, random, re, shutil, socket, struct, subprocess, sys, tarfile, tempfile, time, urllib.request
+import atexit, bz2, getpass, hashlib, io, json, os, pathlib, random, re, shutil, socket, struct, subprocess, sys, tarfile, tempfile, time, urllib.request
 import xml.etree.ElementTree as ET
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -218,7 +218,7 @@ def new(real):
         (tmp / "cd/config.xml").write_bytes(text)
         (tmp / "cd/load.sh").write_text(LOAD)
         (tmp / "cd/report.sh").write_text(REPORT.replace("@REAL@", UPDATE if real else ""))
-        run("genisoimage", "-quiet", "-r", "-J", "-o", str(tmp / "config.iso"), str(tmp / "cd"))
+        run("genisoimage", "-quiet", "-r", "-J", "-V", "LAB", "-o", str(tmp / "config.iso"), str(tmp / "cd"))
         if not real:
             nowhere(True)
         lan, wan = (VM["lan_bridge"], VM["wan_bridge"]) if real else (LAN, WAN)
@@ -227,10 +227,15 @@ def new(real):
             "--memory", str(VM["memory_mb"] if real else 2048), "--balloon", str(VM["memory_min_mb"] if real else 0), "--scsihw", "virtio-scsi-pci",
             "--net0", f"virtio={VM['lan_mac']},bridge={lan}", "--net1", f"virtio={VM['wan_mac']},bridge={wan}", "--serial0", "socket", "--agent", "1", "--tablet", "0",
             "--onboot", "1" if real else "0")
-        run("qm", "set", str(number), "--scsi0", f"{VM['storage']}:0,import-from={disk}", "--ide2", f"{tmp / 'config.iso'},media=cdrom", "--boot", "order=scsi0")
+        run("qm", "set", str(number), "--scsi0", f"{VM['storage']}:0,import-from={disk}", "--boot", "order=scsi0")
         disk.unlink()
         run("qm", "resize", str(number), "scsi0", f"{VM['disk_gb']}G")
         say("Starting it and loading the settings...")
+        # Proxmox only takes files from its storages, but any block device. As a CD it would look for a real drive, so it goes in as a disk.
+        # The loop device goes away by itself once the VM lets go of it.
+        loop = run("losetup", "--read-only", "--find", "--show", str(tmp / "config.iso")).strip()
+        atexit.register(subprocess.run, ["losetup", "--detach", loop], stderr=subprocess.DEVNULL)
+        run("qm", "set", str(number), "--scsi1", f"{loop},ro=1,backup=0")
         run("qm", "start", str(number))
         port = Serial(number)
         port.expect("start the configuration importer:", 600, "starting")
@@ -238,13 +243,13 @@ def new(real):
         port.expect("leave blank to exit: ", 120, "opening its importer")
         port.send("!\n")
         port.expect(r"[#%] $", 30, "opening its importer")
-        port.send("sh -c 'mount -t cd9660 /dev/cd0 /mnt && sh /mnt/load.sh; umount /mnt'; exit\n")
+        port.send("sh -c 'mount -t cd9660 /dev/iso9660/LAB /mnt && sh /mnt/load.sh; umount /mnt'; exit\n")
         port.expect("lab: configuration loaded", 60, "loading the settings")
         port.expect("leave blank to exit: ", 60, "loading the settings")
         port.send("\n")
         r = port.expect(r"lab: report version=(\S*) host=(\S*) rules=(\d*) missing=(\S*) end", 1200, "starting with the settings")
-        # The settings must not stay behind on a disc the VM can read.
-        run("qm", "set", str(number), "--ide2", "none,media=cdrom")
+        # The settings must not stay behind on a disk the VM can read.
+        run("qm", "set", str(number), "--delete", "scsi1")
     want = f"{root.findtext('system/hostname')}.{root.findtext('system/domain')}"
     if r[2] != want:
         sys.exit(f"OPNsense started as {r[2]}, not as {want}, so it did not take the settings")
