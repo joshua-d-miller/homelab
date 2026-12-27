@@ -94,11 +94,16 @@ def upgrade(ct):
     run("pct", "reboot", ct)
 
 
-def setup(ct, *packages):
-    """First set-up of a container the page built. Others are refused."""
+def built(ct):
+    """Only a container the page built. Others are refused."""
     pool = next((g.get("pool") for g in json.loads(run("pvesh", "get", "/cluster/resources", "--type", "vm", "--output-format", "json")) if str(g["vmid"]) == container(ct)), None)
     if pool != POOL:
         sys.exit(f"{ct} was not built by the page")
+    return ct
+
+
+def setup(ct, *packages):
+    built(ct)
     # A new container needs a moment before its network is up.
     inside(ct, "sh", "-c", "for i in $(seq 60); do getent hosts deb.debian.org >/dev/null && exit 0; sleep 1; done; echo 'it has no internet or DNS'; exit 1")
     apt = ("env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", "-qq", "-o", "Dpkg::Options::=--force-confold")
@@ -114,6 +119,30 @@ def setup_docker(ct):
         sys.exit("Docker is installed but can't start a container. Update Proxmox itself and try again. Docker said: " + r.stdout.strip()[-300:])
     inside(ct, "docker", "image", "rm", "hello-world")
     print("Docker works: " + inside(ct, "docker", "compose", "version", "--short").strip() + " is its Compose version")
+
+
+def recipe(ct, *step):
+    """One step of a recipe from rebuild/. It runs inside the new container and nowhere else."""
+    print(inside(built(ct), "bash", "-c", sys.stdin.read(100000), "recipe", *(s for s in step if s)), end="")
+
+
+def restore(ct, name):
+    """Unpack what infra-backup kept. Only the page's own container can read it, so it is opened there and streamed over."""
+    built(ct)
+    opened = 'set -o pipefail; openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "/var/lib/lab/data/$1.tgz.enc" -pass file:<(python3 -Ic "import json; print(json.load(open(\'/etc/lab/secrets.json\'))[\'state_passphrase\'])")'
+    source = subprocess.Popen(["pct", "exec", OWN, "--", "bash", "-c", opened, "open", name], stdout=subprocess.PIPE)
+    r = subprocess.run(["pct", "exec", ct, "--", "tar", "-C", "/", "-xzpvf", "-"], stdin=source.stdout, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    source.stdout.close()
+    if source.wait() or r.returncode:
+        sys.exit(f"the data of {name} could not be put back. {r.stderr.strip()[-300:]}")
+    print(f"{sum(not l.endswith('/') for l in r.stdout.splitlines())} files")
+
+
+def contents(ct):
+    """What was added to a container: packages, services and files, by name only."""
+    print(inside(container(ct), "sh", "-c", """apt-mark showmanual | sed 's/^/packages\t/'
+systemctl list-unit-files --state=enabled --no-legend | awk '{print "services\t" $1}'
+find /etc/systemd/system /etc/cron.d /usr/local /opt /root /var/spool/cron -maxdepth 2 ! -type d ! -path '*/.*' ! -path '*.wants/*' 2>/dev/null | sed 's/^/files\t/'"""), end="")
 
 
 def has_snapshot(ct):
@@ -161,6 +190,7 @@ COMMANDS = {
     r"homekit add ([0-9a-f]{4})": add, r"homekit name ([0-9a-f]{4})": lambda s: print(inside(HOMEKIT, "hk-provision", "name", s, sys.stdin.readline(200).strip())),
     r"homepage tiles ([a-z0-9.-]+)": tiles,
     rf"proxmox pending {CT}": pending, rf"proxmox snapshot {CT}": snapshot, rf"proxmox upgrade {CT}": upgrade, rf"proxmox setup-debian {CT}": setup, rf"proxmox setup-docker {CT}": setup_docker, rf"proxmox rollback {CT}": rollback,
+    rf"proxmox recipe {CT} (install|start|check)(?: (real|test))?": recipe, rf"proxmox restore {CT} ([a-z0-9-]+)": restore, rf"proxmox contents {CT}": contents,
     rf"proxmox keep {CT}": lambda c: run("pct", "delsnapshot", container(c), SNAP), rf"proxmox status {CT}": lambda c: print(run("pct", "status", container(c))),
     rf"proxmox in-use ({IP})": in_use, r"sync ages": backup_ages,
 }

@@ -46,10 +46,11 @@ S = {
     "alias": {"Home_TVs": ("mac", "02:00:00:00:00:61\n02:00:00:00:00:63"), "Cloud_Web_Access": ("port", "80\n443\n5223"), "MC_Game_Port": ("port", "19142\n19144"), "Omada_APs": ("host", "10.0.10.6\n10.0.10.7"),
               "Internal_All": ("network", "10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\nfd00::/8")},
     "radius": dict(enabled="1", vlanassign="1", fallbackvlan_enabled="1", fallbackvlan_id=""),
-    "mdns": "10.0.10.20/32,10.0.20.20/32", "nat": "", "upnp": "0", "fail": "", "calls": [],
+    "mdns": "10.0.10.20/32,10.0.20.20/32", "nat": "", "upnp": "0", "leases": {"total": 57, "rows": []}, "fail": "", "calls": [],
 }
 
 S["rules"] = {f"00000000-0000-4000-8000-{i:012d}": r for i, r in enumerate(S["rules"])}
+S["alias"] = {f"00000000-0000-4000-9000-{i:012d}": dict(enabled="1", name=n, type=t, content=c, description="") for i, (n, (t, c)) in enumerate(S["alias"].items())}
 # What OPNsense fills in for a rule, and the fields it returns as {option: {value, selected}}.
 PICKS = ("interface categories action direction ipprotocol protocol icmptype tcpflags1 tcpflags2 sched statetype state-policy overload shaper1 shaper2 gateway replyto prio set-prio set-prio-low tos").split()
 RULE = {**dict.fromkeys(PICKS, ""), "statetype": "keep", "nosync": "0", "allowopts": "0", "log": "0", "nopfsync": "0", "disablereplyto": "0", "tcpflags_any": "0", "interfacenot": "0", "source_not": "0", "destination_not": "0",
@@ -71,13 +72,12 @@ def many(tag, rows):
 def config():
     VLAN = {"lan": 10, "opt1": 20, "opt2": 30, "opt3": 40}
     faces = {"wan": ("igb0", ""), "lan": ("vtnet0", "LAN"), "opt1": ("vtnet0_vlan20", "IoT"), "opt2": ("vtnet0_vlan30", "Guest"), "opt3": ("vtnet0_vlan40", "Work")}
-    aliases = {f"00000000-0000-4000-9000-{i:012d}": dict(enabled="1", name=n, type=t, content=c, description="") for i, (n, (t, c)) in enumerate(S["alias"].items())}
     subnets = {u: dict(subnet=n, description="", pools=n.replace("0/24", "100-") + n.replace("0/24", "199")) for u, n in SUBNETS.items()}
     return ("<?xml version=\"1.0\"?>\n<opnsense><system><user><name>root</name><password>SECRET-hash</password><otp_seed>SECRET-otp</otp_seed></user></system>"
             "<interfaces>" + "".join(xml(k, {"if": i, "descr": d, "enable": "1", **({"ipaddr": "dhcp"} if k == "wan" else {"ipaddr": f"10.0.{VLAN[k]}.1", "subnet": "24"})}) for k, (i, d) in faces.items()) + "</interfaces>"
             "<vlans>" + "".join(xml("vlan", {"if": "vtnet0", "tag": t, "vlanif": f"vtnet0_vlan{t}"}) for t in (20, 30, 40)) + "</vlans>"
             "<nat><outbound><mode>automatic</mode></outbound>" + S["nat"] + "</nat><filter><rule><type>pass</type><interface>lan</interface><disabled>1</disabled></rule></filter>"
-            "<OPNsense><Firewall><Filter><rules>" + many("rule", S["rules"]) + "</rules></Filter><Alias><aliases>" + many("alias", aliases) + "</aliases></Alias></Firewall>"
+            "<OPNsense><Firewall><Filter><rules>" + many("rule", S["rules"]) + "</rules></Filter><Alias><aliases>" + many("alias", S["alias"]) + "</aliases></Alias></Firewall>"
             "<freeradius><general>" + "".join(xml(k, v) for k, v in S["radius"].items()) + "</general><client><clients>" + many("client", S["client"]) + "</clients></client>"
             "<user><users>" + many("user", S["user"]) + "</users></user></freeradius>"
             "<Kea><dhcp4><subnets>" + many("subnet4", subnets) + "</subnets><reservations>" + many("reservation", S["reservation"]) + "</reservations></dhcp4></Kea>"
@@ -91,6 +91,11 @@ def shown(kind, row):
     if kind == "rules":
         row = {**RULE, **row}
         return {"rule": {k: {o: {"value": o, "selected": 1} for o in v.split(",")} if k in PICKS else v for k, v in row.items()}}
+    if kind == "alias":
+        row = {**dict.fromkeys(("proto", "interface", "categories", "updatefreq", "path_expression"), ""), "counters": "0", **row}
+        pick = lambda text, cut=",": {o: {"value": o, "selected": 1} for o in text.split(cut) if o}
+        return {"alias": {**row, "type": pick(row["type"]), "proto": pick(row["proto"]), "interface": pick(row["interface"]), "categories": pick(row["categories"]),
+                          "content": {**pick(row["content"], "\n"), "Some_Other": {"value": "Some_Other", "selected": 0}}}}
     out = dict(row)
     for key in CHOICES & row.keys():
         chosen = [v for v in row[key].split(",") if v]
@@ -137,23 +142,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 out = [{"status": "OK", "domain": d, **({"action": "Block", "bl": BLOCKS["hgz003"], "category": "HaGeZi", "source_nets": []} if hit else {"action": "Pass"})}]
             return self.reply(out)
         if path == "/api/kea/leases4/search":
-            return self.reply({"total": 57, "rows": []})
+            return self.reply(S["leases"])
         if path == "/api/freeradius/user/searchuser":
-            return self.reply({"rows": [{"uuid": u, **r} for u, r in S["user"].items()]})
+            return self.reply({"total": len(S["user"]), "rows": [{"uuid": u, **r} for u, r in S["user"].items()]})
         if path == "/api/freeradius/client/searchclient":
             return self.reply({"rows": [{"uuid": u, **{k: r[k] for k in ("enabled", "name", "secret", "ip")}} for u, r in S["client"].items()]})
         m = re.fullmatch(r"/api/firewall/aliasutil/(add|delete)/(\w+)", path)
         if m:
-            name = next(n for n in S["alias"] if n.lower().replace("_", "") == m[2])
-            kind, rows = S["alias"][name][0], S["alias"][name][1].split("\n")
+            row = next(r for r in S["alias"].values() if r["name"].lower().replace("_", "") == m[2])
+            rows = row["content"].split("\n")
             rows = [r for r in rows if r != body["address"]] + [body["address"]] * (m[1] == "add")
-            S["alias"][name] = (kind, "\n".join(rows))
+            row["content"] = "\n".join(rows)
             return self.reply({"status": "done"})
         if path == "/api/unbound/settings/searchdnsbl":
             return self.reply({"rows": [{"uuid": u, **r} for u, r in S["blocklist"].items()]})
+        if path == "/api/firewall/alias/searchitem":  # it also lists the ones OPNsense makes itself
+            return self.reply({"rows": [{"uuid": "bogons", "name": "bogons", "type": "external"}] + [{"uuid": u, "name": r["name"], "type": r["type"]} for u, r in S["alias"].items()]})
+        if path == "/api/firewall/alias/reconfigure":
+            return self.reply({"status": "ok"})
         if path == "/api/firewall/filter/apply":
             return self.reply({"status": "OK\n\n"})
-        m = re.fullmatch(r"/api/(?:unbound/settings|kea/dhcpv4|freeradius/user|freeradius/client|firewall/filter)/(add|get|set|del)(hostoverride|dnsbl|reservation|user|client|rule)(?:/([\w-]+))?", path)
+        path = re.sub("^/api/firewall/alias/(add|get|set|del)item", r"/api/firewall/filter/\1alias", path)
+        m = re.fullmatch(r"/api/(?:unbound/settings|kea/dhcpv4|freeradius/user|freeradius/client|firewall/filter)/(add|get|set|del)(hostoverride|dnsbl|reservation|user|client|rule|alias)(?:/([\w-]+))?", path)
         if not m:
             print("NOT FOUND", self.command, self.path, flush=True)
             return self.reply({"message": "Not found"}, 404)

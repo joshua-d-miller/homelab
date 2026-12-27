@@ -1,7 +1,7 @@
 """The lab: collects facts, runs the checks, runs jobs and keeps the git history."""
 import contextlib, datetime, fcntl, json, os, pathlib, secrets as random, subprocess, threading, time
 
-import collect, firewall, jobs, roadmap, rules, speed, tailnet, wifi
+import collect, firewall, jobs, lists, roadmap, rules, speed, tailnet, wifi
 from clients import ApiError, HomeAssistant
 
 ROOT = pathlib.Path(os.environ.get("LAB_ROOT") or pathlib.Path(__file__).resolve().parent.parent)
@@ -101,7 +101,8 @@ class Lab:
             raise rules.Unknown(str(e)) from None
         if differs:
             raise rules.Broken("a setting managed here was changed somewhere else. 'Match OPNsense to the code' shows what")
-        return "names, reservations, blocklists and firewall rules match git" if self.code("opnsense/rules.json") else "names, reservations and blocklists match git"
+        more = [n for n, f in (("firewall rules", firewall.FILE), ("firewall lists", lists.FILE)) if self.code(f)]
+        return ", ".join(["names", "reservations", "blocklists", *more]) + " match git"
 
     def check_tailscale(self, facts, settings):
         if not tailnet.same("\n".join(rules.fact(facts, "tailscale", "policy")), self.code("tailscale/policy.hujson")):
@@ -132,7 +133,9 @@ class Lab:
     # ---- pages that are read from the facts and the code
     def firewall_view(self):
         facts = self.facts()
-        return firewall.view(facts, self.code(firewall.FILE) or {}, load(STATE / "rule-ids.json", {})) if facts["opnsense"] else {"networks": [], "aliases": [], "gone": [], "taken_over": False}
+        if not facts["opnsense"]:
+            return {"networks": [], "aliases": [], "gone": [], "taken_over": False}
+        return {**firewall.view(facts, self.code(firewall.FILE) or {}, load(STATE / "rule-ids.json", {})), **lists.view(facts, self.code(lists.FILE) or {})}
 
     def wifi_view(self):
         return wifi.view(self.facts(), self.code(wifi.FILE) or {}, bool(self.secrets.get("omada_jobs_client_id")))

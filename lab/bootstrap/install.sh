@@ -49,8 +49,8 @@ if ! pct exec "$CTID" -- test -d "$REPO/.git"; then
         pct push "$CTID" "$RESTORE" /root/restore.tgz
         pct exec "$CTID" -- sh -c 'set -e; apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git >/dev/null
             cd /root; tar -xzf restore.tgz; git clone -q homelab-private.bundle /opt/homelab-private; git -C /opt/homelab-private remote remove origin
-            mkdir -p /var/lib/lab; cp -r state runs /var/lib/lab/; [ ! -e status.json ] || cp status.json /var/lib/lab/
-            rm -rf restore.tgz homelab-private.bundle state runs status.json'
+            mkdir -p /var/lib/lab; cp -r state runs /var/lib/lab/; [ ! -e data ] || cp -rp data /var/lib/lab/; [ ! -e status.json ] || cp status.json /var/lib/lab/
+            rm -rf restore.tgz homelab-private.bundle state runs data status.json'
     else
         tar -C "$HERE" --exclude=.git --exclude=.terraform --exclude='*.tfstate*' -cf "$TMP/repo.tar" .
         pct push "$CTID" "$TMP/repo.tar" /root/repo.tar

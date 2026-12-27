@@ -6,7 +6,7 @@ Small tools from a home network built around Proxmox, OPNsense, Omada and Home A
 |---|---|
 | [`dns/`](dns/) | Keeps DNS (BIND), DHCP leases (Kea) and Omada client names in step, from one list of names. |
 | [`homekit/`](homekit/) | `hk-provision`: brings a factory-reset Meross HomeKit device back onto Wi-Fi, re-pairs it to Home Assistant and restores its name, area and entity IDs. With its small Home Assistant helper (`homekit/ha/`), the HA HomeKit Bridge keeps the same accessory, so Apple Home keeps the name, room and automations. Can also add each device to Meross LAN so firmware updates show up in Home Assistant. |
-| [`lab/`](lab/) | One page to see and run the homelab: live status, a network map, nightly checks, and jobs with a preview and undo. DNS names, blocklists and containers are kept as OpenTofu code, with exercises for learning infrastructure as code. |
+| [`lab/`](lab/) | One page to see and run the homelab: live status, a network map, nightly checks, and jobs with a preview and undo. DNS names, blocklists, firewall rules and containers are kept as OpenTofu code, with exercises for learning infrastructure as code. |
 
 More will be added as they're cleaned up for sharing.
 

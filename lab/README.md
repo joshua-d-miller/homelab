@@ -47,7 +47,7 @@ Save each in your password manager. Press Enter at a prompt to skip one for now.
 | Login | Where | What it needs |
 |---|---|---|
 | OPNsense, view | System → Access → Users: `lab-view` | Only *Diagnostics: Configuration History* and *Deny config write*. Create an API key |
-| OPNsense, jobs | The same: `lab-jobs` | Only *Services: Unbound*, *Services: FreeRADIUS*, *Services: DHCP: Kea(v4)*, *Firewall: Rules* and *Diagnostics: PF Table IP addresses*. Create an API key |
+| OPNsense, jobs | The same: `lab-jobs` | Only *Services: Unbound*, *Services: FreeRADIUS*, *Services: DHCP: Kea(v4)*, *Firewall: Rules*, *Firewall: Aliases* and *Diagnostics: PF Table IP addresses*. Create an API key |
 | Omada | Global view → Settings → Platform Integration → Open API | A new app in client mode with the **Viewer** role |
 | Omada, jobs, optional | The same place | A second app in client mode with the **Admin** role, for this site only. Without it the page can look but not change |
 | Nginx Proxy Manager | Users → Add User: `lab` | Not an administrator. Item visibility *All*, Proxy Hosts *Manage*, Access Lists *View*, SSL Certificates *View*, the rest *Hidden* |
@@ -107,7 +107,7 @@ lab job publish-site name=lab title=Lab scheme=http host=10.0.10.21 port=8080
 
 Open it, sign in, and run **Jobs → Describe your network** to give the page a name and add your provider and modem to the map.
 
-Then, if you want to change firewall rules from the page, run **Jobs → Copy the firewall rules into the code** once. It changes nothing in OPNsense.
+Then, if you want to change firewall rules and lists (aliases) from the page, run **Jobs → Copy the firewall into the code** once. It changes nothing in OPNsense.
 
 Firewall and Tailscale changes have extra protection. They are refused when they would break one of the checks or let the internet in. After applying, the page asks if everything still works. Without a yes within two minutes the change goes back by itself. That only works while the container keeps running, so keep a second way into your firewall.
 
@@ -152,6 +152,7 @@ These go in `config/settings.json` inside the container:
 | Folder | Holds |
 |---|---|
 | `opnsense/`, `proxmox/`, `tailscale/` | OpenTofu code, and the `.json` lists it reads |
+| `rebuild/` | Recipes to make a container again from nothing. `dns.sh` is the example |
 | `app/` | The page (Python standard library and PyYAML, no framework), the jobs and the checks |
 | `config/` | Your settings |
 | `dashboards/`, `roadmap.json`, `guides.json` | What the tabs with those names show |
@@ -161,7 +162,11 @@ These go in `config/settings.json` inside the container:
 
 ## Backup and restore
 
-Every night at 1:30 the Proxmox host copies the private repo, its history and the encrypted state to a folder in your Syncthing container, set in `bootstrap/infra-backup.sh`. Logins are left out. To rebuild:
+Every night at 1:30 the Proxmox host copies the private repo, its history and the encrypted state to a folder in your Syncthing container, set in `bootstrap/infra-backup.sh`. Logins are left out.
+
+The same script keeps the data of each container that has a recipe in `rebuild/`, encrypted with the state passphrase. **Rebuild a container from git** follows the recipe and puts the data back. While the real container exists it works on a copy, checks it, lists what the copy lacks, and deletes it. When the real one is gone, it builds that. The example rebuilds [dns-sync](../dns) with BIND. If you don't run that, remove it from `rebuild/recipes.json` and `bootstrap/infra-backup.sh`.
+
+To rebuild the page itself:
 
 ```sh
 RESTORE=infra-backup.tgz bootstrap/install.sh

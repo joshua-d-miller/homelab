@@ -80,7 +80,6 @@ def view(facts, code, ids):
     name = lambda k: f["interfaces"].get(k, {}).get("name", k) or k
     order = sorted(sections, key=lambda k: (k != "", f["interfaces"].get(k, {}).get("vlan", 0), k))
     return {"networks": [{"id": k, "name": name(k) if k else "Several networks at once", "vlan": f["interfaces"].get(k, {}).get("vlan") or "", "rules": sections[k]} for k in order],
-            "aliases": [{"name": n, "type": a["type"], "about": a.get("description", ""), "holds": a["content"]} for n, a in sorted(f["aliases"].items())],
             "taken_over": bool(code), "gone": gone}
 
 
@@ -110,7 +109,7 @@ def ends(facts):
 def managed(ctx):
     code = ctx.code.read(FILE)
     if not code:
-        raise Stop("The firewall rules are not in the code yet. Run 'Copy the firewall rules into the code' first. It changes nothing in OPNsense")
+        raise Stop("The firewall rules are not in the code yet. Run 'Copy the firewall into the code' first. It changes nothing in OPNsense")
     return code
 
 
@@ -189,20 +188,32 @@ def neighbours(code, name, without=""):
 
 # ---- The jobs ------------------------------------------------------------------------------------------------------
 
-def guard(ctx, new, old):
-    """Refuse a change that would break a house rule. Uses OPNsense as it is right now."""
-    facts = {"opnsense": ctx.fresh("opnsense")}
-    ids = ctx.code.ids("opnsense", KIND)
-    others = [r for r in facts["opnsense"]["rules"] if ids.get(r["id"]) not in old]
-
-    def check(code):
-        rows = sorted([*others, *(as_fact(k, r) for k, r in code.items())], key=lambda r: (r["sequence"], r["id"]))
-        return {r["id"]: r for r in rules.run({**facts, "opnsense": {**facts["opnsense"], "rules": rows}}, ctx.settings, only=GUARDED)}
-    before, after = check(old), check(new)
+def hold(ctx, before, after):
+    """Refuse a change that would break a house rule. Both are OPNsense's facts: as it is right now, and as it would be."""
+    check = lambda f: {r["id"]: r for r in rules.run({"opnsense": f}, ctx.settings, only=GUARDED)}
+    before, after = check(before), check(after)
     broken = [r for k, r in after.items() if r["outcome"] != "pass" and before[k]["outcome"] == "pass"]
     if broken:
         raise Stop("This would break a house rule. " + " ".join(f"{r['name']}: {r['detail']}." for r in broken))
     return " ".join(f"Already failing before this change: {r['name']}." for r in before.values() if r["outcome"] == "fail")
+
+
+def guard(ctx, new, old):
+    now, ids = ctx.fresh("opnsense"), ctx.code.ids("opnsense", KIND)
+    others = [r for r in now["rules"] if ids.get(r["id"]) not in old]
+    with_code = lambda code: {**now, "rules": sorted([*others, *(as_fact(k, r) for k, r in code.items())], key=lambda r: (r["sequence"], r["id"]))}
+    return hold(ctx, with_code(old), with_code(new))
+
+
+def careful(ctx, lines, tf, already="", after=""):
+    """Change the firewall, check it still works, and go back without a yes."""
+    def works():
+        live.internet(None, None, None)
+        ctx.fresh("opnsense")
+        return "the internet and OPNsense both answer"
+    return Plan(lines + ["The house rules still hold"], [Step("Change OPNsense", tf.apply, tf.undo), Step("Check the network still works", lambda: ctx.wait("The network answering", works, 1))],
+                detail=tf.text, discard=tf.discard, after=after, warning=already,
+                confirm="Open a website and one of your apps in another tab. Connections that were already open don't count.")
 
 
 def change(ctx, old, new, lines, after=""):
@@ -218,15 +229,8 @@ def change(ctx, old, new, lines, after=""):
     already = guard(ctx, new, old)
     tf = ctx.code.plan("opnsense", {FILE: new}, expect)
 
-    def works():
-        live.internet(None, None, None)
-        ctx.fresh("opnsense")
-        return "the internet and OPNsense both answer"
     moved = sum(k in old and k in new and {**old[k], "sequence": 0} == {**new[k], "sequence": 0} and old[k] != new[k] for k in new)
-    return Plan(lines + ([f"Renumber {moved} rule{'s' * (moved > 1)}, so the order comes out right"] if moved else []) + ["The house rules still hold"],
-                [Step("Change OPNsense", tf.apply, tf.undo), Step("Check the network still works", lambda: ctx.wait("The network answering", works, 1))],
-                detail=tf.text, discard=tf.discard, after=after, warning=already,
-                confirm="Open a website and one of your apps in another tab. Connections that were already open don't count.")
+    return careful(ctx, lines + ([f"Renumber {moved} rule{'s' * (moved > 1)}, so the order comes out right"] if moved else []), tf, already, after)
 
 
 def add_rule(ctx, v):
@@ -294,39 +298,54 @@ def remove_rule(ctx, v):
 
 
 def copy_rules(ctx, v):
-    """Make the code say what OPNsense has. The provider reads each rule itself, so nothing is lost in translation."""
-    old, ids = ctx.code.read(FILE), ctx.code.ids("opnsense", KIND)
-    now = [r["id"] for r in ctx.fresh("opnsense")["rules"]]
-    if not now:
+    """Make the code say what OPNsense has. The provider reads each rule and list itself, so nothing is lost in translation."""
+    import lists  # it builds on this file
+    now = ctx.fresh("opnsense")
+    if not now["rules"]:
         raise Stop("OPNsense has no rules in the new format, so there is nothing to copy")
-    adopt = {u: u for u in now if u not in ids}
-    blank = {"filter": {"action": "pass", "direction": "in", "protocol": "any"}}
-    keys = [ids.get(u, u) for u in now]
-    look = ctx.code.plan("opnsense", {FILE: {k: old.get(k, blank) for k in keys}, ADOPT: adopt})
     try:
-        found = {k: look.found.get(f'{KIND}.rule["{k}"]') for k in keys}
+        rows = ctx.opnsense.call("firewall/alias/searchItem", {"current": 1, "rowCount": 5000, "searchPhrase": ""})["rows"]
+    except ctx.code.Error as e:
+        raise Stop(f"The lists that rules use can't be read. In OPNsense, give the lab-jobs login the privilege 'Firewall: Aliases'. {e}") from None
+    held = {n for n, a in now["aliases"].items() if a["type"] in lists.HELD}
+    parts = [(FILE, ADOPT, KIND, KIND + ".rule", {r["id"]: r["id"] for r in now["rules"]}, lambda key: {"filter": {"action": "pass", "direction": "in", "protocol": "any"}}),
+             (lists.FILE, lists.ADOPT, lists.KIND, lists.KIND + ".list", {r["uuid"]: r["name"] for r in rows if r["name"] in held}, lambda key: {"name": key, "type": "host"})]
+    old, new, adopt, first, where = {}, {}, {}, {}, {}
+    for file, adopts, kind, place, there, blank in parts:
+        old[file], ids = ctx.code.read(file), ctx.code.ids("opnsense", kind)
+        adopt[adopts] = {k: u for u, k in there.items() if u not in ids}
+        where[file] = {k: f'{place}["{k}"]' for k in (ids.get(u, k) for u, k in there.items())}
+        first[file] = {k: old[file].get(k) or blank(k) for k in where[file]}
+    look = ctx.code.plan("opnsense", {**first, **adopt})
+    try:
+        for file, keys in where.items():
+            found = {k: look.found.get(a) for k, a in keys.items()}
+            if not all(found.values()):
+                raise Stop("OPNsense's rules changed while they were being read. Try again")
+            new[file] = {k: compact(r) for k, r in found.items()}
     finally:
         look.discard()
-    if not all(found.values()):
-        raise Stop("OPNsense's rules changed while they were being read. Try again")
-    new = {k: compact(r) for k, r in found.items()}
     if new == old:
-        raise Stop("The code already has every rule as it is in OPNsense")
+        raise Stop("The code already has every rule and list as it is in OPNsense")
     try:
-        tf = ctx.code.plan("opnsense", {FILE: new, ADOPT: adopt}, {})
+        tf = ctx.code.plan("opnsense", {**new, **adopt}, {})
     except ctx.code.Error as e:
         raise Stop(f"The rules can't be copied exactly, so nothing was changed. {e}") from None
 
     def do():
         tf.apply()
-        ctx.code.write(ADOPT, {})
-        return f"{len(new)} rules are in the code"
-    name = lambda k, rows: rows[k].get("description") or k
-    lines = [f"Copy {len(new)} firewall rules from OPNsense into the code. Nothing in OPNsense changes"]
-    if old:
-        lines += [f"New: {name(k, new)}" for k in new if k not in old] + [f"Gone: {name(k, old)}" for k in old if k not in new] + [f"Changed: {name(k, new)}" for k in new if k in old and new[k] != old[k]]
-    return Plan(lines, [Step("Copy them", do)], detail=tf.text, discard=tf.discard,
-                after="The Firewall page can now add, change, move and delete rules." if not old else "")
+        for file in adopt:
+            ctx.code.write(file, {})
+        return f"{len(new[FILE])} rules and {len(new[lists.FILE])} lists are in the code"
+    lines = ["Nothing in OPNsense changes"]
+    for file, what in ((lists.FILE, "list"), (FILE, "rule")):
+        was, now_ = old[file], new[file]
+        name = lambda r, k: r.get("name") or r.get("description") or k
+        if not was:
+            lines.insert(0, f"Copy {len(now_)} firewall {what}s from OPNsense into the code")
+        else:
+            lines += [f"New {what}: {name(r, k)}" for k, r in now_.items() if k not in was] + [f"Gone {what}: {name(r, k)}" for k, r in was.items() if k not in now_] + [f"Changed {what}: {name(r, k)}" for k, r in now_.items() if k in was and r != was[k]]
+    return Plan(lines, [Step("Copy them", do)], detail=tf.text, discard=tf.discard, after="" if all(old.values()) else "The Firewall page can now change them.")
 
 
 rule = Field("rule", "Rule", kind="select", choices=places)
@@ -342,7 +361,7 @@ SHAPE = (
     Field("source_port", "From port", r"[A-Za-z0-9_,-]+", optional=True, hint="almost always blank"),
     Field("version", "IP version", kind="select", choices=lambda c: list(VERSIONS.items())))
 JOBS = [
-    Job("copy-rules", "Copy the firewall rules into the code", "Firewall", "Run once to start, or after changing a rule in OPNsense.", copy_rules),
+    Job("copy-rules", "Copy the firewall into the code", "Firewall", "Its rules and the lists they use. Run once to start, or after changing one in OPNsense.", copy_rules),
     Job("add-rule", "Add a firewall rule", "Firewall", "Checked against the house rules before anything changes.", add_rule,
         (*SHAPE, Field("before", "Put it above", kind="select", optional=True, choices=lambda c: [("", "Nothing: put it last"), *places(c)])), hidden=True),
     Job("edit-rule", "Change a firewall rule", "Firewall", "Checked against the house rules before anything changes.", edit_rule, (rule, *SHAPE), hidden=True),

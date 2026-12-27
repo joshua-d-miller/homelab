@@ -13,7 +13,7 @@ cd /
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin   # "pct exec" leaves out /usr/local
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq ca-certificates curl git openssh-client python3 python3-yaml unzip >/dev/null
+apt-get install -y -qq ca-certificates curl git openssh-client openssl python3 python3-yaml unzip >/dev/null
 
 if ! tofu version 2>/dev/null | grep -F "v$TOFU_VERSION" >/dev/null; then
     TMP="$(mktemp -d)"

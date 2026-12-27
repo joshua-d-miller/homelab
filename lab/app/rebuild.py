@@ -1,0 +1,75 @@
+"""Rebuild a container from git: the recipe in rebuild/, plus the data its nightly backup kept. Tried on a copy for as long as the real one exists."""
+import datetime
+
+import containers
+from jobkit import Field, Job, Plan, Step, Stop
+
+RECIPES = "rebuild/recipes.json"
+
+
+def choices(ctx):
+    return [(n, f"{n}: {r['about']}") for n, r in ctx.code.read(RECIPES).items()]
+
+
+def extras(real, copy):
+    """What the real container has and the rebuilt one lacks. These are the things the recipe forgot."""
+    more = {}
+    for kind, name in sorted({tuple(l.split("\t", 1)) for l in real.splitlines() if "\t" in l} - {tuple(l.split("\t", 1)) for l in copy.splitlines() if "\t" in l}):
+        more.setdefault(kind, []).append(name)
+    return "; ".join(f"{kind}: {', '.join(names)}" for kind, names in more.items())
+
+
+def rebuild(ctx, v):
+    name = v["container"]
+    recipe, script = ctx.code.read(RECIPES)[name], ctx.code.read(f"rebuild/{name}.sh")
+    data = ctx.state / "data" / f"{name}.tgz.enc"
+    if not data.exists():
+        raise Stop(f"There is no backup of {name}'s data yet. It is made every night at 1:30. To make one now, run infra-backup on the Proxmox host")
+    saved = datetime.datetime.fromtimestamp(data.stat().st_mtime)
+    room = containers.Room(ctx, recipe["memory_mb"])
+    here = {g["vmid"]: g.get("name") for g in room.guests}
+    real = recipe["id"] not in here and name not in here.values()
+    if not real and here.get(recipe["id"]) != name:
+        raise Stop(f"The recipe says {name} is number {recipe['id']}, but Proxmox disagrees. Correct rebuild/recipes.json")
+    new = name if real else name + "-test"
+    if new in here.values():
+        raise Stop(f"There is still a {new} from an earlier try. Remove it with 'Delete a container' first")
+    if real:
+        if ctx.remote.run("proxmox", f"in-use {recipe['address']}").strip() == "yes":
+            raise Stop(f"Something already answers at {recipe['address']}, the address of {name}")
+        number, address = recipe["id"], recipe["address"]
+    else:
+        number, address = room.number(), room.address()
+    code = ctx.code.read(containers.FILE)
+    row = room.row(number, address, recipe["cores"], recipe["memory_mb"], recipe["disk_gb"])
+    # Others the code knows but Proxmox lost come back empty, or OpenTofu would refuse to do only this one.
+    lost = [n for n, c in code.items() if n != new and c["id"] not in here]
+    tf = ctx.code.plan("proxmox", {containers.FILE: {**code, new: row}}, {containers.address(n): "create" for n in (new, *lost)})
+    ask = lambda what, stdin="", timeout=600: ctx.remote.run("proxmox", what, stdin, timeout=timeout).strip()
+
+    def check():
+        said = ask(f"recipe {number} check", script)
+        missing = "" if real else extras(ask(f"contents {recipe['id']}"), ask(f"contents {number}"))
+        return said + (f". Only the real one has: {missing}" if missing else "" if real else ". Nothing else is on the real one")
+
+    def remove():
+        left = {k: c for k, c in ctx.code.read(containers.FILE).items() if k != new}
+        ctx.code.plan("proxmox", {containers.FILE: left}, {containers.address(new): "delete"}).apply()
+    steps = [Step("Create it", tf.apply, tf.undo), Step("Install Debian's updates", lambda: ask(f"setup-debian {number}", timeout=1800) and None),
+             Step("Follow the recipe", lambda: ask(f"recipe {number} install", script, 1800) and None),
+             Step("Put its data back", lambda: ask(f"restore {number} {name}")),
+             Step("Start it", lambda: ask(f"recipe {number} start {'real' if real else 'test'}", script) and None), Step("Check it works", check)]
+    lines = [f"{name} is gone, so this builds it again as number {number} at {address}" if real else f"{name} is running and stays as it is. This builds a copy, {new}, as number {number} at {address}",
+             f"Follow the recipe in rebuild/{name}.sh", f"Put back its data from {saved:%A %-d %B, %H:%M}"]
+    if lost:
+        lines.append("Also create again, but empty: " + ", ".join(lost))
+    if not real:
+        steps.append(Step("Delete the copy", remove))
+        lines += ["Check that the copy works, and list what the real one has that the copy lacks", "Delete the copy"]
+    old = datetime.datetime.now() - saved > datetime.timedelta(days=2)
+    return Plan(lines, steps, detail=tf.text, discard=tf.discard, warning="Its data has not been backed up for more than two days. Check infra-backup on the Proxmox host." if old else "",
+                after="" if real else f"The recipe works. Before you trust it alone, look at what only the real {name} has. If something in that list matters, it belongs in the recipe. Keep the normal backup of {name} until then.")
+
+
+JOBS = [Job("rebuild-container", "Rebuild a container from git", "Containers", "Tries it on a copy. If the real one is gone, it builds that.", rebuild,
+            (Field("container", "Container", kind="select", choices=choices),))]

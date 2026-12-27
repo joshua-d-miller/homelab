@@ -4,7 +4,7 @@ The networks as they should be live in omada/wifi.json, without their passwords.
 """
 import ipaddress, re
 
-import collect, rules
+import collect, lists, rules
 from clients import ApiError
 from code_tools import reservation
 from jobkit import Field, Job, Plan, Step, Stop
@@ -320,6 +320,8 @@ def ap_lists(net, addresses):
 
 def list_step(ctx, name, ip, add=True):
     def tell(what):
+        if lists.put(ctx, name, ip, what == "add"):
+            return
         r = ctx.opnsense.call(f"firewall/alias_util/{what}/{name}", {"address": ip})
         if (r or {}).get("status") != "done":
             raise ApiError(f"OPNsense did not change the list {name}")

@@ -15,7 +15,7 @@ sys.dont_write_bytecode = True
 sys.path[:0] = [str(TMP / "repo/app"), str(HERE)]
 from unittest import mock
 
-import boards, clients, collect, firewall, jobs, lab as labs, live, netmap, page, roadmap, rules, server, speed, tailnet, wifi  # noqa: E402
+import boards, clients, collect, containers, firewall, jobs, lab as labs, lists, live, netmap, page, rebuild, roadmap, rules, server, speed, tailnet, wifi  # noqa: E402
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
 
 subprocess.run(["git", "init", "-q", "-b", "main", TMP / "repo"], check=True)
@@ -182,7 +182,7 @@ class Containers(unittest.TestCase):
         Ctx.code.read = lambda p: {}
         Ctx.code.plan = lambda folder, files, only: made.update(files["proxmox/containers.json"]["app"]) or mock.Mock(text="", apply=None)
         Ctx.remote.run = lambda where, command: "yes" if command.split()[1] in on else "no"
-        jobs.create_container(Ctx, {"name": "app", "install": "docker", "address": address, "cores": "1", "memory": "512", "disk": "8", "ssh_key": ""})
+        containers.create_container(Ctx, {"name": "app", "install": "docker", "address": address, "cores": "1", "memory": "512", "disk": "8", "ssh_key": ""})
         return made["address"]
 
     def test_picks_a_free_address(self):
@@ -194,6 +194,48 @@ class Containers(unittest.TestCase):
         for a, why in (("10.0.10.21", "something else"), ("10.0.10.1", "something else"), ("10.0.10.22", "reserved"), ("10.0.10.23", "has a name"), ("10.0.10.150", "hands out"), ("10.0.20.9", "main network")):
             with self.subTest(a), self.assertRaisesRegex(jobs.Stop, why):
                 self.plan(a)
+
+    def rebuild(self, gone=False, made="", age=0, code={}):
+        """Plan a rebuild of the dns container with everything around it made up."""
+        guests = [{"vmid": 101, "name": "omada", "type": "lxc", "node": "pve"}] + [{"vmid": 104, "name": "dns", "type": "lxc", "node": "pve"}] * (not gone) + [{"vmid": 300, "name": made, "type": "lxc", "node": "pve"}] * bool(made)
+        answers = {"/cluster/resources?type=vm": guests, "/nodes": [{"node": "pve"}], "/nodes/pve/status": {"memory": {"used": 1, "total": 2**34}},
+                   "/nodes/pve/storage/local/content?content=vztmpl": [{"volid": "local:vztmpl/debian-13-standard_13.1-2_amd64.tar.zst"}]}
+        asked, files = [], {containers.FILE: dict(code), **{f: json.loads((TMP / "repo" / f).read_text()) for f in (rebuild.RECIPES,)}, "rebuild/dns.sh": "script"}
+        self.address = files[rebuild.RECIPES]["dns"]["address"]
+
+        def run(where, command, stdin="", timeout=0):
+            asked.append(command)
+            return "no" if "in-use" in command else "files\t/a\nfiles\t/b" if command == "contents 104" else "files\t/a" if "contents" in command else "fine" if "check" in command else ""
+        ctx = mock.Mock(settings=SETTINGS, state=TMP / "state", fresh=lambda s: good()["opnsense"], code=mock.Mock(read=lambda f: copy.deepcopy(files[f])))
+        ctx.proxmox.get = lambda path: answers.get(path, {})
+        ctx.remote.run = run
+        ctx.code.plan.side_effect = lambda part, edits, expect: mock.Mock(text="", apply=lambda: files.update(edits), undo=None, expect=expect)
+        kept = TMP / "state/data/dns.tgz.enc"
+        kept.parent.mkdir(exist_ok=True)
+        kept.touch()
+        os.utime(kept, (time.time() - age,) * 2)
+        self.addCleanup(kept.unlink, missing_ok=True)
+        plan = rebuild.rebuild(ctx, {"container": "dns"})
+        return plan, [s.do() for s in plan.steps], asked, files[containers.FILE], ctx.code.plan.call_args_list
+
+    def test_a_rebuild_is_tried_on_a_copy(self):
+        plan, notes, asked, left, plans = self.rebuild()
+        self.assertEqual((left, len(plans), plan.warning), ({}, 2, ""))
+        self.assertEqual([a for a in asked if "in-use" not in a], ["setup-debian 208", "recipe 208 install", "restore 208 dns", "recipe 208 start test", "recipe 208 check", "contents 104", "contents 208"])
+        self.assertIn("Only the real one has: files: /b", notes[5])
+        self.assertIn("more than two days", self.rebuild(age=3 * 86400)[0].warning)
+
+    def test_a_missing_container_is_built_for_real(self):
+        plan, _, asked, left, plans = self.rebuild(gone=True, code={"photos": {"id": 209}})
+        self.assertEqual((left["dns"]["id"], left["dns"]["address"]), (104, self.address + "/24"))
+        self.assertIn("recipe 104 start real", asked)
+        self.assertEqual(plans[0].args[2], {containers.address(n): "create" for n in ("dns", "photos")})
+
+    def test_a_rebuild_stops_early(self):
+        self.assertRaisesRegex(jobs.Stop, "still a dns-test", self.rebuild, made="dns-test")
+        self.assertRaisesRegex(jobs.Stop, "disagrees", self.rebuild, gone=True, made="dns")
+        kept = mock.Mock(state=TMP / "nothing", code=mock.Mock(read=lambda f: {"dns": {}}))
+        self.assertRaisesRegex(jobs.Stop, "no backup", rebuild.rebuild, kept, {"container": "dns"})
 
     def test_shell_link(self):
         g = {"id": 104, "name": "a&b", "kind": "LXC", "node": "pve", "running": True}
@@ -232,6 +274,10 @@ class Helper(unittest.TestCase):
         self.ask("proxmox setup-debian 208")
         self.assertNotIn("docker", (TMP / "ct/log").read_text())
         self.assertIn("2.26.1", self.ask("proxmox setup-docker 208"))
+        self.assertIn("ran check", self.ask("proxmox recipe 208 check", "echo ran $1"))
+        for c in ("proxmox recipe 104 install", "proxmox restore 104 dns", "proxmox recipe 208 other", "proxmox restore 208 ../x", "proxmox contents 208; id"):
+            self.ask(c, "echo ran > " + str(TMP / "bad"), fails=True)
+        self.assertFalse((TMP / "bad").exists())
 
     def test_names(self):
         self.ask("dns name-set", "02:00:00:00:00:02 = B | Two\n")
@@ -556,11 +602,54 @@ class Firewall(unittest.TestCase):
         self.assertEqual((rows[first]["managed"], rows[second]["differs"], firewall.view({"opnsense": self.facts}, gone, {})["gone"]), (False, True, ["Gone"]))
 
 
+class Lists(unittest.TestCase):
+    def setUp(self):
+        self.facts = good()["opnsense"]
+        self.code = {n: firewall.compact({"name": n, **a}) for n, a in self.facts["aliases"].items()}
+        code = mock.Mock(read=lambda f: copy.deepcopy(self.code))
+        self.ctx = mock.Mock(facts={"opnsense": self.facts}, code=code, settings=SETTINGS, fresh=lambda s: self.facts)
+
+    def test_lines_are_checked(self):
+        f = {"opnsense": self.facts}
+        ok = {"host": "10.0.0.5, 10.0.0.9-10.0.0.12\nOmada_APs", "network": "10.0.0.0/24\n!10.0.0.9", "port": "443\n1000-2000\nCloud_Web_Access", "mac": "AA-BB-CC-DD-EE-FF"}
+        self.assertEqual([lists.content(t, k, f) for k, t in ok.items()], [["10.0.0.5", "10.0.0.9-10.0.0.12", "Omada_APs"], ["!10.0.0.9", "10.0.0.0/24"], ["1000:2000", "443", "Cloud_Web_Access"], ["aa:bb:cc:dd:ee:ff"]])
+        for kind, bad in (("host", "10.0.0.0/24"), ("host", "10.0.0.9-10.0.0.1"), ("host", "10.0.0.9-fd00::1"), ("network", "office"), ("network", "Mine"), ("port", "0"), ("port", "70000"), ("port", "Home_TVs"), ("mac", "aa:bb"), ("mac", "Home_TVs"), ("host", " \n")):
+            with self.subTest(bad):
+                self.assertRaises(jobs.Stop, lists.content, bad, kind, f, "Mine")
+        self.assertEqual(lists.content("printer.lan", "host", f, old=["printer.lan"]), ["printer.lan"])
+
+    def test_house_rules_and_uses_hold(self):
+        tvs, inside = SETTINGS["aliases"]["tvs"], SETTINGS["aliases"]["internal"]
+        with self.assertRaisesRegex(jobs.Stop, "would break a house rule"):
+            lists.edit_list(self.ctx, {"list": inside, "content": "10.0.0.0/8", "description": ""})
+        self.assertRaisesRegex(jobs.Stop, "still used by the rule", lists.remove_list, self.ctx, {"list": tvs})
+        self.ctx.code.plan.assert_not_called()
+        plan = lists.edit_list(self.ctx, {"list": tvs, "content": "02:00:00:00:00:61", "description": "TVs"})
+        self.assertEqual(self.ctx.code.plan.call_args.args[2], {lists.address(tvs): "update"})
+        self.assertTrue(plan.confirm)
+
+    def test_the_view_says_what_differs(self):
+        self.code.pop("Omada_APs")
+        self.code["Home_TVs"]["content"] = []
+        self.code["Old"] = {"name": "Old", "type": "host"}
+        v = lists.view({"opnsense": self.facts}, self.code)
+        self.assertEqual(({a["name"] for a in v["aliases"] if a["missing"]}, {a["name"] for a in v["aliases"] if a["differs"]}, v["lists_gone"]), ({"Omada_APs"}, {"Home_TVs"}, ["Old"]))
+        self.assertFalse(any(a["missing"] for a in lists.view({"opnsense": self.facts}, {})["aliases"]))
+
+    def test_an_address_goes_in_and_out_once(self):
+        self.assertTrue(lists.put(self.ctx, "Omada_APs", "10.0.0.8", True))
+        self.assertIn("10.0.0.8", self.ctx.code.plan.call_args.args[1][lists.FILE]["Omada_APs"]["content"])
+        self.ctx.code.plan.reset_mock()
+        self.assertTrue(lists.put(self.ctx, "Omada_APs", "10.0.0.8", False))
+        self.ctx.code.plan.assert_not_called()
+        self.assertFalse(lists.put(self.ctx, "Nothing", "10.0.0.8", True))
+
+
 class Wifi(unittest.TestCase):
     AP, SWITCH, NEW = "AA-00-00-00-00-02", "AA-00-00-00-00-01", "AA-00-00-00-00-09"
 
     def setUp(self):
-        self.air, self.files, self.log = FakeOmada(), {wifi.FILE: {}, "opnsense/reservations.json": {}}, []
+        self.air, self.files, self.log = FakeOmada(), {wifi.FILE: {}, lists.FILE: {}, "opnsense/reservations.json": {}}, []
         net = good()["opnsense"]
         self.clients = {"u1": {"enabled": "1", "name": "Basement-AP", "secret": "SECRET-radius", "ip": "10.0.10.6", "require_ma": "1"}}
 

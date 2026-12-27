@@ -1,13 +1,13 @@
 """Every job the page can run. A job first makes a Plan (what will happen); Apply then runs its steps in order."""
 import datetime, ipaddress, json, re, socket, ssl, time
 
-import boards, collect, firewall, netmap, tailnet, wifi
+import boards, collect, containers, firewall, lists, netmap, rebuild, tailnet, wifi
 from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox, Remote, Tailscale
 from code_tools import Code, reservation
 from jobkit import Field, Job, Plan, Step, Stop
 from rules import RESTART
 
-SITE = r"[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?"
+SITE = containers.SITE
 HOSTNAME = r"(?=.{1,253}$)([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)*[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 DOMAIN = r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}"
 MAC = r"([0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}"
@@ -512,7 +512,9 @@ def match_code(ctx, v):
         tf.discard()
         raise Stop("OPNsense already matches the code")
     code = ctx.code.read(firewall.FILE)
-    title = lambda k: next((f"firewall rule '{r.get('description') or n}'" for n, r in code.items() if k == f'{firewall.KIND}.rule["{n}"]'), k)
+    known = {f'{firewall.KIND}.rule["{n}"]': f"firewall rule '{r.get('description') or n}'" for n, r in code.items()}
+    known.update((lists.address(n), f"firewall list {r['name']}") for n, r in ctx.code.read(lists.FILE).items())
+    title = lambda k: known.get(k, k)
     return Plan(["Make OPNsense match what is in git:"] + [f"{a.capitalize()} {title(k)}" for k, a in tf.changes.items()],
                 [Step("Apply", tf.apply)], detail=tf.text, discard=tf.discard, warning="Read the full plan. If the change in OPNsense was the one you wanted, "
                 "cancel and put it in the code instead. This job has no undo.")
@@ -553,97 +555,6 @@ def update_container(ctx, v):
                 "with their own steps). The container is down for a minute. Undo also loses anything it saved since the snapshot.")
 
 
-def in_pool(address, pools):
-    """Whether the router may hand this address to any device. A pool is 10.0.10.100-10.0.10.200 or 10.0.10.128/25."""
-    for p in pools:
-        first, _, last = p.partition("-")
-        if ipaddress.ip_address(first.strip()) <= address <= ipaddress.ip_address(last.strip()) if last else address in ipaddress.ip_network(p, strict=False):
-            return True
-    return False
-
-
-def container_addresses(pve, guests):
-    """Fixed addresses of all containers, so a stopped one keeps its address."""
-    nets = [pve.get(f"/nodes/{g['node']}/lxc/{g['vmid']}/config").get("net0", "") for g in guests if g["type"] == "lxc"]
-    return sorted(ipaddress.ip_address(m[1]) for n in nets if (m := re.search(r"\bip=([\d.]+)/", n)))
-
-
-def create_container(ctx, v):
-    s, pve, name = ctx.settings["proxmox"], ctx.proxmox, v["name"]
-    guests = pve.get("/cluster/resources?type=vm")
-    if any(g.get("name") == name for g in guests):
-        raise Stop(f"Proxmox already has a guest named {name}")
-    nodes = pve.get("/nodes")
-    node = s["node"] or (nodes[0]["node"] if len(nodes) == 1 else "")
-    if not node:
-        raise Stop("There is more than one Proxmox host. Set proxmox.node in config/settings.json")
-    docker = v["install"] == "docker"
-    memory, cores, disk = int(v["memory"]), int(v["cores"]), int(v["disk"])
-    m = pve.get(f"/nodes/{node}/status")["memory"]
-    after = 100 * (m["used"] + memory * 2**20) / m["total"]
-    if after > s["max_memory_percent"]:
-        raise Stop(f"This would take the host to about {after:.0f}% of its memory. The limit is {s['max_memory_percent']}%")
-    net = ctx.fresh("opnsense")
-    lan = ipaddress.ip_network(ctx.settings["npm"]["address"] + "/24", strict=False)
-    if str(lan) not in net["subnets"].values():
-        raise Stop(f"OPNsense has no DHCP network for {lan}, the main network")
-    others = container_addresses(pve, guests)
-
-    def taken(a):
-        if a == lan[1] or a in others:
-            return f"{a} belongs to something else"
-        if any(r["address"] == str(a) for r in net["reservations"]) or any(h["address"] == str(a) for h in net["dns_names"]):
-            return f"{a} is already reserved or has a name"
-        if in_pool(a, net["pools"]):
-            return f"{a} is one the router hands out to other devices"
-        return f"Something already answers at {a}" if ctx.remote.run("proxmox", f"in-use {a}").strip() == "yes" else ""
-    if v["address"]:
-        address = ipaddress.ip_address(v["address"])
-        if address not in lan:
-            raise Stop(f"Use an address in {lan}, the main network")
-        if why := taken(address):
-            raise Stop(why)
-    else:  # the first free one after the other containers
-        start = max([a for a in others if a in lan], default=lan[9])
-        address = next((a for a in lan.hosts() if a > start and not taken(a)), None)
-        if not address:
-            raise Stop(f"No free address was found after {start}. Type one")
-    templates = [t["volid"] for t in pve.get(f"/nodes/{node}/storage/{s['template_storage']}/content?content=vztmpl")
-                 if re.search(r"debian-13-standard.*amd64", t["volid"])]
-    if not templates:
-        raise Stop("Proxmox has no Debian 13 template downloaded")
-    number = next(i for i in range(208, 1000) if i not in {g["vmid"] for g in guests})
-    row = {"id": number, "node": node, "address": f"{address}/{lan.prefixlen}", "gateway": str(lan[1]), "cores": cores, "memory_mb": memory, "disk_gb": disk,
-           "template": sorted(templates)[-1], "storage": s["disk_storage"], "bridge": s["bridge"], "pool": s["pool"], "ssh_key": v["ssh_key"], "console": "shell"}
-    new = {**ctx.code.read("proxmox/containers.json"), name: row}
-    tf = ctx.code.plan("proxmox", {"proxmox/containers.json": new},
-                       {f'module.container["{name}"].proxmox_virtual_environment_container.this': "create"})
-    return Plan([f"Create LXC {number} '{name}' on {node}", f"{cores} core, {memory} MB memory, {disk} GB disk, Debian 13, at {address}",
-                 "Install Debian's updates" + (", then Docker with Compose, and check that Docker can start a container" if docker else ""),
-                 f"The host goes to about {after:.0f}% of its memory"],
-                [Step("Create it", tf.apply, tf.undo),
-                 Step("Set it up", lambda: ctx.remote.run("proxmox", f"setup-{v['install']} {number}", timeout=1800).strip()[-200:])], detail=tf.text, discard=tf.discard,
-                after=f"Open its shell from Network → Proxmox. The address is {address}. When its app is running, 'Publish a website' gives it a name and a certificate.")
-
-
-def last_key(ctx):
-    return next((c["ssh_key"] for c in reversed(ctx.code.read("proxmox/containers.json").values()) if c["ssh_key"]), "")
-
-
-def built(ctx):
-    return [(n, n) for n in sorted(ctx.code.read("proxmox/containers.json"))]
-
-
-def delete_container(ctx, v):
-    if v["confirm"] != v["container"]:
-        raise Stop("Type the container's name exactly to confirm")
-    new = {k: c for k, c in ctx.code.read("proxmox/containers.json").items() if k != v["container"]}
-    tf = ctx.code.plan("proxmox", {"proxmox/containers.json": new},
-                       {f'module.container["{v["container"]}"].proxmox_virtual_environment_container.this': "delete"})
-    return Plan([f"Delete the container {v['container']} and everything on its disk"], [Step("Delete it", tf.apply)], detail=tf.text, discard=tf.discard,
-                warning="This can't be undone. Make a Proxmox backup first if anything on it matters.")
-
-
 mac = Field("mac", "MAC address", MAC, hint="six pairs, like aa:bb:cc:dd:ee:ff")
 area = Field("area", "Area", NAME, hint="letters and numbers, like Basement")
 device = Field("device", "Device", NAME, hint="letters and numbers, like Office Lights")
@@ -681,14 +592,6 @@ JOBS = {j.id: j for j in [
         Field("modem", "Modem", NAME, optional=True, default=lambda c: c.settings.get("network", {}).get("modem", ""), hint="make or model"),
         Field("modem_mode", "The modem is in", kind="select", choices=lambda c: list(netmap.MODES.items()), default=lambda c: c.settings.get("network", {}).get("modem_mode", "bridge")))),
     Job("update-container", "Update a container", "Containers", "Snapshot, update, check, clean up.", update_container, (Field("container", "Container", kind="select", choices=container_choices),)),
-    Job("create-container", "Create a container", "Containers", "Picks an address, installs updates and Docker.", create_container, (
-        Field("name", "Name", SITE, hint="lowercase letters, numbers and dashes"),
-        Field("install", "Set it up with", kind="select", choices=lambda c: [("debian", "Debian, updated"), ("docker", "Debian and Docker")]),
-        Field("address", "Address", r"((25[0-5]|2[0-4]\d|1?\d?\d)(\.(?!$)|$)){4}", optional=True, hint="blank picks the next free one on the main network"),
-        Field("cores", "Cores", r"[1-4]", default="1", hint="1 to 4"), Field("memory", "Memory (MB)", r"(?!0)\d{3,5}", default="512", hint="like 512"),
-        Field("disk", "Disk (GB)", r"(?!0)\d{1,3}", default="8", hint="like 8"),
-        Field("ssh_key", "SSH public key", r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256) [A-Za-z0-9+/=]+( [\w@.-]+)?", optional=True, default=last_key, hint="the .pub line, starting with ssh-. Blank means its shell only opens through Proxmox"))),
-    Job("delete-container", "Delete a container", "Containers", "Only ones created from here.", delete_container, (
-        Field("container", "Container", kind="select", choices=built), Field("confirm", "Type its name to confirm", SITE))),
-    *firewall.JOBS, *wifi.JOBS, *tailnet.JOBS,
+    *containers.JOBS, *rebuild.JOBS,
+    *firewall.JOBS, *lists.JOBS, *wifi.JOBS, *tailnet.JOBS,
 ]}

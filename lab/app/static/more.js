@@ -33,16 +33,23 @@ function ruleRow(r, i, all) {
       small("power", `Turn ${r.title} ${r.enabled ? "off" : "on"}`, edit("switch-rule")), small("trash-2", `Delete ${r.title}`, edit("remove-rule"))) : null);
 }
 
+function listRow(a) {
+  return el("li", {className: "rule"}, el("div", {}, el("b", {}, a.name), el("small", {}, [a.about, a.holds.join(", ") || "Empty"].filter(Boolean).join(": ")),
+      el("div", {className: "tags"}, tag(a.type), tag(a.used ? `Used ${many(a.used, "time")}` : "Not used"), a.enabled ? null : tag("Off"), a.missing ? tag("Not in the code", "warn") : null, a.differs ? tag("Different from the code", "warn") : null)),
+    a.edits ? el("div", {className: "tools"}, small("pencil", `Change ${a.name}`, () => run("edit-list", {list: a.key, content: a.holds.join("\n"), description: a.about})),
+      small("trash-2", `Delete ${a.name}`, () => run("drop-list", {list: a.key}), {disabled: a.used > 0})) : null);
+}
+
 async function showRules() {
   let f;
   try { f = await api("/api/firewall"); } catch (x) { return $("rules").replaceChildren(el("p", {className: "down"}, x.message)); }
   if (!f.networks.length) return $("rules").replaceChildren(el("p", {className: "lead"}, "No rules have been read yet."));
-  const open = f.networks.find((n) => n.id === network) || f.networks.find((n) => n.vlan) || f.networks[0], strange = f.networks.some((n) => n.rules.some((r) => !r.managed || r.differs)) || f.gone.length;
+  const open = f.networks.find((n) => n.id === network) || f.networks.find((n) => n.vlan) || f.networks[0], strange = f.networks.some((n) => n.rules.some((r) => !r.managed || r.differs)) || f.aliases.some((a) => a.missing || a.differs) || f.gone.length || f.lists_gone.length;
   network = open.id;
   const pick = (n) => () => { network = n.id; showRules(); };
   $("rules").replaceChildren(...[
-    !f.taken_over ? el("div", {className: "callout"}, el("b", {}, "Change these rules from here"), "Copy them into the code first. Nothing in OPNsense changes.", el("div", {className: "row"}, button("Copy the rules into the code", () => run("copy-rules"), "")))
-      : strange ? el("div", {className: "callout warn"}, el("b", {}, "OPNsense and the code don't agree"), f.gone.length ? `Missing in OPNsense: ${f.gone.join(", ")}. ` : "", "Someone changed a rule outside this page.",
+    !f.taken_over ? el("div", {className: "callout"}, el("b", {}, "Change these rules from here"), "Copy them into the code first. Nothing in OPNsense changes.", el("div", {className: "row"}, button("Copy the firewall into the code", () => run("copy-rules"), "")))
+      : strange ? el("div", {className: "callout warn"}, el("b", {}, "OPNsense and the code don't agree"), f.gone.length || f.lists_gone.length ? `Missing in OPNsense: ${[...f.gone, ...f.lists_gone].join(", ")}. ` : "", "Someone changed a rule or a list outside this page.",
         el("div", {className: "row"}, button("Keep what OPNsense has", () => run("copy-rules")), button("Put back what the code says", () => run("match-code")))) : null,
     el("div", {className: "chips", role: "group", ariaLabel: "Network"}, f.networks.map((n) => el("button", {type: "button", ariaPressed: String(n === open), onclick: pick(n)}, n.name, el("small", {}, String(n.rules.length))))),
     el("p", {className: "lead"}, "Rules are tried from the top. The first one that fits decides. Anything that fits none is blocked."),
@@ -50,7 +57,9 @@ async function showRules() {
     open.id === "wan" ? el("p", {className: "lead"}, "This is the internet side. Change these rules in OPNsense itself.") : null,
     el("ol", {className: "rules"}, open.rules.map(ruleRow)),
     f.taken_over && open.id && open.id !== "wan" ? el("div", {className: "row"}, button("Add a rule", () => run("add-rule", {network: open.id, source: open.id}), "")) : null,
-    fold("aliases", `Lists used in rules (${f.aliases.length})`, "", el("ul", {className: "facts"}, f.aliases.map((a) => el("li", {}, el("span", {}, a.name), el("b", {}, a.type), el("small", {}, [a.about, a.holds.join(", ")].filter(Boolean).join(": ")))))),
+    fold("aliases", `Lists used in rules (${f.aliases.length})`, "", !f.lists_taken_over && f.taken_over ? el("div", {className: "callout"}, el("b", {}, "Change these lists from here"), "Copy them into the code first. Nothing in OPNsense changes.",
+      el("div", {className: "row"}, button("Copy the lists into the code", () => run("copy-rules"), ""))) : null,
+    el("ul", {className: "rules lists"}, f.aliases.map(listRow)), f.lists_taken_over ? el("div", {className: "row"}, button("Add a list", () => run("add-list"), "")) : null),
   ].filter(Boolean));
 }
 
