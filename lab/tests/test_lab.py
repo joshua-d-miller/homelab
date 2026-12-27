@@ -12,10 +12,11 @@ shutil.copytree(HERE.parent, TMP / "repo", ignore=shutil.ignore_patterns(".git",
 os.environ.update(LAB_ROOT=str(TMP / "repo"), LAB_STATE=str(TMP / "state"), LAB_SECRETS=str(TMP / "secrets.json"), CTROOT=str(TMP / "ct"),
                   PATH=f"{HERE / 'stubs'}:{os.environ['PATH']}", PYTHONDONTWRITEBYTECODE="1")
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(TMP / "repo/app"))
+sys.path[:0] = [str(TMP / "repo/app"), str(HERE)]
 from unittest import mock
 
-import boards, clients, collect, firewall, jobs, lab as labs, live, netmap, page, roadmap, rules, server, speed, tailnet  # noqa: E402
+import boards, clients, collect, firewall, jobs, lab as labs, live, netmap, page, roadmap, rules, server, speed, tailnet, wifi  # noqa: E402
+from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
 
 subprocess.run(["git", "init", "-q", "-b", "main", TMP / "repo"], check=True)
 subprocess.run(["git", "-C", TMP / "repo", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "Start"], check=True)
@@ -553,6 +554,180 @@ class Firewall(unittest.TestCase):
         gone[second] = {**gone[second], "description": "Other"}
         rows = {r["key"]: r for n in firewall.view({"opnsense": self.facts}, gone, {})["networks"] for r in n["rules"]}
         self.assertEqual((rows[first]["managed"], rows[second]["differs"], firewall.view({"opnsense": self.facts}, gone, {})["gone"]), (False, True, ["Gone"]))
+
+
+class Wifi(unittest.TestCase):
+    AP, SWITCH, NEW = "AA-00-00-00-00-02", "AA-00-00-00-00-01", "AA-00-00-00-00-09"
+
+    def setUp(self):
+        self.air, self.files, self.log = FakeOmada(), {wifi.FILE: {}, "opnsense/reservations.json": {}}, []
+        net = good()["opnsense"]
+        self.clients = {"u1": {"enabled": "1", "name": "Basement-AP", "secret": "SECRET-radius", "ip": "10.0.10.6", "require_ma": "1"}}
+
+        def call(path, body=None):
+            self.log.append((path, body))
+            if "searchClient" in path:
+                return {"rows": [{"uuid": u, **{k: c[k] for k in ("enabled", "name", "secret", "ip")}} for u, c in self.clients.items()]}
+            return {"client": dict(self.clients[path.rsplit("/", 1)[1]])} if "getClient" in path else {"status": "done" if "alias" in path else "running"}
+
+        def save(path, body):
+            self.log.append((path, body))
+            if "addClient" in path:
+                self.clients[f"u{len(self.clients) + 1}"] = body["client"]
+            else:
+                del self.clients[path.rsplit("/", 1)[1]]
+        self.ctx = mock.Mock(omada=self.air, settings=SETTINGS, wait=self.wait, opnsense=mock.Mock(call=call, save=save))
+        self.ctx.facts = {"opnsense": net, "omada": collect.omada(self.air)}
+        self.ctx.fresh = lambda source: collect.omada(self.air) if source == "omada" else net
+        self.ctx.code.read.side_effect = lambda f: copy.deepcopy(self.files[f])
+        self.ctx.code.write.side_effect = self.files.__setitem__
+        self.ctx.code.plan.side_effect = lambda *a: mock.Mock(text="plan", apply=lambda: self.log.append(("apply", a[1])), undo=lambda: self.log.append(("undo", a[1])))
+        self.go("copy-wifi")
+        self.start, self.air.calls = copy.deepcopy(self.air.ssids), []
+
+    def wait(self, what, check, minutes):
+        return check() or self.fail(what)
+
+    def plan(self, job, **v):
+        return jobs.JOBS[job].plan(self.ctx, jobs.clean(jobs.JOBS[job], v, self.ctx))
+
+    def go(self, job, **v):
+        p = self.plan(job, **v)
+        for s in p.steps:
+            s.do()
+        return p
+
+    def back(self, p):
+        for s in reversed(p.steps):
+            if s.undo:
+                s.undo()
+
+    def edit(self, network, **v):
+        return {**wifi.form(network, self.files[wifi.FILE][network]), **v}
+
+    def key(self, name):
+        return next(s["pskSetting"]["securityKey"] for s in self.air.ssids.values() if s["name"] == name)
+
+    def stops(self, words, job, **v):
+        self.assertRaisesRegex(jobs.Stop, words, self.plan, job, **v)
+
+    def test_no_password_leaves_memory(self):
+        p = self.plan("edit-wifi", **self.edit(GUEST, password="SECRET new password"))
+        kept = json.dumps([self.files, self.ctx.facts, wifi.view(self.ctx.facts, self.files[wifi.FILE], True), p.lines, p.warning, p.detail, [s.label for s in p.steps]])
+        self.assertNotIn("SECRET", kept)
+        self.assertEqual(sorted(self.files[wifi.FILE]), sorted((MAIN, IOT, GUEST)))
+
+    def test_change_one_and_put_it_back(self):
+        p = self.go("edit-wifi", **self.edit(GUEST, name="Friends", vlan="40", bands="2.4", password="a new password"))
+        self.assertTrue(p.confirm)
+        s = self.air.ssids["c"]
+        self.assertEqual((s["name"], s["vlanId"], s["band"], self.key("Friends")), ("Friends", 40, 1, "a new password"))
+        self.assertIn("Friends", self.files[wifi.FILE])
+        self.assertNotIn(GUEST, self.files[wifi.FILE])
+        self.back(p)
+        self.assertEqual({k: s[k] for k in self.start["c"]}, self.start["c"])
+        self.assertIn(GUEST, self.files[wifi.FILE])
+        self.go("edit-wifi", **self.edit(GUEST, hidden="yes"))
+        sent = self.air.calls[-1][2]
+        self.assertEqual((sent["pskSetting"]["securityKey"], sent["vlanSetting"], sent["vlanId"]), (self.start["c"]["pskSetting"]["securityKey"], self.start["c"]["vlanSetting"], 30))
+        self.stops("Nothing is different", "edit-wifi", **self.edit(GUEST))
+
+    def test_house_rules_and_limits(self):
+        self.stops("house rule", "edit-wifi", **self.edit(MAIN, vlan="20"))
+        self.stops("house rule", "edit-wifi", **self.edit(MAIN, name="Other"))
+        self.stops("house rule", "edit-wifi", **self.edit(IOT, security="wpa23"))
+        self.stops("house rule", "remove-wifi", network=IOT)
+        self.stops("runs the house", "switch-wifi", network=MAIN)
+        self.stops("6 GHz needs WPA3", "edit-wifi", **self.edit(GUEST, bands="5+6", security="wpa2"))
+        self.stops("already has", "edit-wifi", **self.edit(GUEST, name=IOT))
+        self.assertEqual(self.air.calls, [])
+
+    def test_a_hidden_password_is_not_lost(self):
+        self.air.ssids["c"]["pskSetting"]["securityKey"] = "********"
+        self.stops("Type the password", "edit-wifi", **self.edit(GUEST, hidden="yes"))
+        self.go("switch-wifi", network=GUEST)
+        self.assertEqual([c[1].rsplit("/", 1)[1] for c in self.air.calls], ["enable"])
+        self.assertFalse(self.files[wifi.FILE][GUEST]["enabled"])
+
+    def test_success_that_was_not(self):
+        self.air.ignore = ("vlanId",)
+        p = self.plan("edit-wifi", **self.edit(GUEST, vlan="40"))
+        p.steps[0].do()
+        self.assertRaisesRegex(jobs.Stop, "did not take", p.steps[1].do)
+
+    def test_add_and_delete(self):
+        new = dict(name="Garage", bands="2.4+5", vlan="20", security="wpa2", password="long enough", guest="no", hidden="no")
+        p = self.go("add-wifi", **new)
+        self.assertEqual((self.files[wifi.FILE]["Garage"]["vlan"], self.key("Garage")), (20, "long enough"))
+        self.stops("already has", "add-wifi", **new)
+        self.back(p)
+        self.assertNotIn("Garage", [s["name"] for s in self.air.ssids.values()])
+        self.assertNotIn("Garage", self.files[wifi.FILE])
+        self.stops("Password", "add-wifi", **{**new, "password": "short"})
+        p = self.go("remove-wifi", network=GUEST)
+        self.assertIn("MAC filter", p.warning)
+        self.assertNotIn(GUEST, self.files[wifi.FILE])
+        self.back(p)
+        self.assertEqual((self.key(GUEST), collect.omada(self.air)["networks"]), (self.start["c"]["pskSetting"]["securityKey"], self.ctx.facts["omada"]["networks"]))
+
+    def test_drift(self):
+        self.air.ssids["c"].update(vlanId=20, vlanSetting=None)
+        view = wifi.view({**self.ctx.facts, "omada": collect.omada(self.air)}, self.files[wifi.FILE], True)
+        self.assertEqual([n["name"] for n in view["networks"] if n["differs"]], [GUEST])
+        self.stops("outside this page", "edit-wifi", **self.edit(GUEST, hidden="yes"))
+        self.go("match-wifi")
+        self.assertEqual(self.air.ssids["c"]["vlanId"], 30)
+        self.stops("already matches", "match-wifi")
+
+    def test_a_new_access_point_can_ask_radius(self):
+        self.assertEqual([d["mac"] for d in self.ctx.facts["omada"]["pending"]], [self.NEW])
+        self.assertNotIn(self.NEW, [d["mac"] for d in self.ctx.facts["omada"]["devices"]])
+        v = dict(device=self.NEW, name="Upstairs hall")
+        self.stops("fixed address", "add-omada-device", **v)
+        self.stops("in use by Phone", "add-omada-device", **v, address="10.0.10.60")
+        self.stops("not in the network", "add-omada-device", **v, address="10.0.20.8")
+        self.stops("both the user name", "add-omada-device", **v, address="10.0.10.8", username="admin")
+        self.air.next_address = "10.0.10.8"
+        p = self.go("add-omada-device", **v, address="10.0.10.8")
+        self.assertEqual(self.clients["u2"], {"enabled": "1", "name": "Upstairs-hall", "secret": "SECRET-radius", "ip": "10.0.10.8", "require_ma": "1"})
+        self.assertIn(("firewall/alias_util/add/Omada_APs", {"address": "10.0.10.8"}), self.log)
+        self.assertEqual((self.air.rows[self.NEW]["name"], self.air.rows[self.NEW]["ip"]), ("Upstairs hall", "10.0.10.8"))
+        self.assertNotIn("SECRET", json.dumps([p.lines, p.warning]))
+        labels = [s.label for s in p.steps]
+        self.assertLess(labels.index("Let it ask RADIUS"), labels.index("Add it to Omada"))
+        self.back(p)
+        self.assertEqual((sorted(self.clients), self.air.rows[self.NEW]["status"]), (["u1"], 2))
+        self.air.adopt_error = -39003
+        p = self.plan("add-omada-device", **v, address="10.0.10.8")
+        self.assertRaisesRegex(jobs.Stop, "earlier setup", next(s for s in p.steps if s.label == "Add it to Omada").do)
+        self.air.calls = []
+        next(s for s in p.steps if s.label == "Add it to Omada").undo()
+        self.assertEqual(self.air.calls, [])
+
+    def test_devices(self):
+        p = self.go("change-omada-device", device=self.AP, name="Cellar", light="0")
+        self.assertEqual((self.air.rows[self.AP]["name"], self.air.lights[self.AP]), ("Cellar", 0))
+        self.back(p)
+        self.assertEqual((self.air.rows[self.AP]["name"], self.air.lights[self.AP]), ("Basement", 2))
+        self.stops("through it", "remove-omada-device", device=self.SWITCH)
+        self.files["opnsense/reservations.json"] = {self.AP.lower().replace("-", ":"): {"address": "10.0.10.6"}}
+        self.go("remove-omada-device", device=self.AP)
+        self.assertEqual((self.clients, self.air.rows[self.AP]["status"], self.log[-1]), ({}, 2, ("apply", {"opnsense/reservations.json": {}})))
+        self.assertIn(("firewall/alias_util/delete/Omada_APs", {"address": "10.0.10.6"}), self.log)
+        self.stops("only access point", "remove-omada-device", device="AA-00-00-00-00-03")
+
+    def test_ports(self):
+        port = lambda n, **v: {"port": f"{self.SWITCH} {n}", "name": self.air.port_rows[n - 1]["name"], "profile": "all", "on": "yes", **v}
+        p = self.go("change-port", **port(4, name="TV", profile="iot", on="no"))
+        self.assertEqual([self.air.port_rows[3][k] for k in ("name", "profileId", "status")], ["TV", "iot", 0])
+        self.assertTrue(p.confirm)
+        self.back(p)
+        self.assertEqual([self.air.port_rows[3][k] for k in ("name", "profileId", "status")], ["Spare", "all", 1])
+        self.stops("the server's", "change-port", **port(1, on="no"))
+        self.assertFalse(self.go("change-port", **port(1, name="Rack")).confirm)
+        self.stops("settings of its own", "change-port", **port(3, profile="iot"))
+        self.air.people = self.air.people[1:]
+        self.stops("can't tell which port", "change-port", **port(4, on="no"))
 
 
 class TailscaleRules(unittest.TestCase):

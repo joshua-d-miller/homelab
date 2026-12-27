@@ -1,7 +1,7 @@
 """The lab: collects facts, runs the checks, runs jobs and keeps the git history."""
 import contextlib, datetime, fcntl, json, os, pathlib, secrets as random, subprocess, threading, time
 
-import collect, firewall, jobs, roadmap, rules, speed, tailnet
+import collect, firewall, jobs, roadmap, rules, speed, tailnet, wifi
 from clients import ApiError, HomeAssistant
 
 ROOT = pathlib.Path(os.environ.get("LAB_ROOT") or pathlib.Path(__file__).resolve().parent.parent)
@@ -78,6 +78,8 @@ class Lab:
                 status["sources"][key] = {"at": status["sources"].get(key, {}).get("at", 0), "error": error}
         self.remember_rules()
         mine = [("tailscale", "Tailscale matches the code", self.check_tailscale)] if self.code("tailscale/policy.hujson").strip() else []
+        if self.code(wifi.FILE):
+            mine.append(("wifi-code", "Wi-Fi matches the code", self.check_wifi))
         status["results"] = rules.run(facts, self.settings, [("code", "OPNsense matches the code", self.check_code), *mine,
                                                             ("hours", "Hour-long unblocks end on time", self.check_hours)])
         for r in status["results"]:
@@ -106,6 +108,13 @@ class Lab:
             raise rules.Broken("someone changed the rules outside the code. 'Match Tailscale to the code' shows what")
         return "the policy file matches git"
 
+    def check_wifi(self, facts, settings):
+        code, now = self.code(wifi.FILE), {n["name"]: n for n in rules.fact(facts, "omada", "networks")}
+        wrong = sorted(n for n in code.keys() | now.keys() if n not in code or n not in now or any(now[n].get(k) != v for k, v in code[n].items()))
+        if wrong:
+            raise rules.Broken(f"changed outside the code: {', '.join(wrong)}. The Wi-Fi page lets you keep it or put it back")
+        return f"{len(code)} networks match git"
+
     def code(self, file):
         try:
             return jobs.Code(ROOT, STATE, self.settings, self.secrets).read(file)
@@ -124,6 +133,9 @@ class Lab:
     def firewall_view(self):
         facts = self.facts()
         return firewall.view(facts, self.code(firewall.FILE) or {}, load(STATE / "rule-ids.json", {})) if facts["opnsense"] else {"networks": [], "aliases": [], "gone": [], "taken_over": False}
+
+    def wifi_view(self):
+        return wifi.view(self.facts(), self.code(wifi.FILE) or {}, bool(self.secrets.get("omada_jobs_client_id")))
 
     def tailscale_view(self):
         facts = self.facts()["tailscale"]

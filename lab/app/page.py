@@ -68,16 +68,6 @@ def names(f, s):
             (e(b["name"]), e(", ".join(b["types"] + b["urls"])), e(len(b["blocked"])), e(", ".join(b["allowed"])), yes(b["enabled"])) for b in f["blocklists"]])
 
 
-def wifi(f, s):
-    wpa = {2: "WPA2", 4: "WPA2/WPA3"}
-    return table(("Network", "Bands", "VLAN", "Security", "PMF", "802.11r", "State"), [
-        (e(n["name"]), e(" / ".join(n["bands"])), vlan(n["vlan"]), e(wpa.get(n["wpa"], "Open" if n["security"] == 0 else "Other")),
-         e({1: "required", 2: "optional", 3: "off"}.get(n["pmf"])), yes(n["roaming_11r"]), yes(n["enabled"], "hidden" if n["hidden"] else "on")) for n in f["networks"]]) + \
-        table(("Device", "Model", "Address", "Uplink", "Firmware", "Load balancing"), [
-            (e(d["name"]), e(d["model"]), mono(d["address"]), e(d["uplink"] or ("wired" if d["type"] == "ap" else "")), e(d["firmware"]),
-             yes(bool(d["load_balancing"])) if "load_balancing" in d else "—") for d in f["devices"]])
-
-
 def sites(f, s):
     return "<h3>Websites</h3>" + table(("Site", "Goes to", "Who can open it", "Certificate", "State"), [
         (f'<a href="https://{e(x["names"][0])}">{e(x["names"][0])}</a>' if "*" not in x["names"][0] else e(x["names"][0]), mono(x["target"]),
@@ -93,7 +83,7 @@ def smart(f, s):
 
 # section of the written page -> (where the facts come from, how to show them)
 GENERATED = {"proxmox": ("proxmox", guests), "backups": ("proxmox", backups), "addressing": ("opnsense", reservations), "radius": ("opnsense", radius),
-             "firewall": ("opnsense", lambda f, s: '<div id="rules"></div>'), "dns": ("opnsense", names), "wifi": ("omada", wifi), "services": ("npm", sites), "smarthome": ("home_assistant", smart)}
+             "firewall": ("opnsense", lambda f, s: '<div id="rules"></div>'), "dns": ("opnsense", names), "wifi": ("omada", lambda f, s: '<div id="airwaves"></div>'), "services": ("npm", sites), "smarthome": ("home_assistant", smart)}
 SOURCES = {"opnsense": "OPNsense", "omada": "Omada", "proxmox": "Proxmox", "npm": "Nginx Proxy Manager", "home_assistant": "Home Assistant"}
 
 

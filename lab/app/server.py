@@ -113,7 +113,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                    "minecraft": self.lab.settings["urls"].get("minecraft", ""), "now": int(time.time()), "domain": self.lab.settings["domain"]})
         if path == "/api/live":
             return self.send(200, live.read(self.lab.settings, self.lab.secrets, self.lab.facts()))
-        views = {"/api/firewall": self.lab.firewall_view, "/api/tailscale": self.lab.tailscale_view, "/api/plans": self.lab.plans_list}
+        views = {"/api/firewall": self.lab.firewall_view, "/api/tailscale": self.lab.tailscale_view, "/api/wifi": self.lab.wifi_view, "/api/plans": self.lab.plans_list}
         if path in views:
             return self.send(200, views[path]())
         if path.startswith("/api/dashboards"):

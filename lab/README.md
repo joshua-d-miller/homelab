@@ -20,7 +20,7 @@ It was built for one house and cleaned up for sharing. It fits best if you run t
 |---|---|
 | Proxmox VE | Runs the page in its own small container, and builds containers from code |
 | OPNsense with Unbound, Kea DHCP and FreeRADIUS | DNS names, blocklists, reservations, VLAN assignment, firewall checks |
-| Omada controller | Wi-Fi checks and the network map |
+| Omada controller 6.4 | Wi-Fi networks, access points, switches and the network map |
 | Nginx Proxy Manager, installed in a container | Websites and certificates |
 | Home Assistant | House status, updates and phone alerts |
 
@@ -47,8 +47,9 @@ Save each in your password manager. Press Enter at a prompt to skip one for now.
 | Login | Where | What it needs |
 |---|---|---|
 | OPNsense, view | System → Access → Users: `lab-view` | Only *Diagnostics: Configuration History* and *Deny config write*. Create an API key |
-| OPNsense, jobs | The same: `lab-jobs` | Only *Services: Unbound*, *Services: FreeRADIUS*, *Services: DHCP: Kea(v4)* and *Firewall: Rules*. Create an API key |
+| OPNsense, jobs | The same: `lab-jobs` | Only *Services: Unbound*, *Services: FreeRADIUS*, *Services: DHCP: Kea(v4)*, *Firewall: Rules* and *Diagnostics: PF Table IP addresses*. Create an API key |
 | Omada | Global view → Settings → Platform Integration → Open API | A new app in client mode with the **Viewer** role |
+| Omada, jobs, optional | The same place | A second app in client mode with the **Admin** role, for this site only. Without it the page can look but not change |
 | Nginx Proxy Manager | Users → Add User: `lab` | Not an administrator. Item visibility *All*, Proxy Hosts *Manage*, Access Lists *View*, SSL Certificates *View*, the rest *Hidden* |
 | Home Assistant | Your profile → Security | A long-lived access token. Jobs like restart need an administrator |
 | Crafty, optional | Crafty → your user → API Keys | Shows Minecraft versions and players |

@@ -98,19 +98,39 @@ def opnsense(xml):
                           "sections": sorted({n.tag for n in section(root, "OPNsense")})}}
 
 
+def network(s, group):
+    """What is kept of a Wi-Fi network. Never its password."""
+    return {"name": s["name"], "group": group, "enabled": s.get("ssidEnable", True), "hidden": not s["broadcast"],
+            "bands": [b for bit, b in ((1, "2.4"), (2, "5"), (4, "6")) if s["band"] & bit], "guest": s["guestNetEnable"],
+            "vlan": (s.get("vlanId") or ((s.get("vlanSetting") or {}).get("customConfig") or {}).get("vlanId")) if s["vlanEnable"] else None, "security": s["security"],
+            "wpa": (s.get("pskSetting") or {}).get("versionPsk"), "pmf": s.get("pmfMode"), "roaming_11r": s.get("enable11r")}
+
+
+def ports(api, d):
+    r = api.get(f"{api.site}/switches/{'es/' if d.get('subtype') == 'es' else ''}{d['mac']}")
+    return [{"port": p["port"], "name": p["name"], "on": p.get("status") != 0, "profile": p["profileId"], "profile_name": p.get("profileName") or "", "custom": bool(p.get("profileOverrideEnable"))}
+            for p in sorted(r["portList"], key=lambda p: p["port"])]
+
+
 def omada(api):
     networks = []
     for group in api.get(api.site + "/wireless-network/wlans"):
         base = f"{api.site}/wireless-network/wlans/{group['wlanId']}/ssids"
         for row in api.pages(base):
             s = api.get(f"{base}/{row['ssidId']}")  # also holds the Wi-Fi password, which is not kept
-            networks.append({
-                "name": s["name"], "group": group["name"], "enabled": s.get("ssidEnable", True), "hidden": not s["broadcast"],
-                "bands": [b for bit, b in ((1, "2.4"), (2, "5"), (4, "6")) if s["band"] & bit], "guest": s["guestNetEnable"],
-                "vlan": s.get("vlanId") if s["vlanEnable"] else None, "security": s["security"],
-                "wpa": (s.get("pskSetting") or {}).get("versionPsk"), "pmf": s.get("pmfMode"), "roaming_11r": s.get("enable11r")})
-    aps = []
-    for d in api.pages(api.site + "/devices"):
+            networks.append(network(s, group["name"]))
+    aps, waiting = [], {}
+    every = api.pages(api.site + "/devices")
+    try:
+        new = api.pages(api.site + "/grid/devices/pending")
+    except ApiError:
+        new = None  # this login may not look for new devices
+    for d in [*every, *(new or [])]:
+        if d.get("status") == 2:
+            waiting[d["mac"]] = {"mac": d["mac"], "model": d.get("modelName") or d.get("model") or "", "type": d.get("type"), "address": d.get("ip") or ""}
+    for d in every:
+        if d.get("status") == 2:
+            continue
         row = {"name": d.get("name"), "mac": d.get("mac"), "model": d.get("modelName") or d.get("model"), "type": d.get("type"),
                "address": d.get("ip"), "firmware": d.get("firmwareVersion"), "uplink": d.get("uplinkDeviceName") or ""}
         if d.get("type") == "ap":
@@ -119,8 +139,18 @@ def omada(api):
             if not switches:
                 raise ApiError("Omada's load balancing answer has a new layout, so it can't be checked")
             row["load_balancing"] = sorted(k for k, v in switches.items() if v)
+        if d.get("type") == "switch":
+            try:
+                row["ports"] = ports(api, d)
+            except (ApiError, KeyError) as e:
+                row["ports_error"] = str(e) if isinstance(e, ApiError) else "Omada's list of ports has a new layout"
         aps.append(row)
-    return {"networks": sorted(networks, key=lambda n: n["name"]), "devices": sorted(aps, key=lambda d: d["name"] or "")}
+    try:
+        profiles = [{"id": p["id"], "name": p["name"]} for p in api.pages(api.site + "/lan-profiles")] if any("ports" in r for r in aps) else []
+    except (ApiError, KeyError):
+        profiles = []
+    return {"pending": None if new is None and not waiting else sorted(waiting.values(), key=lambda d: d["mac"]), "profiles": profiles,
+            "networks": sorted(networks, key=lambda n: n["name"]), "devices": sorted(aps, key=lambda d: d["name"] or "")}
 
 
 def proxmox(api):

@@ -26,6 +26,7 @@ S = {
     "reservation": {str(uuid.uuid4()): dict(subnet=IOT, ip_address="10.0.20.51", hw_address="02:00:00:00:00:51", hostname="", description="Bedroom fan")},
     "user": {str(uuid.uuid4()): dict(enabled="1", username=m, password=m, description=d, vlan="20") for m, d in
              (("02:00:00:00:00:01", "Office Lights"), ("02:00:00:00:00:02", "Kitchen Island"))},
+    "client": {str(uuid.uuid4()): dict(enabled="1", name=n, secret="SECRET-radius", ip=ip, require_ma="1") for n, ip in (("Basement-AP", "10.0.10.6"), ("Upstairs-AP", "10.0.10.7"), ("Omada", "10.0.10.3"))},
     "rules": [
         rule(1, "lan", "block", "10.0.10.15/32", "RFC1918", "Minecraft no direct internet", dst_not="1", sport="MC_Game_Port", proto="UDP"),
         rule(5, "lan", "pass", "lan", "any", "Default allow LAN"),
@@ -42,7 +43,7 @@ S = {
         rule(70, "opt3", "pass", "opt3", "opt3ip", "Work DNS", dport="53", proto="TCP/UDP"),
         rule(75, "opt3", "block", "any", "(self)", "Block Firewall Access"),
         rule(80, "opt3", "pass", "opt3", "Internal_All", "Work internet", dst_not="1")],
-    "alias": {"Home_TVs": ("mac", "02:00:00:00:00:61\n02:00:00:00:00:63"), "Cloud_Web_Access": ("port", "80\n443\n5223"), "MC_Game_Port": ("port", "19142\n19144"),
+    "alias": {"Home_TVs": ("mac", "02:00:00:00:00:61\n02:00:00:00:00:63"), "Cloud_Web_Access": ("port", "80\n443\n5223"), "MC_Game_Port": ("port", "19142\n19144"), "Omada_APs": ("host", "10.0.10.6\n10.0.10.7"),
               "Internal_All": ("network", "10.0.0.0/8\n172.16.0.0/12\n192.168.0.0/16\nfd00::/8")},
     "radius": dict(enabled="1", vlanassign="1", fallbackvlan_enabled="1", fallbackvlan_id=""),
     "mdns": "10.0.10.20/32,10.0.20.20/32", "nat": "", "upnp": "0", "fail": "", "calls": [],
@@ -77,7 +78,7 @@ def config():
             "<vlans>" + "".join(xml("vlan", {"if": "vtnet0", "tag": t, "vlanif": f"vtnet0_vlan{t}"}) for t in (20, 30, 40)) + "</vlans>"
             "<nat><outbound><mode>automatic</mode></outbound>" + S["nat"] + "</nat><filter><rule><type>pass</type><interface>lan</interface><disabled>1</disabled></rule></filter>"
             "<OPNsense><Firewall><Filter><rules>" + many("rule", S["rules"]) + "</rules></Filter><Alias><aliases>" + many("alias", aliases) + "</aliases></Alias></Firewall>"
-            "<freeradius><general>" + "".join(xml(k, v) for k, v in S["radius"].items()) + "</general><client><clients><client><secret>SECRET-radius</secret></client></clients></client>"
+            "<freeradius><general>" + "".join(xml(k, v) for k, v in S["radius"].items()) + "</general><client><clients>" + many("client", S["client"]) + "</clients></client>"
             "<user><users>" + many("user", S["user"]) + "</users></user></freeradius>"
             "<Kea><dhcp4><subnets>" + many("subnet4", subnets) + "</subnets><reservations>" + many("reservation", S["reservation"]) + "</reservations></dhcp4></Kea>"
             "<unboundplus><hosts>" + many("host", S["host"]) + "</hosts><dnsbl>" + many("blocklist", S["blocklist"]) + "</dnsbl></unboundplus>"
@@ -139,11 +140,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply({"total": 57, "rows": []})
         if path == "/api/freeradius/user/searchuser":
             return self.reply({"rows": [{"uuid": u, **r} for u, r in S["user"].items()]})
+        if path == "/api/freeradius/client/searchclient":
+            return self.reply({"rows": [{"uuid": u, **{k: r[k] for k in ("enabled", "name", "secret", "ip")}} for u, r in S["client"].items()]})
+        m = re.fullmatch(r"/api/firewall/aliasutil/(add|delete)/(\w+)", path)
+        if m:
+            name = next(n for n in S["alias"] if n.lower().replace("_", "") == m[2])
+            kind, rows = S["alias"][name][0], S["alias"][name][1].split("\n")
+            rows = [r for r in rows if r != body["address"]] + [body["address"]] * (m[1] == "add")
+            S["alias"][name] = (kind, "\n".join(rows))
+            return self.reply({"status": "done"})
         if path == "/api/unbound/settings/searchdnsbl":
             return self.reply({"rows": [{"uuid": u, **r} for u, r in S["blocklist"].items()]})
         if path == "/api/firewall/filter/apply":
             return self.reply({"status": "OK\n\n"})
-        m = re.fullmatch(r"/api/(?:unbound/settings|kea/dhcpv4|freeradius/user|firewall/filter)/(add|get|set|del)(hostoverride|dnsbl|reservation|user|rule)(?:/([\w-]+))?", path)
+        m = re.fullmatch(r"/api/(?:unbound/settings|kea/dhcpv4|freeradius/user|freeradius/client|firewall/filter)/(add|get|set|del)(hostoverride|dnsbl|reservation|user|client|rule)(?:/([\w-]+))?", path)
         if not m:
             print("NOT FOUND", self.command, self.path, flush=True)
             return self.reply({"message": "Not found"}, 404)

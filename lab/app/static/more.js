@@ -54,6 +54,44 @@ async function showRules() {
   ].filter(Boolean));
 }
 
+// ---- Wi-Fi ---------------------------------------------------------------------------------------------------------
+
+function deviceRow(d, w) {
+  const go = (id, more) => () => run(id, {device: d.mac, ...more});
+  return el("li", {className: "device"}, el("div", {className: "tile"}, icon(d.type === "ap" ? "wifi" : "ethernet-port"),
+    el("div", {}, el("b", {}, d.name), el("small", {}, [d.model, d.address, d.uplink ? `through ${d.uplink}` : ""].filter(Boolean).join(", ")), el("small", {}, d.firmware ? `Firmware ${d.firmware}` : ""), d.balancing ? tag("Load balancing on", "warn") : null),
+    w.ready && ["ap", "switch"].includes(d.type) ? el("div", {className: "tools"}, small("pencil", `Change ${d.name}`, go("change-omada-device", {name: d.name})), small("rotate-ccw", `Restart ${d.name}`, go("restart-omada-device")),
+      small("trash-2", d.last ? `${d.name} is the only access point` : `Remove ${d.name}`, go("remove-omada-device"), {disabled: d.last})) : null),
+  d.ports_error ? el("p", {className: "down"}, `Its ports could not be read: ${d.ports_error}`) : null,
+  d.ports.length ? el("ul", {className: "ports"}, d.ports.map((p) => el("li", {}, el("i", {}, String(p.port)), el("div", {}, el("b", {}, p.name), el("small", {}, p.on ? p.custom ? "Its own settings" : p.profile_name : "Off")),
+    w.ready ? small("pencil", `Change port ${p.port} of ${d.name}`, () => run("change-port", p.form)) : null))) : null);
+}
+
+async function showWifi() {
+  let w;
+  try { w = await api("/api/wifi"); } catch (x) { return $("airwaves").replaceChildren(el("p", {className: "down"}, x.message)); }
+  const strange = w.gone.length || w.networks.some((n) => !n.managed || n.differs), edit = w.ready && w.taken_over, go = (id, n) => () => run(id, n.form);
+  $("airwaves").replaceChildren(...[
+    !w.ready ? el("div", {className: "callout"}, el("b", {}, "This page can only look at Omada so far"), "To change things from here, make a second app in Omada under Global View, Settings, Platform Integration, Open API, in client mode with the Admin role, for this site only. Then run ", el("code", {}, "lab setup"), " in the container and enter it there.")
+      : !w.taken_over ? el("div", {className: "callout"}, el("b", {}, "Change your Wi-Fi from here"), "Copy it into the code first. Nothing in Omada changes, and passwords are left out.", el("div", {className: "row"}, button("Copy the Wi-Fi into the code", () => run("copy-wifi"), "")))
+        : strange ? el("div", {className: "callout warn"}, el("b", {}, "Omada and the code don't agree"), w.gone.length ? `Missing in Omada: ${w.gone.join(", ")}. ` : "", "Someone changed the Wi-Fi outside this page.",
+          el("div", {className: "row"}, button("Keep what Omada has", () => run("copy-wifi")), button("Put back what the code says", () => run("match-wifi")))) : null,
+    el("h3", {}, "Networks"),
+    el("ul", {className: "rules"}, w.networks.map((n) => el("li", {className: n.enabled ? "rule" : "rule asleep"}, tag(n.enabled ? "On" : "Off", n.enabled ? "ok" : "dim"),
+      el("div", {}, el("b", {}, n.name), el("small", {}, n.text), el("div", {className: "tags"}, w.taken_over && !n.managed ? tag("Not in the code", "warn") : null, n.differs ? tag("Different from the code", "warn") : null)),
+      edit && n.managed && !n.differs ? el("div", {className: "tools"}, small("pencil", `Change ${n.name}`, go("edit-wifi", n)), small("power", `Turn ${n.name} ${n.enabled ? "off" : "on"}`, go("switch-wifi", n)), small("trash-2", `Delete ${n.name}`, go("remove-wifi", n))) : null))),
+    edit ? el("div", {className: "row"}, button("Add a network", () => run("add-wifi"), "")) : null,
+    el("h3", {}, "Access points and switches"),
+    w.pending && w.pending.length ? el("div", {className: "callout ok"}, el("b", {}, w.pending.length === 1 ? "A new device is waiting" : `${w.pending.length} new devices are waiting`), w.pending.map((d) => `${d.model} (${d.mac})`).join(", "),
+      w.ready ? el("div", {className: "row"}, button("Add it", () => run("add-omada-device", {device: w.pending[0].mac}), "")) : null) : null,
+    el("ul", {className: "devices"}, w.devices.map((d) => deviceRow(d, w))),
+    el("p", {className: "lead"}, w.pending ? "Plugged in something new? " : "The view login may not look for new devices, so give it the Viewer role. ", button("Look for new devices", async (e) => {
+      e.target.disabled = true; e.target.textContent = "Looking…";
+      try { await api("/api/check", {}); do { await pause(1500); await refresh(); } while (state.checking); } finally { showWifi(); }
+    }, "plain")),
+  ].filter(Boolean));
+}
+
 // ---- Tailscale -----------------------------------------------------------------------------------------------------
 
 async function showAccess() {
@@ -231,7 +269,7 @@ async function showGuides() {
 
 // ---- Which one to show ----------------------------------------------------------------------------------------------
 
-const SHOW = {dashboards: showDashboards, roadmap: () => showPlans(), guides: showGuides, network: async () => { await Promise.all([showRules(), showAccess()]); settle(); }};
+const SHOW = {dashboards: showDashboards, roadmap: () => showPlans(), guides: showGuides, network: async () => { await Promise.all([showRules(), showWifi(), showAccess()]); settle(); }};
 const showMore = () => (SHOW[document.body.dataset.view] || (() => {}))();
 addEventListener("hashchange", showMore);
 addEventListener("changed", showMore);

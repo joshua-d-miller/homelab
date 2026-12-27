@@ -1,9 +1,9 @@
 """Every job the page can run. A job first makes a Plan (what will happen); Apply then runs its steps in order."""
 import datetime, ipaddress, json, re, socket, ssl, time
 
-import boards, collect, firewall, netmap, tailnet
-from clients import ApiError, HomeAssistant, NPM, OPNsense, Proxmox, Remote, Tailscale
-from code_tools import Code
+import boards, collect, firewall, netmap, tailnet, wifi
+from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox, Remote, Tailscale
+from code_tools import Code, reservation
 from jobkit import Field, Job, Plan, Step, Stop
 from rules import RESTART
 
@@ -28,6 +28,7 @@ class Context:
     ha = property(lambda s: HomeAssistant(s.settings, s.secrets))
     npm = property(lambda s: NPM(s.settings, s.secrets))
     opnsense = property(lambda s: OPNsense(s.settings, s.secrets, "jobs"))
+    omada = property(lambda s: Omada(s.settings, s.secrets, "jobs_"))
     proxmox = property(lambda s: Proxmox(s.settings, s.secrets))
     tailscale = property(lambda s: Tailscale(s.settings, s.secrets))
 
@@ -258,11 +259,7 @@ def add_device(ctx, v):
         subnet = next((k for k, s in net["subnets"].items() if ip in ipaddress.ip_network(s) and ip.packed[2] == iot), None)
         if not subnet:
             raise Stop(f"{ip} is not in the IoT network")
-        taken = [r for r in net["reservations"] if r["address"] == str(ip) or r["mac"] == mac]
-        if taken:
-            raise Stop(f"{taken[0]['address']} is already reserved for {taken[0]['name'] or taken[0]['mac']}")
-        rows = {**ctx.code.read("opnsense/reservations.json"), mac: {"address": str(ip), "name": label.replace(" | ", " "), "subnet": subnet}}
-        tf = ctx.code.plan("opnsense", {"opnsense/reservations.json": rows}, {f'opnsense_kea_dhcpv4_reservation.device["{mac}"]': "create"})
+        tf = reservation(ctx, net, mac, str(ip), label.replace(" | ", " "), subnet)
         lines.append(f"Reserve {ip} for it")
         detail = tf.text
         steps.append(Step("Reserve its address", tf.apply, tf.undo))
@@ -693,5 +690,5 @@ JOBS = {j.id: j for j in [
         Field("ssh_key", "SSH public key", r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256) [A-Za-z0-9+/=]+( [\w@.-]+)?", optional=True, default=last_key, hint="the .pub line, starting with ssh-. Blank means its shell only opens through Proxmox"))),
     Job("delete-container", "Delete a container", "Containers", "Only ones created from here.", delete_container, (
         Field("container", "Container", kind="select", choices=built), Field("confirm", "Type its name to confirm", SITE))),
-    *firewall.JOBS, *tailnet.JOBS,
+    *firewall.JOBS, *wifi.JOBS, *tailnet.JOBS,
 ]}

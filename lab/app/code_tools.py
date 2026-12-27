@@ -2,6 +2,7 @@
 import json, os, pathlib, subprocess, tempfile
 
 from clients import ApiError
+from jobkit import Stop
 
 
 class Code:
@@ -107,3 +108,12 @@ class Plan:
 
     def discard(self):
         pathlib.Path(self.file).unlink(missing_ok=True)
+
+
+def reservation(ctx, net, mac, ip, name, subnet):
+    """The change that reserves an address, once it is sure nobody has it."""
+    taken = [r for r in net["reservations"] if r["address"] == ip or r["mac"] == mac]
+    if taken:
+        raise Stop(f"{taken[0]['address']} is already reserved for {taken[0]['name'] or taken[0]['mac']}")
+    rows = {**ctx.code.read("opnsense/reservations.json"), mac: {"address": ip, "name": name, "subnet": subnet}}
+    return ctx.code.plan("opnsense", {"opnsense/reservations.json": rows}, {f'opnsense_kea_dhcpv4_reservation.device["{mac}"]': "create"})

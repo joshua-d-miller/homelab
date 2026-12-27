@@ -80,7 +80,7 @@ const COMMON = ["unblock", "add-device", "create-container", "update-container",
 const JOB_ICONS = {"update-ha": "refresh-cw", "restore-tested": "clipboard-check", "fix-no-response": "wrench", "fix-tv": "tv", "publish-dashboard": "upload", "add-device": "plus", "add-meross": "plus",
   "pin-meross": "pin", "rename-device": "tag", "publish-site": "globe", "remove-site": "trash-2", "use-wildcard": "badge-check", unblock: "lock-open", "block-again": "shield", "remove-list": "list-x",
   "match-code": "git-compare", describe: "network", "update-container": "refresh-cw", "create-container": "box", "delete-container": "trash-2",
-  "copy-rules": "shield", "copy-tailscale": "network", "match-tailscale": "git-compare"};
+  "copy-rules": "shield", "copy-wifi": "wifi", "match-wifi": "git-compare", "add-wifi": "plus", "add-omada-device": "router", "copy-tailscale": "network", "match-tailscale": "git-compare"};
 const jobText = (title, about) => el("span", {}, title, el("small", {}, about));
 const jobButton = (j) => el("button", {type: "button", className: "job", disabled: !!j.unavailable, onclick: () => openJob(j)}, icon(JOB_ICONS[j.id] || "wrench"), jobText(j.title, j.unavailable || j.about));
 const shells = () => el("a", {className: "job", href: "#proxmox"}, icon("square-terminal"), jobText("Open a shell", "Pick a container. Opens in Proxmox."));

@@ -77,9 +77,9 @@ class OPNsense:
 
 
 class Omada:
-    def __init__(self, settings, secrets):
+    def __init__(self, settings, secrets, kind=""):  # kind: "" only reads, "jobs_" makes changes
         self.url = settings["urls"]["omada"]
-        cid, client, secret = need(secrets, "omada_id", "omada_client_id", "omada_client_secret")
+        cid, client, secret = need(secrets, "omada_id", f"omada_{kind}client_id", f"omada_{kind}client_secret")
         self.base, self.headers = f"/openapi/v1/{cid}", {}
         r = self._call("POST", "/openapi/authorize/token?grant_type=client_credentials",
                        {"omadacId": cid, "client_id": client, "client_secret": secret})
@@ -93,10 +93,13 @@ class Omada:
         r = request("Omada", method, self.url + path, self.headers, body)
         if not isinstance(r, dict) or r.get("errorCode") != 0:
             raise ApiError(f"Omada said: {(r or {}).get('msg', 'no answer')}")
-        return r["result"]
+        return r.get("result")
 
     def get(self, path):
         return self._call("GET", self.base + path)
+
+    def call(self, method, path, body=None):
+        return self._call(method, self.base + path, body)
 
     def pages(self, path):
         rows, page = [], 1

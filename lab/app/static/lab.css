@@ -35,7 +35,7 @@ dialog::backdrop { background: rgb(0 0 0 / .6); }
 #dialog-body { display: flex; flex-direction: column; gap: 14px; }
 #dialog-body h2 { font-size: 22px; }
 .fields { display: flex; flex-direction: column; gap: 12px; }
-.fields div { display: flex; flex-direction: column; gap: 4px; }
+.fields div:not(.row) { display: flex; flex-direction: column; gap: 4px; }
 .steps-now { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; font-size: 14px; }
 .steps-now li { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere; }
 .steps-now .pill { justify-self: start; align-self: start; }
@@ -346,3 +346,16 @@ input[type="checkbox"] { width: 18px; height: 18px; min-height: 0; margin: 2px 0
 }
 @media (max-width: 1000px) and (min-width: 561px) { .tabs .icon { display: none; } .tabs a { padding-inline: 8px; } }
 @media (max-width: 560px) { section { scroll-margin-top: 150px; } }
+
+/* Access points, switches and their ports */
+#airwaves > h3 { margin: 28px 0 10px; }
+#airwaves > .row { margin-top: 14px; }
+#airwaves > .callout + .devices { margin-top: 12px; }
+.devices { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.device { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.device small:empty { display: none; }
+.ports { list-style: none; margin: 4px 0 8px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 6px; }
+.ports li { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 6px 4px 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.ports i { font-style: normal; font-weight: 600; color: var(--muted); text-align: center; font-variant-numeric: tabular-nums; }
+.ports b, .ports small { display: block; overflow-wrap: anywhere; }
+.ports small { color: var(--muted); font-size: 14px; }

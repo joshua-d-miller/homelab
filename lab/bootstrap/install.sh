@@ -74,10 +74,10 @@ if more:
     fi
     tar -C "$HERE" --exclude=.git --exclude=.terraform --exclude='*.tfstate*' --exclude=./config/settings.json --exclude='./opnsense/*.json' \
         --exclude=./proxmox/containers.json --exclude=./facts --exclude=./dashboards \
-        --exclude=./roadmap.json --exclude='./tailscale/*.json' --exclude=./tailscale/policy.hujson -cf "$TMP/repo.tar" .
+        --exclude=./roadmap.json --exclude='./tailscale/*.json' --exclude='./omada/*.json' --exclude=./tailscale/policy.hujson -cf "$TMP/repo.tar" .
     pct push "$CTID" "$TMP/repo.tar" /root/repo.tar
     # Lists this version adds. One you already have is never replaced.
-    (cd "$HERE" && tar -cf "$TMP/lists.tar" ./roadmap.json ./opnsense/*.json ./tailscale/*.json ./tailscale/policy.hujson)
+    (cd "$HERE" && tar -cf "$TMP/lists.tar" ./roadmap.json ./opnsense/*.json ./tailscale/*.json ./tailscale/policy.hujson ./omada/*.json)
     pct push "$CTID" "$TMP/lists.tar" /root/lists.tar
     # The lock waits for a running job.
     pct exec "$CTID" -- flock -w 1200 /var/lib/lab/lock sh -c "tar -C $REPO --no-same-owner -xf /root/repo.tar && tar -C $REPO --no-same-owner --skip-old-files -xf /root/lists.tar && rm /root/repo.tar /root/lists.tar"

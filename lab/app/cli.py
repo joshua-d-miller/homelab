@@ -21,6 +21,7 @@ LOGINS = [
     ("opnsense_view_key", "OPNsense view user: key", 20), ("opnsense_view_secret", "OPNsense view user: secret", 20),
     ("opnsense_jobs_key", "OPNsense jobs user: key", 20), ("opnsense_jobs_secret", "OPNsense jobs user: secret", 20),
     ("omada_id", "Omada viewer app: Omada ID", 16), ("omada_client_id", "Omada viewer app: client ID", 16), ("omada_client_secret", "Omada viewer app: client secret", 16),
+    ("omada_jobs_client_id", "Omada jobs app: client ID", 16), ("omada_jobs_client_secret", "Omada jobs app: client secret", 16),
     ("npm_email", "Nginx Proxy Manager lab user: email", 5), ("npm_password", "Nginx Proxy Manager lab user: password", 8),
     ("ha_token", "Home Assistant long-lived token", 40),
     ("crafty_token", "Crafty API key, to show worlds and players", 20),
