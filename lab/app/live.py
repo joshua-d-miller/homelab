@@ -452,6 +452,7 @@ def house(s, k, facts):
 def apps(s, k, facts):
     mine = s.get("apps", {})
     names, own = {**mine, **APPS, **mine}, s["page"]["host"]
+    pictures = {**ICONS, **addons.merged("ICONS")}
     sites = [
         x
         for x in (facts["npm"] or {}).get("sites", [])
@@ -468,7 +469,7 @@ def apps(s, k, facts):
         title, about, *icon = names.get(short) or [short.replace("-", " ").capitalize(), ""]
         return {
             "id": short,
-            "icon": icon[0] if icon else ICONS.get(short, "app-window"),
+            "icon": icon[0] if icon else pictures.get(short, "app-window"),
             "title": title,
             "about": about,
             "url": "https://" + x["names"][0],

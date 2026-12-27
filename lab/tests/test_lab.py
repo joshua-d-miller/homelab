@@ -1270,6 +1270,9 @@ class Modules(unittest.TestCase):
         out = page.build(text, lab, "x")
         lab.settings = SETTINGS
         whole = page.build(text, lab, "x")
+        script = (labs.ROOT / "app/static/lab.js").read_text()
+        for tab, _, _ in page.TABS:  # each has a section, or is one the script knows has none
+            self.assertTrue(f'id="{tab}"' in whole or f"VIEWS = ['{tab}'" in script, tab)
         for x in (
             "wifi",
             "services",
@@ -1387,6 +1390,7 @@ class Addons(unittest.TestCase):
             mine.mkdir()
             (mine / "a.py").write_text(
                 "COMMON = ['x']\nPARTS = {'house': lambda s, k, f: s}\nJOB_ICONS = {'x': 'box'}\n"
+                "ICONS = {'mine': 'local/mine'}\n"
             )
             (mine / "b.py").write_text("1 / 0\n")
             (mine / "test_a.py").write_text("raise SystemExit('a test is not an addition')\n")
@@ -1398,6 +1402,13 @@ class Addons(unittest.TestCase):
                 self.assertEqual(
                     (addons.every("COMMON"), addons.merged("JOB_ICONS")), (["x"], {"x": "box"})
                 )
+                site = {"names": ["mine.home.example.com"], "target": "http://127.0.0.1:1"}
+                shown = live.apps(
+                    {"domain": "home.example.com", "page": {"host": "lab"}},
+                    {},
+                    {"npm": {"sites": [{**site, "enabled": True}]}},
+                )
+                self.assertEqual(shown[0]["icon"], "local/mine")
                 self.assertEqual(
                     (
                         live.shown("house", lambda *a: "page", 0, 0, 0),

@@ -633,6 +633,36 @@ body:not([data-view='network']) main > footer {
 .meter.bad i {
   background: var(--bad);
 }
+.ink {
+  --ink: var(--accent);
+}
+.ink.black {
+  --ink: #23272a;
+}
+.ink.gray {
+  --ink: #8b9398;
+}
+.ink.cyan {
+  --ink: #00a4d6;
+}
+.ink.magenta {
+  --ink: #d6248a;
+}
+.ink.yellow {
+  --ink: #f5c800;
+}
+.ink .icon {
+  fill: var(--ink);
+}
+.ink .meter i {
+  background: var(--ink);
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px var(--muted);
+}
+.ink.low b,
+.ink.low small {
+  color: var(--bad);
+}
 figure {
   margin: 14px 0 0;
 }

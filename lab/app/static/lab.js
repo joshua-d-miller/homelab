@@ -38,13 +38,17 @@ function el(tag, props, ...children) {
 // -------- //
 // | icon | //
 // -------- //
-// One picture from icons.svg.
+// One picture from icons.svg, or from your own local/icons.svg when its name
+// starts with local/.
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'),
     use = document.createElementNS(svg.namespaceURI, 'use');
   svg.setAttribute('class', 'icon');
   svg.setAttribute('aria-hidden', 'true');
-  use.setAttribute('href', '/static/icons.svg#' + name);
+  use.setAttribute(
+    'href',
+    name.startsWith('local/') ? '/local/icons.svg#' + name.slice(6) : '/static/icons.svg#' + name
+  );
   svg.append(use);
   return svg;
 }
@@ -114,7 +118,8 @@ function settle() {
   const target = $(location.hash.slice(1));
   if (arriving && target && target.dataset.view === 'network') target.scrollIntoView({ behavior: 'instant' });
 }
-const VIEWS = ['network', 'dashboards', 'roadmap', 'guides', 'code'].filter($);
+// Network is many sections, so nothing has that name. The others are gone when their module is off.
+const VIEWS = ['network', ...['dashboards', 'roadmap', 'guides', 'code'].filter($)];
 
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
 // ------------ //
@@ -829,7 +834,13 @@ async function showUpdates() {
     return el(
       'li',
       {},
-      el('span', {}, icon(pictures[r.id] || 'box'), r.name, r.version ? ` ${r.version}` : ''),
+      el(
+        'span',
+        {},
+        icon(pictures[r.id] || (state && state.extra.pictures[r.id]) || 'box'),
+        r.name,
+        r.version ? ` ${r.version}` : ''
+      ),
       wants(r) && job
         ? el(
             'button',
@@ -918,7 +929,16 @@ function showSaved(p) {
 // --------------- //
 // | showPrinter | //
 // --------------- //
-// The printer and its ink.
+// The printer and its ink, each in its own color.
+const INKS = [
+  ['magenta', /magenta|^l?m$/i],
+  ['cyan', /cyan|^l?c$/i],
+  ['yellow', /yellow|^y$/i],
+  ['gray', /gr[ae]y|^l?gy$/i],
+  ['black', /black|^[pm]?bk$|^k$/i]
+];
+const inkColor = name => (INKS.find(([, words]) => words.test(name.replace(/ ink.*$/i, '').trim())) || [''])[0];
+
 function showPrinter(p) {
   const h = p.house.data;
   $('printer').replaceChildren(
@@ -943,8 +963,8 @@ function showPrinter(p) {
                 'printer'
               ),
               x.ink.map(i => {
-                const m = meter(i.name, i.level, 100, i.level <= 10 ? 'Buy ink' : '', 'tag', [101, 101]);
-                if (i.level <= 10) m.querySelector('.meter').classList.add('bad');
+                const m = meter(i.name, i.level, 100, i.level <= 10 ? 'Buy ink' : '', 'droplet', [101, 101]);
+                m.className = `ink ${inkColor(i.name)}${i.level <= 10 ? ' low' : ''}`;
                 return m;
               })
             )

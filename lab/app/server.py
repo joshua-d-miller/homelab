@@ -205,6 +205,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             )
         if not s:
             return self.send(401, {"error": "Sign in again"})
+        if path == "/local/icons.svg":  # your own pictures, only for who is signed in
+            own = ROOT / "local/icons.svg"
+            return self.send(200, own.read_bytes() if own.exists() else b"<svg/>", "image/svg+xml")
         if path == "/api/state":
             return self.send(
                 200,
@@ -220,6 +223,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     ),
                     "extra": {
                         "icons": addons.merged("JOB_ICONS"),
+                        "pictures": addons.merged("ICONS"),
                         "common": addons.every("COMMON"),
                     },
                     "now": int(time.time()),
