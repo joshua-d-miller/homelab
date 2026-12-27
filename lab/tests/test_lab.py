@@ -2114,6 +2114,17 @@ class Way(unittest.TestCase):
         with mock.patch("clients.PROXMOX_CA", str(self.dir / (ca + ".pem"))):
             return clients.proxmox_way(self.settings)
 
+    def test_home_assistant_over_https(self):
+        trusting = ssl.create_default_context(cafile=self.dir / "ca.pem")
+        trusting.verify_flags &= ~ssl.VERIFY_X509_STRICT
+        ha = clients.HomeAssistant(
+            {"urls": {"home_assistant": "https://127.0.0.1:8006"}}, {"ha_token": "x"}
+        )
+        # The server here has no live connection. Its answer shows the encryption worked.
+        with mock.patch("clients.tls", lambda: trusting):
+            with self.assertRaisesRegex(clients.ApiError, "refused the live connection"):
+                ha.ws({"type": "x"})
+
     def test_the_name_first_then_the_ip(self):
         direct = ("https://127.0.0.1:8006", str(self.dir / "ca.pem"))
         self.addCleanup(setattr, self.proxy, "empty", True)

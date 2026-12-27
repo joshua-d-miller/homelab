@@ -326,9 +326,9 @@ class HomeAssistant:
 
     def _ws(self, commands):
         u = urllib.parse.urlsplit(self.url)
-        tls = u.scheme == "https"
-        sock = socket.create_connection((u.hostname, u.port or (443 if tls else 80)), 30)
-        if tls:
+        secure = u.scheme == "https"
+        sock = socket.create_connection((u.hostname, u.port or (443 if secure else 80)), 30)
+        if secure:
             sock = tls().wrap_socket(sock, server_hostname=u.hostname)
         with sock:
             key = base64.b64encode(os.urandom(16)).decode()
