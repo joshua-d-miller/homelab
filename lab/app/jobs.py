@@ -1,7 +1,7 @@
 """Every job the page can run. A job first makes a Plan (what will happen); Apply then runs its steps in order."""
 import datetime, ipaddress, json, re, socket, ssl, time
 
-import addons, boards, collect, containers, firewall, lists, netmap, rebuild, tailnet, updates, upgrade, wifi
+import addons, boards, collect, containers, firewall, lists, modules, netmap, rebuild, tailnet, updates, upgrade, wifi
 from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox, Remote, Tailscale
 from code_tools import Code, reservation
 from jobkit import Field, Job, Plan, Step, Stop, snapshot
@@ -52,7 +52,7 @@ def clean(job, values, ctx):
         if not v and f.optional:
             out[f.name] = ""
             continue
-        if f.kind == "select":
+        if f.choices:
             if v not in [c[0] for c in f.choices(ctx)]:
                 raise Stop(f"{f.label}: pick one from the list")
         elif not re.fullmatch(f.pattern, v):
@@ -130,14 +130,29 @@ def restore_tested(ctx, v):
 
 
 def describe(ctx, v):
-    """The things no system can report: what this page is called, and what is in front of the firewall."""
+    """The things no system can report: what is in front of the firewall."""
     old = ctx.code.read("config/settings.json")
-    new = {**old, "title": v["title"], "network": {**old.get("network", {}), **{k: v[k] for k in ("provider", "modem", "modem_mode")}}}
+    return save_settings(ctx, old, {**old, "network": {**old.get("network", {}), **{k: v[k] for k in ("provider", "modem", "modem_mode")}}},
+                         [f"Internet: {v['provider'] or 'not named'}", f"Modem: {v['modem'] or 'not shown'}" + (f", {netmap.MODES[v['modem_mode']].lower()}" if v["modem"] else "")])
+
+
+def save_settings(ctx, old, new, lines, after="Reload the page to see it."):
     if new == old:
         raise Stop("Nothing is different")
-    return Plan([f"Call this page {v['title']}", f"Internet: {v['provider'] or 'not named'}", f"Modem: {v['modem'] or 'not shown'}" + (f", {netmap.MODES[v['modem_mode']].lower()}" if v["modem"] else "")],
-                [Step("Save it", lambda: ctx.code.write("config/settings.json", new), lambda: ctx.code.write("config/settings.json", old))],
-                after="Reload the page to see it.")
+    return Plan(lines, [Step("Save it", lambda: ctx.code.write("config/settings.json", new), lambda: ctx.code.write("config/settings.json", old))], after=after)
+
+
+def set_up_page(ctx, v):
+    """What this page is called, and which modules are on."""
+    old = ctx.code.read("config/settings.json")
+    want = {k: v[k] == "on" for k in modules.MODULES}
+    new = {**old, "title": v["title"], "modules": want}
+    changed = [k for k in want if want[k] != modules.on(old, k)]
+    if not changed and v["title"] == old.get("title"):
+        raise Stop("Nothing is different")
+    lines = [f"Call this page {v['title']}"] * (v["title"] != old.get("title")) + [f"Turn {'on' if want[k] else 'off'}: {modules.MODULES[k].name}" for k in changed]
+    more = any(want[k] and modules.MODULES[k].login != "-" for k in changed)
+    return save_settings(ctx, old, new, lines, "Reload the page to see it." + (" For a module you turned on, run 'lab setup' in this page's container to enter its login, then press Check again on Home." if more else ""))
 
 
 def fix_no_response(ctx, v):
@@ -597,8 +612,10 @@ JOBS = {j.id: j for j in [
     Job("block-again", "Stop allowing a site", "DNS", "Puts the blocklists back in charge of it.", block_again, (Field("domain", "Site", kind="select", choices=allowed_choices),)),
     Job("remove-list", "Remove a blocklist", "DNS", "For the lists HaGeZi already covers.", remove_list, (Field("list", "List", kind="select", choices=list_choices),)),
     Job("match-code", "Match OPNsense to the code", "Firewall", "Puts back settings changed outside the code.", match_code),
-    Job("describe", "Describe your network", "This page", "Its name, your provider and your modem.", describe, (
-        Field("title", "Page name", NAME, default=lambda c: c.settings.get("title", ""), hint="letters and numbers, like Smith Family Homelab"),
+    Job("set-up-page", "Set up this page", "This page", "Its name, and which modules are on.", set_up_page, (
+        Field("title", "Page name", NAME, default=lambda c: c.settings.get("title", ""), hint="letters and numbers, like Smith Family Dashboard"),
+        *(Field(k, f"{m.name} ({m.about})", kind="switch", choices=lambda c: [("on", "On"), ("off", "Off")], default=lambda c, k=k: "on" if modules.on(c.settings, k) else "off") for k, m in modules.MODULES.items()))),
+    Job("describe", "Describe your network", "This page", "Your provider and your modem.", describe, (
         Field("provider", "Internet provider", NAME, optional=True, default=lambda c: c.settings.get("network", {}).get("provider", ""), hint="like Comcast"),
         Field("modem", "Modem", NAME, optional=True, default=lambda c: c.settings.get("network", {}).get("modem", ""), hint="make or model"),
         Field("modem_mode", "The modem is in", kind="select", choices=lambda c: list(netmap.MODES.items()), default=lambda c: c.settings.get("network", {}).get("modem_mode", "bridge")))),

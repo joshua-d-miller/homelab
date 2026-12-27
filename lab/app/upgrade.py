@@ -1,4 +1,4 @@
-"""Keeps this page's own code up to date from its public repository. What is yours (bootstrap/yours.txt and mine/) stays."""
+"""Keeps this page's own code up to date from its public repository. What is local (local/ and the files in bootstrap/local.txt) stays."""
 import fnmatch, http.client, os, pathlib, shutil, socket, subprocess, sys, tempfile, time
 
 from clients import ApiError
@@ -21,9 +21,9 @@ def matches(path, patterns):
     return any(fnmatch.fnmatch(path, p) or path.startswith(p + "/") for p in patterns)
 
 
-def yours(root):
-    lines = (root / "bootstrap/yours.txt").read_text().splitlines()
-    return ["mine", *(l.removeprefix("./") for l in lines if l.startswith("./"))]
+def local(root):
+    lines = (root / "bootstrap/local.txt").read_text().splitlines()
+    return ["local", *(l.removeprefix("./") for l in lines if l.startswith("./"))]
 
 
 def fetch(ctx):
@@ -60,10 +60,10 @@ def compare(ctx):
         git(repo, "cat-file", "-e", f"new:{folder}/app/upgrade.py")
     except ApiError:
         raise ApiError("the public code has no version yet that this page can update to") from None
-    keep = yours(ctx.root)
+    keep = local(ctx.root)
     new, now = files(repo, "new", folder, keep), here(ctx.root, keep)
     # A list the new code brings, and this page never had. One you have is never replaced.
-    new.update({p: x for p, x in files(repo, "new", folder, ["mine"]).items() if p not in new and not (ctx.root / p).exists()})
+    new.update({p: x for p, x in files(repo, "new", folder, ["local"]).items() if p not in new and not (ctx.root / p).exists()})
     differ = {p for p in new if now.get(p) != new[p][1]}
     return repo, folder, keep, new, now, differ, set(now) - set(new)
 
@@ -196,7 +196,7 @@ def go_back(ctx, v):
     last = git(ctx.root, "log", "-1", "--format=%H", f"--grep=^{TITLE}$").decode().strip()
     if not last:
         raise Stop("This page has not updated itself yet")
-    keep = yours(ctx.root)
+    keep = local(ctx.root)
     names = [p for p in git(ctx.root, "diff", "--name-only", "-z", f"{last}~1", last).decode().split("\0")[:-1] if not matches(p, keep)]
     listed = set(git(ctx.root, "ls-tree", "-r", "--name-only", "-z", f"{last}~1").decode().split("\0"))
     before = {p: git(ctx.root, "show", f"{last}~1:{p}") if p in listed else None for p in names}

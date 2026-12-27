@@ -1,6 +1,8 @@
 """Builds the one page: the written as-built, with tables generated from the facts on top of each section."""
 import datetime, html, re, urllib.parse
 
+import modules
+
 e = lambda v: html.escape(str(v if v not in (None, "") else "—"))
 yes = lambda v, good="on", bad="off": f'<span class="pill {"ok" if v else "dim"}">{good if v else bad}</span>'
 
@@ -97,7 +99,10 @@ def history(rows):
 
 def build(template, lab, csrf):
     facts, status, page = lab.facts(), lab.status(), template
+    gone = modules.off(lab.settings, "show")
     for section, (source, show) in GENERATED.items():
+        if section in gone:
+            continue
         info = status["sources"].get(source, {"at": 0, "error": "not read yet"})
         body = f'<p class="lead">Read from {SOURCES[source]}: {when(info["at"])}. <a href="{e(lab.settings["urls"][source])}">Open {SOURCES[source]}</a></p>'
         if info["error"]:
@@ -124,6 +129,8 @@ def build(template, lab, csrf):
     page = re.sub(r"<title>.*?</title>", lambda m: f"<title>{e(title(lab.settings))}</title>", page, count=1).replace("<small>since v5.8</small>", "")
     page = re.sub(r'<header class="masthead">.*?</header>', lambda m: HOME, page, count=1, flags=re.S)
     page = page.replace('<div class="shell">', BAR.replace("TITLE", e(title(lab.settings))) + '<div class="shell">', 1)
+    for x in gone:  # its section, its link beside the page, its tab and its part of Home
+        page = re.sub(rf'<section id="{x}".*?</section>\s*|  <a href="#{x}">.*?</a>\n|<a href="#{x}"><svg.*?</a>| *<div class="part[^\n]*<div id="{x}"[^\n]*\n', "", page, flags=re.S)
     return ('<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
             f'<meta name="csrf" content="{e(csrf)}">\n<script src="/static/theme.js"></script>\n<script src="/static/lab.js" defer></script>\n<script src="/static/more.js" defer></script>\n' + page + "\n</html>\n")
 
@@ -137,7 +144,7 @@ def put(page, section, body, notes=True):
     return page[:m.start()] + m[1] + body + rest + m[3] + page[m.end():]
 
 
-TABS = (("home", "house", "Home"), ("jobs", "wrench", "Jobs"), ("network", "network", "Network"), ("dashboards", "layout-dashboard", "Dashboards"), ("roadmap", "map", "Roadmap"), ("guides", "book-open", "Guides"))
+TABS = (("home", "house", "Home"), ("jobs", "wrench", "Jobs"), ("network", "network", "Network"), ("dashboards", "layout-dashboard", "Dashboards"), ("roadmap", "map", "Roadmap"), ("guides", "book-open", "Guides"), ("code", "file-text", "Code"))
 BAR = """
 <header class="bar"><a class="brand" href="#home">TITLE</a>
   <nav class="tabs" aria-label="Pages">""" + "".join(f'<a href="#{i}"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#{pic}"></use></svg>{name}</a>' for i, pic, name in TABS) + """</nav>
@@ -176,6 +183,7 @@ HOME = """
 <section id="dashboards" data-view="dashboards"></section>
 <section id="roadmap" data-view="roadmap"></section>
 <section id="guides" data-view="guides"></section>
+<section id="code" data-view="code"></section>
 <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
 """
 

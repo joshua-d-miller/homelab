@@ -40,7 +40,7 @@ function settle() {
   const target = $(location.hash.slice(1));
   if (arriving && target && target.dataset.view === "network") target.scrollIntoView({behavior: "instant"});
 }
-const VIEWS = ["network", "dashboards", "roadmap", "guides"];
+const VIEWS = ["network", "dashboards", "roadmap", "guides", "code"].filter($);
 function showView() {
   const first = location.hash.slice(1).split("/")[0], target = $(first), view = VIEWS.find((v) => first === v) || (target && target.closest("[data-view]") || {dataset: {}}).dataset.view || "home";
   document.body.dataset.view = view;
@@ -79,7 +79,7 @@ function showStatus() {
 const COMMON = ["unblock", "add-device", "create-container", "update-container", "update-ha"];
 const JOB_ICONS = {"update-ha": "refresh-cw", "restore-tested": "clipboard-check", "fix-no-response": "wrench", "fix-tv": "tv", "publish-dashboard": "upload", "add-device": "plus", "add-meross": "plus",
   "pin-meross": "pin", "rename-device": "tag", "publish-site": "globe", "remove-site": "trash-2", "use-wildcard": "badge-check", unblock: "lock-open", "block-again": "shield", "remove-list": "list-x",
-  "update-opnsense": "shield", "update-proxmox": "server", "match-code": "git-compare", describe: "network", "update-container": "refresh-cw", "create-container": "box", "delete-container": "trash-2", "rebuild-container": "rotate-ccw",
+  "update-opnsense": "shield", "update-proxmox": "server", "match-code": "git-compare", describe: "network", "set-up-page": "layout-dashboard", "update-container": "refresh-cw", "create-container": "box", "delete-container": "trash-2", "rebuild-container": "rotate-ccw",
   "copy-rules": "shield", "copy-wifi": "wifi", "match-wifi": "git-compare", "add-wifi": "plus", "add-omada-device": "router", "copy-tailscale": "network", "match-tailscale": "git-compare", "update-page": "refresh-cw", "go-back": "rotate-ccw"};
 const jobText = (title, about) => el("span", {}, title, el("small", {}, about));
 const jobButton = (j) => el("button", {type: "button", className: "job", disabled: !!j.unavailable, onclick: () => openJob(j)}, icon(state.extra.icons[j.id] || JOB_ICONS[j.id] || "wrench"), jobText(j.title, j.unavailable || j.about));
@@ -135,10 +135,10 @@ function showPath(p) {
     ["Wi-Fi", "#wifi", off.length ? {error: `${off.map((d) => d.name).join(", ")} offline`} : p.wifi, (d) => [many(d.wireless, "device"), `${d.wired} wired, ${d.six} on 6 GHz`]],
     ["Server", "#proxmox", p.server, (d) => [`${d.running} of ${d.guests} running`, d.stopped.length ? `off: ${d.stopped.join(", ")}` : `up ${many(d.days, "day")}`]],
     ["House", "#smarthome", p.house, () => [h.lights.length ? many(h.lights.length, "light") + " on" : "Lights off", h.updates ? many(h.updates, "update") + " waiting" : "up to date"]]];
-  const pictures = ["globe", "shield", "wifi", "server", "house"];
-  $("path").replaceChildren(...stops.map(([name, href, part, say], i) => {
+  const pictures = {Internet: "globe", Firewall: "shield", "Wi-Fi": "wifi", Server: "server", House: "house"};
+  $("path").replaceChildren(...stops.filter(([, , part]) => !part.off).map(([name, href, part, say]) => {
     const [main, note] = part.error ? ["Problem", part.error] : say(part.data);
-    return el("li", {className: part.error ? "broken" : "ok"}, el("a", {href}, el("i", {className: "stop"}, icon(pictures[i])), el("span", {}, name), el("b", {}, main), el("small", {}, note)));
+    return el("li", {className: part.error ? "broken" : "ok"}, el("a", {href}, el("i", {className: "stop"}, icon(pictures[name])), el("span", {}, name), el("b", {}, main), el("small", {}, note)));
   }));
 }
 
@@ -231,6 +231,7 @@ function showSpeed(p) {
 async function showUpdates() {
   let u;
   try { u = await api("/api/updates"); } catch (x) { return $("updates").replaceChildren(el("p", {className: "down"}, x.message)); }
+  if (state) u.rows = u.rows.filter((r) => !r.job || state.jobs.some((j) => j.id === r.job));  // not for a module that is off
   for (const r of u.rows) for (const x of document.querySelectorAll(`[data-version="${r.id}"]`)) if (r.version) x.textContent = r.version;
   const pictures = {page: "house", opnsense: "shield", proxmox: "server", home_assistant: "house"}, wants = (r) => r.latest || r.waiting;  // unknown: its app does not say its version, so only Debian's packages were looked at
   const line = (r) => {
@@ -292,7 +293,7 @@ function showMap(p) {
     job ? el("p", {className: "lead"}, described ? "Drawn from what is connected right now. " : "Nothing can report what is in front of your firewall, so tell the page. ",
       el("button", {type: "button", className: "plain", onclick: () => openJob(job)}, job.title)) : null,
     el("ul", {className: "nets"}, networks.map((n, i) => el("li", {className: `n${i % 4}`}, el("b", {}, n.name), el("span", {}, n.vlan ? `VLAN ${n.vlan}` : "Main network"), el("span", {}, n.subnet),
-      el("span", {}, n.wifi.length ? "Wi-Fi: " + n.wifi.join(", ") : "No Wi-Fi of its own"), el("span", {}, p.wifi.error ? "" : many(n.devices, "device") + " now"))))].filter(Boolean));
+      el("span", {}, n.wifi.length ? "Wi-Fi: " + n.wifi.join(", ") : "No Wi-Fi of its own"), el("span", {}, p.wifi.error || p.wifi.off ? "" : many(n.devices, "device") + " now"))))].filter(Boolean));
 }
 
 async function showLive() {
@@ -302,10 +303,11 @@ async function showLive() {
   catch (x) {
     // Old numbers would look current, so take them away.
     $("path").replaceChildren(el("li", {className: "broken"}, el("a", {href: "#home"}, el("i", {className: "stop"}, icon("triangle-alert")), el("span", {}, "This page"), el("b", {}, "No answer"), el("small", {}, x.message))));
-    for (const id of ["apps", "house", "server", "map", "worlds", "load", "speed", "saved", "printer"]) $(id).replaceChildren(el("p", {className: "down"}, "No live numbers right now."));
+    for (const id of ["apps", "house", "server", "map", "worlds", "load", "speed", "saved", "printer"].filter($)) $(id).replaceChildren(el("p", {className: "down"}, "No live numbers right now."));
     return;
   }
-  for (const f of [showPath, showApps, showHouse, showServer, showMap, showWorlds, showLoad, showSpeed, showSaved, showPrinter]) f(p);
+  const parts = {path: showPath, apps: showApps, house: showHouse, server: showServer, map: showMap, worlds: showWorlds, load: showLoad, speed: showSpeed, saved: showSaved, printer: showPrinter};
+  for (const id of Object.keys(parts).filter($)) parts[id](p);  // a module that is off has no place on the page
   settle();
 }
 
@@ -321,8 +323,10 @@ function openJob(job, values = {}, error = "") {
     const id = "field-" + f.name;
     const input = f.kind === "select"
       ? el("select", {id, name: f.name}, f.choices.map(([v, t]) => el("option", {value: v, selected: v === (values[f.name] ?? f.default)}, t)))
+      : f.kind === "switch" ? el("input", {id, name: f.name, type: "checkbox", value: "on", checked: (values[f.name] ?? f.default) === "on"})
       : f.kind === "textarea" ? el("textarea", {id, name: f.name, className: "yaml", rows: 18, spellcheck: false, value: values[f.name] ?? f.default})
       : el("input", {id, name: f.name, type: f.kind, value: (f.kind === "password" ? "" : values[f.name]) || f.default, required: !f.optional, autocomplete: "off", spellcheck: false});
+    if (f.kind === "switch") return el("label", {className: "switch"}, input, f.label);
     if (f.kind !== "select") input.setAttribute("autocapitalize", "off");
     if (f.hint) input.setAttribute("aria-describedby", id + "-hint");
     return el("div", {}, el("label", {htmlFor: id}, f.label + (f.optional ? " (optional)" : "")), input, f.hint ? el("span", {className: "hint", id: id + "-hint"}, f.hint) : null);
@@ -337,7 +341,7 @@ function openJob(job, values = {}, error = "") {
   }
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const filled = Object.fromEntries(new FormData(form));
+    const filled = {...Object.fromEntries(job.fields.filter((f) => f.kind === "switch").map((f) => [f.name, "off"])), ...Object.fromEntries(new FormData(form))};
     go.disabled = true;
     go.textContent = "Working it out…";
     try {

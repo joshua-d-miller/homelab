@@ -1,7 +1,7 @@
 """The lab: collects facts, runs the checks, runs jobs and keeps the git history."""
 import contextlib, datetime, fcntl, json, os, pathlib, secrets as random, subprocess, threading, time
 
-import collect, firewall, jobs, lists, roadmap, rules, speed, tailnet, updates, wifi
+import collect, firewall, jobs, lists, modules, roadmap, rules, speed, tailnet, updates, wifi
 from clients import ApiError, HomeAssistant
 
 ROOT = pathlib.Path(os.environ.get("LAB_ROOT") or pathlib.Path(__file__).resolve().parent.parent)
@@ -57,7 +57,8 @@ class Lab:
 
     # ---- facts and checks
     def facts(self):
-        return {k: load(ROOT / f"facts/{k}.json", None) for k in SOURCES}
+        settings = self.settings
+        return {k: load(ROOT / f"facts/{k}.json", None) if modules.on(settings, k) else None for k in SOURCES}
 
     def status(self):
         return load(STATE / "status.json", {"at": 0, "sources": {}, "results": []})
@@ -85,7 +86,7 @@ class Lab:
         for r in status["results"]:
             for key in SOURCES:
                 if r["outcome"] == "unknown" and r["detail"] == f"{key} was not read":
-                    r["detail"] = f"{SOURCES[key]}: {status['sources'][key]['error']}"
+                    r["detail"] = f"{SOURCES[key]}: {status['sources'].get(key, {}).get('error') or 'its module is off'}"
         status["at"] = now()
         if tell:
             status["told"] = self.tell(status)
@@ -177,7 +178,7 @@ class Lab:
         """Send a phone alert when the set of problems is different from the last one sent."""
         bad = sorted(f"{r['id']}:{r['outcome']}" for r in status["results"] if r["outcome"] != "pass")
         service = self.settings["home_assistant"]["notify"]
-        if bad == status.get("told", []) or not service:
+        if bad == status.get("told", []) or not service or not modules.on(self.settings, "home_assistant"):
             return status.get("told", [])
         lines = [f"{r['name']}: {r['detail']}" for r in status["results"] if r["outcome"] != "pass"]
         try:
@@ -208,8 +209,11 @@ class Lab:
     def context(self):
         return jobs.Context(ROOT, STATE, self.settings, self.secrets, self.facts(), self.poll)
 
+    def jobs(self):
+        return modules.jobs(self.settings, jobs.JOBS)
+
     def preview(self, job_id, values):
-        job = jobs.JOBS.get(job_id)
+        job = self.jobs().get(job_id)
         if not job:
             raise jobs.Stop("There is no such job")
         self.blocked()

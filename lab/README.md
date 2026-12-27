@@ -76,6 +76,7 @@ Change every address and name to yours. The ones that matter most:
 
 | Setting | What it is |
 |---|---|
+| `title`, `modules` | What the page is called, and which parts you use. See [Modules](#modules) |
 | `domain`, `urls` | Your domain, and where each system opens |
 | `page.host`, `page.allow_from` | The page's own name, and the address of Nginx Proxy Manager. Nothing else may connect |
 | `npm` | Its address, and the access list that new sites get |
@@ -128,6 +129,22 @@ Terraform and OpenTofu work the same way at home as they do at work, whether the
 
 Not everything belongs in Terraform. Restarting Home Assistant is an action, not a state, so it's a job in `app/jobs.py`. VLANs, Wi-Fi and rules on the internet side stay in their own consoles, because one mistake there can lock you out of the page that would fix it. The nightly checks watch them instead.
 
+## Modules
+
+OPNsense and Proxmox are always on. Turn on the rest as you need it, with the job **Set up this page** or under `"modules"` in the settings. The same job changes the page's name.
+
+| Module | What it needs | What it adds |
+|---|---|---|
+| `omada` | TP-Link Omada | Wi-Fi section, load, network map, Wi-Fi and switch jobs and checks |
+| `npm` | Nginx Proxy Manager | Apps on Home, website jobs, the certificate check |
+| `home_assistant` | Home Assistant | House, printer, the Dashboards tab, its jobs and checks, phone alerts |
+| `devices` | [dns-sync](../dns) on a DNS container | Adding, naming and renaming devices |
+| `tailscale` | Tailscale | The access rules, their jobs and check |
+| `minecraft` | Your own Minecraft servers | Worlds on Home, the check that keeps them behind the proxy |
+| `speed` | Nothing | An internet speed test every night |
+
+A module that is off is never contacted, and `lab setup` doesn't ask for its login. After you turn one on, run `lab setup` in the container.
+
 ## Make it yours
 
 These go in `config/settings.json` inside the container:
@@ -145,9 +162,26 @@ These go in `config/settings.json` inside the container:
 | `notify`, inside `home_assistant`: `"mobile_app_my_phone"` | Where alerts go |
 
 - **Your notes** go in `guides.json` and `app/template/as-built.html`. Updates leave both alone.
-- **Something only you need**, such as jobs for a program of your own, goes in a folder `mine/`. `app/addons.py` says what a file there can add. Updates never touch it.
+- **Something only you need**, such as jobs for a program of your own, goes in a folder `local/`. `app/addons.py` says what a file there can add. Updates never touch it.
 - **A new check** is a short function in `app/rules.py`.
 - **A new job** is a function in `app/jobs.py` that returns what it will do, its steps, and how to undo each one.
+
+## How your files are stored
+
+The page runs from a git repository on your own server, in `/opt/homelab-private` in its container. It was never on GitHub, and nothing in the page sends it there. The nightly backup keeps it with its whole history. It holds two kinds of files:
+
+| | Public | Local |
+|---|---|---|
+| What | The code: `app/`, `bootstrap/`, `remote/`, `rebuild/`, `tests/`, and every `.tf` file | What describes your home, and your own additions |
+| Which files | Everything that isn't local | The folder `local/`, and what `bootstrap/local.txt` lists: your settings, the `.json` lists OpenTofu reads, the Tailscale policy, dashboards, the roadmap, guides and recorded facts |
+| Comes from | This repository on GitHub | You, and the jobs on the page |
+| An update | Replaces it | Never touches it |
+
+Logins are in neither. They are in `/etc/lab/secrets.json`, outside git and outside the backup. The state of OpenTofu is encrypted and outside git too.
+
+The **Code** tab shows the OpenTofu files, each marked Public or Local.
+
+If you change a public file by hand, the next update shows your change and replaces it. To keep something of your own, put it in `local/`.
 
 ## Where things are
 
@@ -159,8 +193,8 @@ These go in `config/settings.json` inside the container:
 | `config/` | Your settings |
 | `dashboards/`, `roadmap.json`, `guides.json` | What the tabs with those names show |
 | `remote/lab-remote` | The only commands the page may run on the Proxmox host |
-| `bootstrap/` | Installer, updater and backup. `yours.txt` lists the files an update leaves alone |
-| `mine/` | Your own additions. Not in the public code |
+| `bootstrap/` | Installer, updater and backup. `local.txt` lists the files an update leaves alone |
+| `local/` | Your own additions. Not in the public code |
 | `tests/` | `python3 -m unittest discover tests` needs only Python and PyYAML |
 
 ## Backup and restore
@@ -205,7 +239,7 @@ The page has no name until Nginx Proxy Manager is back, so use that command unti
 | Containers | Debian's packages, plus the app when it came from community-scripts.org (Omada, NPM, Homepage), with a snapshot |
 | Proxmox | Its own packages, without a restart. There is no undo |
 
-**The page itself** gets its code from the branch `main` of this repository. **Update this page** shows what is new and every changed line, starts a copy of the new version to see that it works, and only then switches. **Go back to the version before** undoes it. Your settings, lists, guides and `mine/` stay, and every version is kept in the page's own git history.
+**The page itself** gets its code from the branch `main` of this repository. **Update this page** shows what is new and every changed line, starts a copy of the new version to see that it works, and only then switches. **Go back to the version before** undoes it. Your settings, lists, guides and `local/` stay, and every version is kept in the page's own git history.
 
 The page can't change what runs as root: the helper on the Proxmox host, the backup, and the container's setup. When a version changes those, the page says so, and you run this on the Proxmox host:
 

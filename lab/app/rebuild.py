@@ -50,7 +50,7 @@ def rebuild(ctx, v):
     name = v["container"]
     if name == "opnsense":
         return firewall(ctx)
-    file = next(f for f in (f"mine/{name}.sh", f"rebuild/{name}.sh") if (ctx.root / f).exists())
+    file = next(f for f in (f"local/{name}.sh", f"rebuild/{name}.sh") if (ctx.root / f).exists())
     recipe, script = recipes(ctx)[name], ctx.code.read(file)
     data = ctx.state / "data" / f"{name}.tgz.enc"
     kept = data.exists()

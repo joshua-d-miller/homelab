@@ -1,5 +1,5 @@
 "use strict";
-// The Firewall and Tailscale sections, and the Dashboards, Roadmap and Guides tabs. Shares the helpers in lab.js.
+// The Firewall and Tailscale sections, and the Dashboards, Roadmap, Guides and Code tabs. Shares the helpers in lab.js.
 
 const button = (text, onclick, className = "quiet", more = {}) => el("button", {type: "button", className, onclick, ...more}, text);
 const small = (picture, label, onclick, more = {}) => el("button", {type: "button", className: "tiny", ariaLabel: label, title: label, onclick, ...more}, icon(picture));
@@ -276,9 +276,31 @@ async function showGuides() {
   box.replaceChildren(el("h2", {}, "Guides"), search, out);
 }
 
+// ---- Code ----------------------------------------------------------------------------------------------------------
+
+const origin = (f) => f.local ? tag("Local", "warn") : tag("Public", "ok");
+// Comments, texts and the words of the language, so a file reads more easily.
+const colored = (text) => [...text.matchAll(/("(?:[^"\\\n]|\\.)*")|((?:#|\/\/).*)|\b(terraform|provider|resource|module|locals|import|variable|lifecycle|for_each|source)\b|[^"#/\w]+|\w+|./g)]
+  .map(([all, quoted, comment, word]) => quoted ? el("span", {className: "quoted"}, all) : comment ? el("span", {className: "comment"}, all) : word ? el("b", {}, all) : all);
+
+async function showCode() {
+  const box = $("code");
+  let c;
+  try { c = await api("/api/code"); } catch (x) { return box.replaceChildren(el("h2", {}, "Code"), el("p", {className: "down"}, x.message)); }
+  const f = c.files.find((x) => x.path === location.hash.slice(6));
+  if (f) {
+    const text = el("pre", {className: "source", tabIndex: 0}, f.path.endsWith(".json") ? f.text : colored(f.text));
+    return box.replaceChildren(el("p", {}, el("a", {href: "#code"}, "All files")), el("h2", {}, f.path), el("p", {className: "lead"}, origin(f), " " + f.about), text);
+  }
+  box.replaceChildren(el("h2", {}, "Code"), el("p", {className: "lead"}, "The OpenTofu files behind this page. OpenTofu compares them with the real thing and changes only what differs."),
+    el("ul", {className: "plain"}, el("li", {}, tag("Public", "ok"), " The same for everyone. Comes from GitHub, and updates replace it."), el("li", {}, tag("Local", "warn"), " Only yours. Stays in this page's own git repository, and updates leave it alone.")),
+    el("div", {className: "shelves"}, Object.entries(c.folders).map(([k, name]) => [name, c.files.filter((x) => x.folder === k)]).filter(([, l]) => l.length).map(([name, l]) => el("div", {}, el("h3", {}, name), l.map((x) =>
+      el("a", {className: "job file", href: "#code/" + x.path}, icon("file-text"), jobText(x.path.split("/").slice(1).join("/"), x.about), origin(x)))))));
+}
+
 // ---- Which one to show ----------------------------------------------------------------------------------------------
 
-const SHOW = {dashboards: showDashboards, roadmap: () => showPlans(), guides: showGuides, network: async () => { await Promise.all([showRules(), showWifi(), showAccess()]); settle(); }};
+const SHOW = {dashboards: showDashboards, roadmap: () => showPlans(), guides: showGuides, code: showCode, network: async () => { await Promise.all([showRules(), $("airwaves") && showWifi(), $("access") && showAccess()]); settle(); }};
 const showMore = () => (SHOW[document.body.dataset.view] || (() => {}))();
 addEventListener("hashchange", showMore);
 addEventListener("changed", showMore);

@@ -75,13 +75,13 @@ if more:
     print("New settings: " + ", ".join(more))'
         pct exec "$CTID" -- rm /root/new-settings.json
     fi
-    # A private copy, which has mine/, may bring newer versions of what is written by hand. Public code never does.
-    if [ -d "$HERE/mine" ]; then sed '/^#/,$d' "$HERE/bootstrap/yours.txt"; else grep '^\./' "$HERE/bootstrap/yours.txt"; fi > "$TMP/yours"
-    tar -C "$HERE" --exclude=.git --exclude=.terraform --exclude='*.tfstate*' --exclude-from="$TMP/yours" -cf "$TMP/repo.tar" .
+    # A private copy, which has local/, may bring newer versions of what is written by hand. Public code never does.
+    if [ -d "$HERE/local" ]; then sed '/^#/,$d' "$HERE/bootstrap/local.txt"; else grep '^\./' "$HERE/bootstrap/local.txt"; fi > "$TMP/local"
+    tar -C "$HERE" --exclude=.git --exclude=.terraform --exclude='*.tfstate*' --exclude-from="$TMP/local" -cf "$TMP/repo.tar" .
     pct push "$CTID" "$TMP/repo.tar" /root/repo.tar
     # Lists this version adds. One you already have is never replaced.
     # shellcheck disable=SC2046
-    (cd "$HERE" && tar -cf "$TMP/lists.tar" $(ls -d $(grep '^\./' bootstrap/yours.txt | grep -v -e settings.json -e facts) 2>/dev/null))
+    (cd "$HERE" && tar -cf "$TMP/lists.tar" $(ls -d $(grep '^\./' bootstrap/local.txt | grep -v -e settings.json -e facts) 2>/dev/null))
     pct push "$CTID" "$TMP/lists.tar" /root/lists.tar
     # The lock waits for a running job.
     pct exec "$CTID" -- flock -w 1200 /var/lib/lab/lock sh -c "tar -C $REPO --no-same-owner -xf /root/repo.tar && tar -C $REPO --no-same-owner --skip-old-files -xf /root/lists.tar && chown -R lab:lab $REPO
@@ -89,7 +89,7 @@ if more:
 sys.path.insert(0, \"$REPO/app\")
 import upgrade
 root, new = pathlib.Path(\"$REPO\"), {l.strip().removeprefix(\"./\") for l in sys.stdin}
-for p in set(upgrade.here(root, upgrade.yours(root))) - new:   # parts this version no longer has
+for p in set(upgrade.here(root, upgrade.local(root))) - new:   # parts this version no longer has
     (root / p).unlink()' && rm /root/repo.tar /root/lists.tar"
 fi
 
@@ -102,7 +102,7 @@ sed "s/\"LAB_CTID\", \"106\"/\"LAB_CTID\", \"$CTID\"/" "$HERE/remote/lab-remote"
 install -m 755 "$TMP/lab-remote" /usr/local/sbin/lab-remote
 install -d /usr/local/lib/lab
 install -m 755 "$HERE/rebuild/opnsense.py" /usr/local/lib/lab/opnsense.py
-[ ! -d "$HERE/mine" ] && [ -e /usr/local/lib/lab/opnsense.json ] || install -m 600 "$HERE/rebuild/opnsense.json" /usr/local/lib/lab/opnsense.json
+[ ! -d "$HERE/local" ] && [ -e /usr/local/lib/lab/opnsense.json ] || install -m 600 "$HERE/rebuild/opnsense.json" /usr/local/lib/lab/opnsense.json
 KEY="$(pct exec "$CTID" -- cat /var/lib/lab/ssh/id_ed25519.pub)"
 KEYS=/root/.ssh/authorized_keys
 mkdir -p /root/.ssh; touch "$KEYS"
@@ -147,6 +147,8 @@ install -m 755 "$HERE/bootstrap/infra-backup.sh" /usr/local/sbin/infra-backup
 install -m 755 "$HERE/bootstrap/infra-update.sh" /usr/local/sbin/infra-update
 echo "30 1 * * * root CTID=$CTID /usr/local/sbin/infra-backup" > /etc/cron.d/infra-backup
 
+if [ -e "$HERE/local/install.sh" ]; then step "Your own additions"; CTID="$CTID" bash "$HERE/local/install.sh"; fi
+
 step "Your logins"
 if pct exec "$CTID" -- grep -qs state_passphrase /etc/lab/secrets.json; then
     pct exec "$CTID" -- lab setup --ready
@@ -160,5 +162,3 @@ infra is running at $IP. Next, in this window:
   lab check
 Then follow "First run" in the README.
 TXT
-
-if [ -e "$HERE/mine/install.sh" ]; then step "Your own additions"; CTID="$CTID" bash "$HERE/mine/install.sh"; fi

@@ -1,5 +1,14 @@
 {
   "title": "My Homelab",
+  "modules": {
+    "omada": false,
+    "npm": false,
+    "home_assistant": false,
+    "devices": false,
+    "tailscale": false,
+    "minecraft": false,
+    "speed": false
+  },
   "domain": "example.net",
   "urls": {
     "opnsense": "https://firewall.example.net",

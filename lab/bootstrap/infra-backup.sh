@@ -36,8 +36,8 @@ os.umask(0o077); new = sqlite3.connect("/data/database.copy"); sqlite3.connect("
     data nginxproxymanager 201 /data /etc/letsencrypt; } ||
     { echo "The data of nginxproxymanager (201) was not backed up. Yesterday's copy stays." >&2; FAILED=1; }
 pct exec 201 -- rm -f /data/database.copy || true
-# Your own additions, from mine/. They can use data and set FAILED.
-[ ! -e /usr/local/lib/lab/infra-backup-mine.sh ] || . /usr/local/lib/lab/infra-backup-mine.sh
+# Your own additions, from local/. They can use data and set FAILED.
+[ ! -e /usr/local/lib/lab/infra-backup-local.sh ] || . /usr/local/lib/lab/infra-backup-local.sh
 pct exec "$CTID" -- runuser -u lab -- lab firewall-copy | keep opnsense ||
     { echo "OPNsense's settings were not backed up. Yesterday's copy stays." >&2; FAILED=1; }
 

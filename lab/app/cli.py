@@ -14,7 +14,7 @@
 """
 import getpass, io, json, os, pathlib, shutil, subprocess, sys, tarfile, time
 
-import addons, jobs, speed, updates
+import addons, jobs, modules, speed, updates
 from clients import ApiError, OPNsense
 from lab import Busy, Lab, ROOT, SECRETS, load
 
@@ -32,6 +32,7 @@ LOGINS = [
 
 
 PARTS = ("opnsense", "proxmox", "tailscale")
+settings = lambda: load(ROOT / "config/settings.json", {})
 
 
 def write_secrets(data):
@@ -57,7 +58,7 @@ def setup(args):
         write_secrets({**data, **given})
         return
     print("Nothing you type or paste is shown. Press Enter to skip one or keep what is there. You can run this again any time.\n")
-    for name, label, least in LOGINS:
+    for name, label, least in [x for x in LOGINS if modules.asks(settings(), x[0])]:
         while True:
             v = getpass.getpass(f"{label} [{'set' if data.get(name) else 'not set'}]: ").strip()
             if not v:
@@ -82,7 +83,7 @@ def ready(data):
     """Download the parts OpenTofu needs. Safe to run again; an update can bring new ones."""
     if data.get("state_passphrase"):
         print("Getting OpenTofu ready...")
-        for part in PARTS:
+        for part in [p for p in PARTS if modules.on(settings(), p)]:
             as_lab = ["runuser", "-u", "lab", "--"] if os.geteuid() == 0 and "LAB_ROOT" not in os.environ else []
             r = subprocess.run([*as_lab, "tofu", f"-chdir={ROOT / part}", "init", "-input=false", "-no-color"], text=True, capture_output=True,
                                env={**os.environ, "TF_VAR_state_passphrase": data["state_passphrase"]})
@@ -100,7 +101,7 @@ def check(lab, title="Check run by hand", tell=False, wait=60):
 
 
 def run_job(lab, name, pairs):
-    job = jobs.JOBS.get(name)
+    job = lab.jobs().get(name)
     if not job:
         sys.exit("There is no such job. See: lab jobs")
     given = dict(p.split("=", 1) for p in pairs if "=" in p)
@@ -110,7 +111,7 @@ def run_job(lab, name, pairs):
             continue
         if f.kind == "textarea":
             sys.exit("This one needs the page, or edit the file and run the matching job")
-        if f.kind == "select":
+        if f.choices:
             print(f"{f.label}: " + ", ".join(f"{v} ({t})" if v != t else v for v, t in f.choices(ctx)))
         ask = getpass.getpass if f.kind == "password" else input
         default = f.default(ctx) if callable(f.default) else f.default
@@ -203,7 +204,8 @@ def main(argv):
     if command == "check":
         return check(lab)
     if command == "nightly":
-        speed.measure(lab.state)
+        if modules.on(lab.settings, "speed"):
+            speed.measure(lab.state)
         check(lab, "Nightly check", tell=True, wait=3600)
         updates.look(lab.context())
         return 0  # a failed check is news for the page and phone, not a broken service
@@ -219,7 +221,7 @@ def main(argv):
     if command == "firewall-copy":
         return firewall_copy(lab)
     if command == "jobs":
-        for j in jobs.JOBS.values():
+        for j in lab.jobs().values():
             print(f"{j.id:18} {j.title}: {j.about}")
         return "; ".join(addons.problems.values()) or 0
     if command == "job" and args:

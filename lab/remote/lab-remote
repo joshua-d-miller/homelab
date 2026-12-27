@@ -141,7 +141,7 @@ def stream(source, ct, *cmd):
 
 def source(ct, name):
     """The full copy of a private repository that a recipe builds from."""
-    newest = 'for f in "/var/lib/lab/data/$1.bundle" "/opt/homelab-private/mine/$1.bundle"; do [ ! -e "$f" ] || exec cat "$f"; done; exit 1'
+    newest = 'for f in "/var/lib/lab/data/$1.bundle" "/opt/homelab-private/local/$1.bundle"; do [ ! -e "$f" ] || exec cat "$f"; done; exit 1'
     stream(["pct", "exec", OWN, "--", "sh", "-c", newest, "find", name], built(ct), "sh", "-c", 'cat > "/root/$1.bundle"', "sh", name)
 
 

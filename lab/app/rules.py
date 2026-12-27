@@ -1,6 +1,8 @@
 """The house rules. Each returns text when it passes, raises Broken when it fails and Unknown when it can't tell."""
 import datetime, socket, ssl, urllib.request
 
+import modules
+
 
 class Broken(Exception):
     pass
@@ -291,8 +293,8 @@ RULES = [
 
 def run(facts, settings, extra=(), only=None):
     """Settings can list checks to leave out under "skip_checks", for things this network doesn't have."""
-    results = []
-    for key, name, check in [r for r in [*RULES, *extra] if r[0] not in settings.get("skip_checks", []) and (only is None or r[0] in only)]:
+    results, skip = [], {*settings.get("skip_checks", []), *modules.off(settings, "checks")}
+    for key, name, check in [r for r in [*RULES, *extra] if r[0] not in skip and (only is None or r[0] in only)]:
         try:
             outcome, detail = "pass", check(facts, settings)
         except Broken as e:

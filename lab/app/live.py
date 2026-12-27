@@ -1,7 +1,7 @@
 """Live numbers for Home. Each part comes from its own system, so one that is down says so instead of showing old data."""
 import collections, concurrent.futures, datetime, os, pathlib, socket, time, urllib.parse
 
-import addons, netmap, speed as speedtest
+import addons, modules, netmap, speed as speedtest
 from clients import ApiError, Crafty, HomeAssistant, Omada, OPNsense, Proxmox, Remote
 
 _cache, _trend, _registry = {"at": 0, "parts": {}}, {"at": 0, "rows": []}, {"at": 0, "entities": {}, "devices": {}, "areas": {}}
@@ -245,7 +245,7 @@ def backups(s, k, facts):
                 found[folder] = int(at) if at.isdigit() else 0
         return [{"name": label, "at": found.get(f, 0), "ok": found.get(f, 0) > 0, "note": "" if f in found else f"the folder {f} is not there"} for f, label in want.items()]
     rows, problem = [], False
-    for label, read_one in (("Containers and VMs", proxmox), ("Home Assistant", home_assistant), ("Copies for offsite", folders)):
+    for label, read_one in (("Containers and VMs", proxmox), *([("Home Assistant", home_assistant)] if modules.on(s, "home_assistant") else []), ("Copies for offsite", folders)):
         try:
             rows += read_one()
         except (ApiError, KeyError, ValueError) as e:
@@ -273,8 +273,9 @@ def shown(name, part, *args):
 def read(settings, secrets, facts):
     if time.time() - _cache["at"] < 15:
         return _cache["parts"]
+    off = modules.off(settings, "live")
     with concurrent.futures.ThreadPoolExecutor(len(PARTS)) as pool:
-        waiting, parts = {n: pool.submit(shown, n, f, settings, secrets, facts) for n, f in PARTS.items()}, {}
+        waiting, parts = {n: pool.submit(shown, n, f, settings, secrets, facts) for n, f in PARTS.items() if n not in off}, {n: {"off": True} for n in off}
         for n, w in waiting.items():
             try:
                 parts[n] = {"data": w.result()}

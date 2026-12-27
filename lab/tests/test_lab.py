@@ -7,7 +7,7 @@ import copy, datetime, http.client, http.server, json, os, pathlib, re, shutil, 
 HERE = pathlib.Path(__file__).resolve().parent
 TMP = pathlib.Path(tempfile.mkdtemp())
 unittest.addModuleCleanup(shutil.rmtree, TMP)
-shutil.copytree(HERE.parent, TMP / "repo", ignore=shutil.ignore_patterns(".git", ".terraform", "mine"))
+shutil.copytree(HERE.parent, TMP / "repo", ignore=shutil.ignore_patterns(".git", ".terraform", "local"))
 (TMP / "state").mkdir()
 os.environ.update(LAB_ROOT=str(TMP / "repo"), LAB_STATE=str(TMP / "state"), LAB_SECRETS=str(TMP / "secrets.json"), CTROOT=str(TMP / "ct"),
                   PATH=f"{HERE / 'stubs'}:{os.environ['PATH']}", PYTHONDONTWRITEBYTECODE="1")
@@ -15,12 +15,12 @@ sys.dont_write_bytecode = True
 sys.path[:0] = [str(TMP / "repo/app"), str(HERE)]
 from unittest import mock
 
-import addons, boards, clients, collect, containers, firewall, jobs, lab as labs, lists, live, netmap, page, rebuild, roadmap, rules, server, speed, tailnet, updates, upgrade, wifi  # noqa: E402
+import addons, boards, clients, collect, containers, firewall, jobs, lab as labs, lists, live, modules, netmap, page, rebuild, roadmap, rules, server, source, speed, tailnet, updates, upgrade, wifi  # noqa: E402
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
 
 subprocess.run(["git", "init", "-q", "-b", "main", TMP / "repo"], check=True)
 subprocess.run(["git", "-C", TMP / "repo", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "Start"], check=True)
-shutil.copy(TMP / "repo/config/settings.example.json", TMP / "repo/config/settings.json")
+(TMP / "repo/config/settings.json").write_text(json.dumps({k: v for k, v in json.loads((TMP / "repo/config/settings.example.json").read_text()).items() if k != "modules"}))  # every module on
 SETTINGS = json.loads((TMP / "repo/config/settings.json").read_text())
 
 
@@ -493,11 +493,12 @@ class Upgrade(unittest.TestCase):
         self.public, self.root, state = self.dir / "public", self.dir / "own", self.dir / "state"
         state.mkdir()
         for folder in (self.public / "lab", self.root):
-            shutil.copytree(TMP / "repo", folder, ignore=shutil.ignore_patterns(".git", ".terraform", "facts", "mine", "settings.json"))
+            shutil.copytree(TMP / "repo", folder, ignore=shutil.ignore_patterns(".git", ".terraform", "facts", "local", "settings.json"))
         (self.root / "config/settings.json").write_text(json.dumps({**SETTINGS, "code": {"repo": str(self.public)}}))
         (self.root / "roadmap.json").write_text("[]")
-        (self.root / "mine").mkdir()
-        (self.root / "mine/own.py").write_text("COMMON = ['x']\n")
+        (self.root / "opnsense/.terraform.lock.hcl").write_text("# made here")
+        (self.root / "local").mkdir()
+        (self.root / "local/own.py").write_text("COMMON = ['x']\n")
         for folder in (self.public, self.root):
             self.git(folder, "init", "-q", "-b", "main")
             self.save(folder, "Start")
@@ -542,7 +543,7 @@ class Upgrade(unittest.TestCase):
         self.assertFalse((self.root / "app/static/theme.js").exists())
         self.assertTrue(os.access(self.root / "bin/more", os.X_OK) and (self.root / "opnsense/brand-new.json").exists())
         self.assertEqual(((self.root / "roadmap.json").read_text(), (self.root / "guides.json").read_text()), ("[]", guides))
-        self.assertTrue((self.root / "mine/own.py").exists())
+        self.assertTrue((self.root / "local/own.py").exists() and (self.root / "opnsense/.terraform.lock.hcl").exists())
         self.assertRaisesRegex(jobs.Stop, "newest", upgrade.update, self.ctx, {})
         with mock.patch.object(upgrade, "try_out"):
             self.run_job(upgrade.go_back(self.ctx, {}), "Go back to the version before")
@@ -570,17 +571,94 @@ class Upgrade(unittest.TestCase):
 
     def test_a_version_that_does_not_start_changes_nothing(self):
         upgrade.try_out(self.root)
-        for file, text in (("app/jobs.py", "import nothing_like_this\n"), ("app/page.py", "raise SystemExit(3)\n"), ("mine/own.py", "import nothing_like_this\n")):
+        for file, text in (("app/jobs.py", "import nothing_like_this\n"), ("app/page.py", "raise SystemExit(3)\n"), ("local/own.py", "import nothing_like_this\n")):
             good = (self.root / file).read_text()
             (self.root / file).write_text(text)
             self.assertRaisesRegex(clients.ApiError, "nothing was changed", upgrade.try_out, self.root)
             (self.root / file).write_text(good)
 
 
+class Modules(unittest.TestCase):
+    ALL_OFF = {**SETTINGS, "modules": {k: False for k in modules.MODULES}}
+
+    def test_every_module_names_things_that_exist(self):
+        areas, checks = {j.area for j in jobs.JOBS.values()}, {r[0] for r in rules.RULES} | {"wifi-code", "tailscale"}
+        shown = page.HOME + (HERE.parent / "app/template/as-built.html").read_text()
+        for name, m in modules.MODULES.items():
+            self.assertLessEqual(set(m.areas) - {"Minecraft"}, areas, name)
+            self.assertLessEqual(set(m.jobs), set(jobs.JOBS), name)
+            self.assertLessEqual(set(m.checks), checks, name)
+            self.assertLessEqual(set(m.live), set(live.PARTS), name)
+            for x in m.show:
+                self.assertIn(f'id="{x}"', shown)
+
+    def test_off_means_gone_and_never_asked(self):
+        self.assertEqual(set(collect.sources(self.ALL_OFF, {"tailscale_client_id": "x"})), {"opnsense", "proxmox"})
+        self.assertEqual(set(collect.sources(SETTINGS, {"tailscale_client_id": "x"})), {"opnsense", "proxmox", "omada", "npm", "home_assistant", "tailscale"})
+        left = modules.jobs(self.ALL_OFF, jobs.JOBS)
+        self.assertEqual({j.area for j in left.values()}, {"DNS", "Firewall", "Containers", "Updates", "This page"})
+        self.assertEqual(modules.jobs(SETTINGS, jobs.JOBS), jobs.JOBS)
+        self.assertFalse({"main-wifi", "bridges", "certificates"} & {r["id"] for r in rules.run(good(), self.ALL_OFF)})
+        self.assertTrue(modules.asks(self.ALL_OFF, "opnsense_view_key") and modules.asks(SETTINGS, "omada_id"))
+        self.assertFalse(modules.asks(self.ALL_OFF, "omada_jobs_client_id") or modules.asks(self.ALL_OFF, "ha_token"))
+        asked = []
+        ask = lambda name: lambda *a: asked.append(name) or {}
+        with mock.patch.object(live, "PARTS", {n: ask(n) for n in live.PARTS}), mock.patch.dict(live._cache, at=0), mock.patch.object(live.netmap, "build", return_value={}):
+            got = live.read(self.ALL_OFF, {}, {})
+            live._cache.update(at=0)
+        self.assertEqual(set(asked), {"internet", "firewall", "server", "backups"})
+        self.assertEqual(got["wifi"], {"off": True})
+
+    def test_the_page_without_them(self):
+        lab = mock.Mock(settings=self.ALL_OFF, facts=lambda: {**good(), "omada": None, "npm": None, "home_assistant": None}, status=lambda: {"sources": {}, "results": []}, history=lambda: [])
+        text, whole = ((HERE.parent / "app/template/as-built.html").read_text()), None
+        out = page.build(text, lab, "x")
+        lab.settings = SETTINGS
+        whole = page.build(text, lab, "x")
+        for x in ("wifi", "services", "smarthome", "tailscale", "dashboards", "worlds", "apps", "house", "printer", "speed", "load"):
+            self.assertNotIn(f'id="{x}"', out)
+            self.assertIn(f'id="{x}"', whole)
+        for x in ("firewall", "dns", "backups", "server", "updates", "saved", "common", "roadmap", "guides", "code", "dialog"):
+            self.assertIn(f'id="{x}"', out)
+        self.assertNotIn('<a href="#dashboards"', out)
+        for t in (out, whole):
+            self.assertEqual((t.count("<section"), t.count("<div")), (t.count("</section>"), t.count("</div>")))
+
+    def test_set_up_page(self):
+        kept = {"config/settings.json": copy.deepcopy(SETTINGS)}
+        ctx = mock.Mock(settings=SETTINGS, code=mock.Mock(read=lambda f: kept[f], write=lambda f, d: kept.update({f: d})))
+        job, now = jobs.JOBS["set-up-page"], {"title": SETTINGS["title"], **{k: "on" for k in modules.MODULES}}
+        self.assertRaisesRegex(jobs.Stop, "Nothing is different", job.plan, ctx, jobs.clean(job, now, ctx))
+        self.assertRaisesRegex(jobs.Stop, "pick one", jobs.clean, job, {**now, "omada": "maybe"}, ctx)
+        plan = job.plan(ctx, jobs.clean(job, {**now, "title": "Smith Family Dashboard", "omada": "off"}, ctx))
+        self.assertEqual(plan.lines, ["Call this page Smith Family Dashboard", "Turn off: Wi-Fi and switches"])
+        self.assertNotIn("lab setup", plan.after)
+        plan.steps[0].do()
+        saved = kept["config/settings.json"]
+        self.assertEqual((saved["title"], saved["modules"]["omada"], saved["modules"]["npm"], saved["domain"]), ("Smith Family Dashboard", False, True, SETTINGS["domain"]))
+        self.assertIn("lab setup", job.plan(ctx, {**now, "title": saved["title"]}).after)
+
+
+class Source(unittest.TestCase):
+    def test_only_files_in_git_and_who_they_belong_to(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            for folder in ("opnsense", "proxmox", "tailscale", "bootstrap"):
+                shutil.copytree(TMP / "repo" / folder, root / folder, ignore=shutil.ignore_patterns(".terraform"))
+            for args in (("init", "-q"), ("add", "-A")):
+                subprocess.run(["git", "-C", d, *args], check=True)
+            (root / "opnsense/secret.tfstate").write_text("not in git")
+            got = {f["path"]: f for f in source.files(root)["files"]}
+            self.assertEqual([got[p]["local"] for p in ("opnsense/main.tf", "proxmox/container/main.tf", "opnsense/rules.json", "tailscale/policy.hujson")], [False, False, True, True])
+            self.assertNotIn("opnsense/secret.tfstate", got)
+            self.assertIn("resource", got["opnsense/main.tf"]["text"])
+            self.assertEqual([p for p, f in got.items() if not f["about"]], [])
+
+
 class Addons(unittest.TestCase):
     def test_they_add_and_a_broken_one_is_named(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(addons, "ROOT", pathlib.Path(d)), mock.patch.dict(addons.problems):
-            mine = pathlib.Path(d) / "mine"
+            mine = pathlib.Path(d) / "local"
             mine.mkdir()
             (mine / "a.py").write_text("COMMON = ['x']\nPARTS = {'house': lambda s, k, f: s}\nJOB_ICONS = {'x': 'box'}\n")
             (mine / "b.py").write_text("1 / 0\n")
@@ -589,7 +667,7 @@ class Addons(unittest.TestCase):
             with mock.patch.object(addons.traceback, "print_exc"), mock.patch.object(addons, "MODULES", addons.load()):
                 self.assertEqual((addons.every("COMMON"), addons.merged("JOB_ICONS")), (["x"], {"x": "box"}))
                 self.assertEqual((live.shown("house", lambda *a: "page", 0, 0, 0), live.shown("server", lambda *a: "page", 0, 0, 0)), (0, "page"))
-                self.assertIn("mine/b.py could not be loaded (ZeroDivisionError", addons.problems["b.py"])
+                self.assertIn("local/b.py could not be loaded (ZeroDivisionError", addons.problems["b.py"])
             ctx = mock.Mock(root=pathlib.Path(d))
             ctx.code.read = lambda f: {"dns": {"about": "names"}}
             self.assertEqual([n for n, _ in rebuild.choices(ctx)], ["dns", "mine", "opnsense"])
@@ -1321,8 +1399,9 @@ class Written(unittest.TestCase):
         g = json.loads((HERE.parent / "guides.json").read_text())
         ids = [x["id"] for x in g["guides"]]
         self.assertEqual(len(ids), len(set(ids)))
+        known = {*jobs.JOBS, *(j for p in (HERE.parent / "local").glob("*.py") for j in re.findall(r'Job\("([a-z-]+)"', p.read_text()))}
         for x in g["guides"]:
-            self.assertLessEqual(set(x["jobs"]), set(jobs.JOBS), x["id"])
+            self.assertLessEqual(set(x["jobs"]), known, x["id"])
             self.assertIn(x["group"], ("fix", "do", "how"))
         links = set(re.findall(r'href="#guides/([\w-]+)"', (HERE.parent / "app/template/as-built.html").read_text()))
         self.assertLessEqual(links, {*ids, "good-to-know"})

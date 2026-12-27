@@ -1,7 +1,7 @@
 """Which version everything runs, what is waiting to be installed, and the jobs that install it."""
 import json, os, re, threading, time
 
-import addons, live, upgrade
+import addons, live, modules, upgrade
 from clients import ApiError, request
 from jobkit import Job, Plan, Step, Stop, snapshot
 
@@ -105,9 +105,11 @@ def look(ctx):
     if not running.acquire(blocking=False):
         return
     try:
-        every = [("opnsense", "OPNsense", "update-opnsense", {}, lambda: opnsense_row(ctx)), ("proxmox", "Proxmox", "update-proxmox", {}, lambda: proxmox_row(ctx)),
-                 ("home_assistant", "Home Assistant", "update-ha", {}, lambda: home_assistant_row(ctx))]
-        every += [("page", "This page", "update-page", {}, lambda: upgrade.row(ctx)), *((*u[:4], lambda u=u: u[4](ctx)) for u in addons.every("UPDATES"))]
+        extra = {j.id: j for j in addons.every("JOBS")}
+        hidden = set(extra) - set(modules.jobs(ctx.settings, extra))
+        every = [("opnsense", "OPNsense", "update-opnsense", {}, lambda: opnsense_row(ctx)), ("proxmox", "Proxmox", "update-proxmox", {}, lambda: proxmox_row(ctx))]
+        every += [("home_assistant", "Home Assistant", "update-ha", {}, lambda: home_assistant_row(ctx))] if modules.on(ctx.settings, "home_assistant") else []
+        every += [("page", "This page", "update-page", {}, lambda: upgrade.row(ctx)), *((*u[:4], lambda u=u: u[4](ctx)) for u in addons.every("UPDATES") if u[2] not in hidden)]
         every += [(name, name, "", {}, lambda e=e: broken(e)) for name, e in addons.problems.items()]
         every += [(str(g["id"]), g["name"], "update-container", {"container": str(g["id"])}, lambda g=g: container_row(ctx, g["id"], g["name"]))
                   for g in (ctx.facts.get("proxmox") or {}).get("guests", []) if g["kind"] == "LXC" and g["running"] and g["id"] != ctx.settings["proxmox"]["own_id"]]

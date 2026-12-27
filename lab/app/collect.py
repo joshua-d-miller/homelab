@@ -2,6 +2,8 @@
 import ipaddress
 import xml.etree.ElementTree as ET
 
+import modules
+
 from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox, Tailscale
 
 
@@ -189,11 +191,12 @@ def tailscale(api):
 
 
 def sources(settings, secrets):
-    """Every system to read. Tailscale only once it has a login, since not everyone uses it."""
+    """Every system to read whose module is on. Tailscale only once it has a login."""
     more = {"tailscale": lambda: tailscale(Tailscale(settings, secrets))} if secrets.get("tailscale_client_id") else {}
-    return {"opnsense": lambda: opnsense(OPNsense(settings, secrets, "view").config_xml()),
+    every = {"opnsense": lambda: opnsense(OPNsense(settings, secrets, "view").config_xml()),
             "omada": lambda: omada(Omada(settings, secrets)), "proxmox": lambda: proxmox(Proxmox(settings, secrets)),
             "npm": lambda: npm(NPM(settings, secrets)), "home_assistant": lambda: home_assistant(HomeAssistant(settings, secrets)), **more}
+    return {k: read for k, read in every.items() if modules.on(settings, k)}
 
 
 def label(item):

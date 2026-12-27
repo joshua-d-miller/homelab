@@ -30,7 +30,7 @@ class Field:
     name: str
     label: str
     pattern: str = ""
-    kind: str = "text"    # text, textarea, password, select
+    kind: str = "text"    # text, textarea, password, select, switch
     choices: object = None
     hint: str = ""
     optional: bool = False

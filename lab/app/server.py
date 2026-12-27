@@ -1,7 +1,7 @@
 """The web server. Only Nginx Proxy Manager may connect, and nothing is shown before signing in."""
 import collections, hashlib, hmac, http.server, json, os, re, secrets, signal, threading, time, traceback, urllib.parse
 
-import addons, boards, jobs, live, page, roadmap, updates
+import addons, boards, jobs, live, modules, page, roadmap, source, updates
 from clients import ApiError
 from lab import Busy, Lab, ROOT
 
@@ -38,10 +38,10 @@ def sign_in(lab, password):
 
 def job_list(lab):
     ctx, out = lab.context(), []
-    for j in jobs.JOBS.values():
+    for j in lab.jobs().values():
         fields, unavailable = [], ""
         for f in j.fields:
-            choices = [list(c) for c in f.choices(ctx)] if f.kind == "select" else None
+            choices = [list(c) for c in f.choices(ctx)] if f.choices else None
             if choices == []:
                 unavailable = "Nothing to choose from right now"
             fields.append({"name": f.name, "label": f.label, "kind": f.kind, "hint": f.hint, "optional": f.optional, "default": f.default(ctx) if callable(f.default) else f.default, "choices": choices})
@@ -110,10 +110,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.send(401, {"error": "Sign in again"})
         if path == "/api/state":
             return self.send(200, {"status": self.lab.status(), "jobs": job_list(self.lab), "runs": self.lab.runs(), "checking": self.lab.checking,
-                                   "minecraft": self.lab.settings["urls"].get("minecraft", ""), "extra": {"icons": addons.merged("JOB_ICONS"), "common": addons.every("COMMON")}, "now": int(time.time()), "domain": self.lab.settings["domain"]})
+                                   "minecraft": self.lab.settings["urls"].get("minecraft", "") if modules.on(self.lab.settings, "minecraft") else "", "extra": {"icons": addons.merged("JOB_ICONS"), "common": addons.every("COMMON")}, "now": int(time.time()), "domain": self.lab.settings["domain"]})
         if path == "/api/live":
             return self.send(200, live.read(self.lab.settings, self.lab.secrets, self.lab.facts()))
-        views = {"/api/firewall": self.lab.firewall_view, "/api/tailscale": self.lab.tailscale_view, "/api/wifi": self.lab.wifi_view, "/api/plans": self.lab.plans_list}
+        views = {"/api/firewall": self.lab.firewall_view, "/api/tailscale": self.lab.tailscale_view, "/api/wifi": self.lab.wifi_view, "/api/plans": self.lab.plans_list, "/api/code": lambda: source.files(self.lab.root)}
         if path in views:
             return self.send(200, views[path]())
         if path.startswith("/api/dashboards"):
@@ -211,7 +211,7 @@ def clock(lab):
 
 
 def code():
-    return {(str(p), p.stat().st_mtime_ns) for folder in ("app", "mine") for p in (ROOT / folder).glob("*.py")}
+    return {(str(p), p.stat().st_mtime_ns) for folder in ("app", "local") for p in (ROOT / folder).glob("*.py")}
 
 
 def new_code(lab, started):
