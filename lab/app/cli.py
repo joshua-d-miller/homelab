@@ -10,13 +10,28 @@
   lab tailscale <command>   the same for Tailscale's access rules
   lab speed                 test the internet connection now
   lab updates               look for updates everywhere now
-  lab firewall-copy         OPNsense's settings and version, for infra-backup. Full of keys: never send it to a screen
+  lab firewall-copy         OPNsense's settings and version, for infra-backup. Full of keys:
+                            never send it to a screen
 """
 import getpass, io, json, os, pathlib, shutil, subprocess, sys, tarfile, time
 
 import addons, jobs, modules, speed, updates
 from clients import ApiError, OPNsense
 from lab import Busy, Lab, ROOT, SECRETS, load
+
+USAGE = """\
+  lab setup                 add or change logins (asks, hidden)
+  lab check                 read every system and run the checks now
+  lab jobs                  list the jobs
+  lab job <name> [a=b ...]  run a job from here: it shows the plan and asks first
+  lab import-blocklists     bring OPNsense's current blocklist policies into the code (once)
+  lab opnsense <command>    any OpenTofu command, such as: lab opnsense plan
+  lab proxmox <command>     the same for containers
+  lab tailscale <command>   the same for Tailscale's access rules
+  lab speed                 test the internet connection now
+  lab updates               look for updates everywhere now
+  lab firewall-copy         OPNsense's settings and version, for infra-backup. Full of keys:
+                            never send it to a screen"""
 
 LOGINS = [
     ("page_password", "Password for the page (12 or more characters)", 12), ("state_passphrase", "State passphrase, from your password manager (16 or more)", 16),
@@ -192,7 +207,7 @@ def firewall_copy(lab):
 
 def main(argv):
     if not argv or argv[0] in ("help", "-h", "--help"):
-        print(__doc__.strip())
+        print(USAGE)
         return 0
     command, args = argv[0], argv[1:]
     if command == "setup":
@@ -230,7 +245,7 @@ def main(argv):
         return import_blocklists(lab)
     if command in PARTS and args:
         os.execvpe("tofu", ["tofu", f"-chdir={ROOT / command}", *args], lab.context().code.env(command))
-    print(__doc__.strip())
+    print(USAGE)
     return 1
 
 

@@ -2,7 +2,7 @@
 import datetime, ipaddress, json, re, socket, ssl, time
 
 import addons, boards, collect, containers, firewall, lists, modules, netmap, rebuild, tailnet, updates, upgrade, wifi
-from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox, Remote, Tailscale
+from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox, Remote, Tailscale, tls
 from code_tools import Code, reservation
 from jobkit import Field, Job, Plan, Step, Stop, snapshot
 from rules import RESTART
@@ -335,7 +335,7 @@ def load_site(ctx, name):
     """Open the site through NPM the way a browser would, checking its certificate."""
     host, port = ctx.settings["npm"]["https"].rsplit(":", 1)
     try:
-        with socket.create_connection((host, int(port)), 10) as raw, ssl.create_default_context().wrap_socket(raw, server_hostname=name) as s:
+        with socket.create_connection((host, int(port)), 10) as raw, tls().wrap_socket(raw, server_hostname=name) as s:
             s.settimeout(20)
             s.sendall(f"GET / HTTP/1.1\r\nHost: {name}\r\nConnection: close\r\nUser-Agent: lab\r\n\r\n".encode())
             code = int(s.recv(200).split()[1])

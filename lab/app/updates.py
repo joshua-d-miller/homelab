@@ -18,7 +18,7 @@ def numbers(version):
 
 def newest(name):
     page = request(name, "GET", APPS[name], {"User-Agent": "Mozilla/5.0"}, raw=True).decode(errors="replace")
-    if APPS[name].startswith("https://api.github.com"):
+    if APPS[name].startswith("https://api.github.com/"):
         return json.loads(page)["tag_name"].removeprefix("v")
     found = re.findall(r"https://static\.tp-link\.com/upload/software/[^\"]*_v([\d.]+)_linux_x64[^\"]*\.deb", page)
     if not found:

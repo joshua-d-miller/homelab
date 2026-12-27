@@ -18,9 +18,16 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
 
 
+def tls():
+    """What every connection uses: certificates are checked, and nothing older than TLS 1.2 is accepted."""
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
 def _trusting(ca):
     """Also accept certificates from this authority. Older Proxmox ones lack a field that Python's strict mode wants; everything else is still checked."""
-    context = ssl.create_default_context()
+    context = tls()
     context.load_verify_locations(ca)
     context.verify_flags &= ~ssl.VERIFY_X509_STRICT
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, urllib.request.HTTPSHandler(context=context))
@@ -194,7 +201,7 @@ class HomeAssistant:
         tls = u.scheme == "https"
         sock = socket.create_connection((u.hostname, u.port or (443 if tls else 80)), 30)
         if tls:
-            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=u.hostname)
+            sock = tls().wrap_socket(sock, server_hostname=u.hostname)
         with sock:
             key = base64.b64encode(os.urandom(16)).decode()
             sock.sendall((f"GET /api/websocket HTTP/1.1\r\nHost: {u.netloc}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"

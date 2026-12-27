@@ -5,13 +5,21 @@ Runs as root on the Proxmox host. bootstrap/install.sh puts it in /usr/local/lib
 On a new host there is no internet and no page yet, so it also works alone from the unpacked infra backup:
     tar -xzf infra-backup.tgz && rebuild/opnsense.py rebuild real
 
-opnsense.py rebuild test   everything below on a copy with no way to the house or the modem, then delete it
+opnsense.py rebuild test   everything below on a copy with no way to the house or the modem,
+                           then delete it
 opnsense.py rebuild real   only when the real VM is gone
 opnsense.py new|check|delete test|real    one step of it
 opnsense.py image          download the image if it isn't here yet, and print where it is
 """
 import atexit, bz2, getpass, hashlib, io, json, os, pathlib, random, re, shutil, socket, struct, subprocess, sys, tarfile, tempfile, time, urllib.request
 import xml.etree.ElementTree as ET
+
+USAGE = """\
+opnsense.py rebuild test   everything below on a copy with no way to the house or the modem,
+                           then delete it
+opnsense.py rebuild real   only when the real VM is gone
+opnsense.py new|check|delete test|real    one step of it
+opnsense.py image          download the image if it isn't here yet, and print where it is"""
 
 HERE = pathlib.Path(__file__).resolve().parent
 VM = json.loads((HERE / "opnsense.json").read_text())
@@ -276,6 +284,7 @@ def ask_dhcp(card):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, card.encode())
+        # Every address, because a new device has none yet. The line above keeps it to this one card.
         s.bind(("", 68))
         s.settimeout(5)
         s.sendto(q, ("255.255.255.255", 67))
@@ -343,4 +352,4 @@ if __name__ == "__main__":
                 delete(False)
                 print("The copy is deleted")
         case _:
-            sys.exit(__doc__)
+            sys.exit(USAGE)

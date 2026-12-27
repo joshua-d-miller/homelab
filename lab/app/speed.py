@@ -1,5 +1,7 @@
 """Measures the internet connection against Cloudflare, the same way speed.cloudflare.com does."""
-import http.client, json, os, ssl, threading, time
+import http.client, json, os, threading, time
+
+from clients import tls
 
 HOST, SECONDS, LINES, KEEP = "speed.cloudflare.com", 6, 6, 90
 HEADERS = {"User-Agent": "Mozilla/5.0", "Connection": "keep-alive"}
@@ -8,7 +10,7 @@ running = threading.Lock()
 
 def connect():
     # Honors a proxy if the machine has one, which containers here don't.
-    return http.client.HTTPSConnection(HOST, timeout=15, context=ssl.create_default_context())
+    return http.client.HTTPSConnection(HOST, timeout=15, context=tls())
 
 
 def ping():

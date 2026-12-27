@@ -24,7 +24,7 @@ It was built for one house and cleaned up for sharing. It fits best if you run t
 | Nginx Proxy Manager, installed in a container | Websites and certificates |
 | Home Assistant | House status, updates and phone alerts |
 
-A system you don't have shows "not set up yet", and its checks can be turned off with `skip_checks`. The jobs that need it won't work. Three parts are more specific:
+Proxmox and OPNsense are required. The rest are [modules](#modules): turn off what you don't have, and its sections, jobs and checks disappear. Three parts are more specific:
 
 - Device names go through [`dns/`](../dns/), and the Meross jobs through [`homekit/`](../homekit/), both in this repo.
 - Published sites also get a tile in [Homepage](https://gethomepage.dev).

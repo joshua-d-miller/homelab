@@ -365,7 +365,7 @@ def change(ctx, url, body):
         if body.get("entity"):
             view = read(text)["views"][int(path.split(".")[1])]
             entity = str(body["entity"])
-            if not re.fullmatch(r"[a-z_]+\.[a-z0-9_]+", entity):
+            if not re.fullmatch(r"^[a-z_]+\.[a-z0-9_]+$", entity):
                 raise Stop("Pick something from the list")
             given = dump(like(view, entity, str(body.get("name") or entity)[:60]))
         new = add(text, path, as_cards(given))

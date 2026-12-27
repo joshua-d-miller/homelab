@@ -1,7 +1,7 @@
 """Stand-in for OPNsense, for tests only. Serves the API calls the lab uses and a config.xml in OPNsense's layout.
 
 Usage: mock_opnsense.py <port>
-Every value holding SECRET must never leave the collector. POST /api/test/fail {"path": "regex"} makes calls fail.
+Every value holding SECRET must never leave the collector. POST /api/test/set {"fail": "part of a path"} makes calls fail.
 """
 import base64, html, http.server, json, re, sys, uuid
 
@@ -127,7 +127,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not who:
             return self.reply({"message": "Authentication Failed"}, 401)
         S["calls"].append(self.command + " " + path)
-        if S["fail"] and re.search(S["fail"], path):
+        if S["fail"] and S["fail"] in path:
             return self.reply({"message": "Simulated failure"}, 500)
         if path == "/api/core/backup/download/this":
             return self.reply(config())

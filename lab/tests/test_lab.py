@@ -984,6 +984,7 @@ class Way(unittest.TestCase):
             s.empty = not tls
             if tls:
                 context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                context.minimum_version = ssl.TLSVersion.TLSv1_2
                 context.load_cert_chain(cls.dir / "ssl.pem", cls.dir / "ssl.key")
                 s.socket = context.wrap_socket(s.socket, server_side=True)
             threading.Thread(target=s.serve_forever, daemon=True).start()

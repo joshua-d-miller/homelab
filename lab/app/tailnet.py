@@ -110,8 +110,8 @@ def view(live_text, code_text):
     except Stop as e:
         return {"error": str(e), "text": live_text, "rules": [], "names": [], "taken_over": bool(code_text.strip()), "differs": not same(live_text, code_text)}
     show = lambda v: ", ".join(map(str, v)) if isinstance(v, list) else str(v)
-    names = [[f"Group '{k.removeprefix('group:')}'", show(v)] for k, v in value.get("groups", {}).items()] + [[f"Name '{k}'", show(v)] for k, v in value.get("hosts", {}).items()] \
-        + [[f"Tag '{k.removeprefix('tag:')}'", "can be given out by " + (show(v) or "admins")] for k, v in value.get("tagOwners", {}).items()]
+    names = ([[f"Group '{k.removeprefix('group:')}'", show(v)] for k, v in value.get("groups", {}).items()] + [[f"Name '{k}'", show(v)] for k, v in value.get("hosts", {}).items()]
+        + [[f"Tag '{k.removeprefix('tag:')}'", "can be given out by " + (show(v) or "admins")] for k, v in value.get("tagOwners", {}).items()])
     auto = value.get("autoApprovers", {})
     names += [[f"Route {k}", f"approved by itself when {show(v)} offers it"] for k, v in auto.get("routes", {}).items()] + ([["Exit node", f"approved by itself when {show(auto['exitNode'])} offers it"]] if auto.get("exitNode") else [])
     names += [["SSH", f"{show([person(x) for x in r.get('src', [])])} to {show([person(x, PLACES) for x in r.get('dst', [])])} as {show(r.get('users', []))}"] for r in value.get("ssh", [])]

@@ -11,8 +11,8 @@ jobs:
   tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: python3 -m pip install --break-system-packages pyyaml
       - run: python3 -m unittest discover tests
         working-directory: lab
-      - run: shellcheck -e SC1091 lab/bootstrap/*.sh lab/rebuild/*.sh
+      - run: shellcheck -e SC1091 lab/bin/lab lab/bootstrap/*.sh lab/rebuild/*.sh

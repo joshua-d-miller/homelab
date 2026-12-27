@@ -99,8 +99,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if not self.allowed():
             return
-        if path.startswith("/static/") and path[8:] in STATIC:
-            return self.send(200, (APP / "static" / path[8:]).read_bytes(), STATIC[path[8:]])
+        for name, kind in STATIC.items():
+            if path == f"/static/{name}":
+                return self.send(200, (APP / "static" / name).read_bytes(), kind)
         s = self.session()
         if path == "/":
             if not s:

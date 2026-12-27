@@ -2,6 +2,7 @@
 import datetime, socket, ssl, urllib.request
 
 import modules
+from clients import tls
 
 
 class Broken(Exception):
@@ -216,7 +217,7 @@ def served(address, name):
     """The day the certificate a site really hands out expires. NPM's own list can be ahead of its web server."""
     host, port = address.rsplit(":", 1)
     try:
-        with socket.create_connection((host, int(port)), 10) as raw, ssl.create_default_context().wrap_socket(raw, server_hostname=name) as c:
+        with socket.create_connection((host, int(port)), 10) as raw, tls().wrap_socket(raw, server_hostname=name) as c:
             return datetime.datetime.fromtimestamp(ssl.cert_time_to_seconds(c.getpeercert()["notAfter"]), datetime.timezone.utc).date()
     except ssl.SSLError as e:
         raise Broken(f"{name} does not serve a valid certificate: {getattr(e, 'verify_message', '') or e.reason}. {RESTART}") from None
