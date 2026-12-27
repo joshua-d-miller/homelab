@@ -32,7 +32,7 @@ start)
 check)
     for _ in $(seq 60); do said="$(curl -s -m 5 http://127.0.0.1:81/api/ || true)"; case "$said" in *'"status":"OK"'*) break ;; esac; sleep 2; done
     case "$said" in *'"status":"OK"'*) ;; *) echo "Nginx Proxy Manager does not answer" >&2; journalctl -u npm -n 5 --no-pager -o cat >&2; exit 1 ;; esac
-    /usr/local/openresty/nginx/sbin/nginx -t -q 2>&1 || { echo "the web server does not accept the sites" >&2; exit 1; }
+    /usr/local/openresty/nginx/sbin/nginx -t -q 2>/run/nginx-said || { echo "the web server does not accept the sites" >&2; cat /run/nginx-said >&2; exit 1; }
     python3 -I - <<'PY'
 import json, pathlib, socket, sqlite3, ssl, sys
 db = sqlite3.connect("file:/data/database.sqlite?mode=ro", uri=True)
