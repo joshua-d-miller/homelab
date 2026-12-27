@@ -271,7 +271,7 @@ def shown(name, part, *args):
 
 
 def read(settings, secrets, facts):
-    if time.time() - _cache["at"] < 15:
+    if time.time() - _cache["at"] < 15 and _cache.get("settings") == settings:
         return _cache["parts"]
     off = modules.off(settings, "live")
     with concurrent.futures.ThreadPoolExecutor(len(PARTS)) as pool:
@@ -285,5 +285,5 @@ def read(settings, secrets, facts):
         parts["map"] = {"data": netmap.build(settings, facts, parts["wifi"].get("data"), parts["server"].get("data"))}
     except (KeyError, TypeError, ValueError) as e:
         parts["map"] = {"error": f"the map could not be drawn ({type(e).__name__}: {e})"}
-    _cache.update(at=time.time(), parts=parts)
+    _cache.update(at=time.time(), parts=parts, settings=settings)
     return parts
