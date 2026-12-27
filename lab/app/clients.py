@@ -66,8 +66,8 @@ class OPNsense:
             raise ApiError("OPNsense did not return its config. Check the view user's two privileges")
         return out
 
-    def call(self, path, body=None):
-        return request("OPNsense", "GET" if body is None else "POST", f"{self.url}/api/{path}", self.headers, body, 120)
+    def call(self, path, body=None, timeout=120):
+        return request("OPNsense", "GET" if body is None else "POST", f"{self.url}/api/{path}", self.headers, body, timeout)
 
     def save(self, path, body):
         r = self.call(path, body)

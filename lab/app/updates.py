@@ -39,16 +39,27 @@ def waits(pair):
 def firmware(ctx, look=True):
     """What OPNsense says about itself. With look, it asks its update server first."""
     try:
-        s = ctx.opnsense.call("core/firmware/status", {} if look else None)
+        s = ctx.opnsense.call("core/firmware/status", {} if look else None, 600 if look else 120)
     except ApiError as e:
         if getattr(e, "code", 0) == 403:
             raise ApiError("OPNsense does not let the page read its version. Give the lab-jobs user the privilege 'System: Firmware'") from None
         raise
     if "product" not in s:  # it answers like this while it is starting
         raise ApiError(s.get("status_msg") or "OPNsense does not know its own version right now")
-    if look and s["product"].get("product_check") is None:  # it says "none", as if nothing were waiting
-        raise ApiError("OPNsense is busy with an update or could not look for one. Look again in a few minutes")
+    if look and s["product"].get("product_check") is None:  # still busy with an earlier look. It says "none", as if nothing were waiting
+        def done():
+            s = firmware(ctx, look=False)
+            return s if s["product"].get("product_check") is not None else None
+        try:
+            return ctx.wait("OPNsense looking for updates", done, 10)
+        except Stop as e:
+            raise ApiError(str(e)) from None
     return s
+
+
+def release(packages):
+    """OPNsense calls itself 26.7.11p3, but its package 26.7.11_3."""
+    return (packages.get("opnsense") or {}).get("new", "").replace("_", "p")
 
 
 def opnsense_row(ctx):
@@ -59,7 +70,7 @@ def opnsense_row(ctx):
     out = {"version": s["product"]["product_version"], "waiting": len(more) + len(s.get("all_sets") or {})}
     if s["status"] == "upgrade":
         return {**out, "latest": s.get("upgrade_major_version") or "a new major version", "job": ""}
-    return {**out, "latest": (more.get("opnsense") or {}).get("new", "")}
+    return {**out, "latest": release(more)}
 
 
 def proxmox_row(ctx):
@@ -110,17 +121,22 @@ def look(ctx):
 
 
 def update_opnsense(ctx, v):
-    s = firmware(ctx)
+    s = firmware(ctx, look=False)
+    if s["product"].get("product_check") is None:  # it forgets when it restarts. Looking can take minutes, too long for a preview
+        raise Stop("OPNsense has not looked for updates since it started. Press 'Look now' on Home, under Versions and updates")
     old, packages = s["product"]["product_version"], s.get("all_packages") or {}
     if s["status"] == "none":
-        raise Stop(f"OPNsense {old} is up to date")
+        raise Stop(f"OPNsense {old} was up to date when it last looked. To look again, press 'Look now' on Home")
     if s["status"] == "upgrade":
         raise Stop("The only update waiting is a new major version. Read its release notes and start that one in OPNsense, under System → Firmware")
     if s["status"] != "update":
         raise Stop(s["status_msg"])
-    new, vm = (packages.get("opnsense") or {}).get("new", old), ctx.settings["proxmox"].get("firewall_id", 100)
+    new, vm = release(packages) or old, ctx.settings["proxmox"].get("firewall_id", 100)
 
     def install():
+        # The list in the preview can be from last night. OPNsense installs what is newest now.
+        now = firmware(ctx)
+        new = release(now.get("all_packages") or {}) or now["product"]["product_version"]
         ctx.opnsense.call("core/firmware/update", {})
         time.sleep(ctx.poll)
         seen = []
@@ -137,7 +153,7 @@ def update_opnsense(ctx, v):
                 return True
         if ctx.wait("The update finishing", over, 60) == "reboot":
             ctx.wait("OPNsense restarting", gone, 10)
-        ctx.wait(f"OPNsense coming back as {new}", lambda: firmware(ctx, look=False)["product"]["product_version"] == new, 20)
+        ctx.wait(f"OPNsense coming back as {new}", lambda: firmware(ctx, look=False)["product"]["product_version"].replace("_", "p") == new, 20)
         return f"now {new}"
 
     def works():

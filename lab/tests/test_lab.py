@@ -649,7 +649,7 @@ class Updates(unittest.TestCase):
         """OPNsense answers from a list, the last one again and again. An exception in it is raised."""
         self.asked = []
 
-        def call(path, body=None):
+        def call(path, body=None, timeout=0):
             self.asked.append(path.rsplit("/", 1)[1])
             left = answers[self.asked[-1]]
             got = left.pop(0) if len(left) > 1 else left[0]
@@ -669,17 +669,17 @@ class Updates(unittest.TestCase):
             self.addCleanup(p.stop)
         return ctx
 
-    WAITING = {"status": "update", "status_msg": "", "status_reboot": "1", "product": {"product_version": "26.7.11_3", "product_check": {}}, "all_packages": {"opnsense": {"old": "26.7.11_3", "new": "26.7.12", "reason": "upgrade"}}}
-    THERE = {"status": "none", "product": {"product_version": "26.7.12", "product_check": {}}}
+    WAITING = {"status": "update", "status_msg": "", "status_reboot": "1", "product": {"product_version": "26.7.11p3", "product_check": {}}, "all_packages": {"opnsense": {"old": "26.7.11_3", "new": "26.7.12_1", "reason": "upgrade"}}}
+    THERE = {"status": "none", "product": {"product_version": "26.7.12p1", "product_check": {}}}
     DOWN = clients.ApiError("no answer")
 
     def test_opnsense(self):
         for name, progress in (("seen restarting", [{"status": "running"}, self.DOWN, {"status": "reboot"}]), ("restart missed", [{"status": "running"}, self.DOWN, {"status": "error"}]), ("no restart", [{"status": "error"}, {"status": "running"}, {"status": "done"}])):
             with self.subTest(name), mock.patch("live.internet", return_value={"ms": 9}):
-                ctx = self.ctx({"status": [self.WAITING, self.WAITING, self.DOWN, {"status": "error", "status_msg": "aborted"}, self.THERE], "update": [{"status": "ok"}], "upgradestatus": progress})
+                ctx = self.ctx({"status": [{**self.WAITING, "all_packages": {"opnsense": {"old": "26.7.11_3", "new": "26.7.12", "reason": "upgrade"}}}, self.WAITING, self.WAITING, self.DOWN, {"status": "error", "status_msg": "aborted"}, self.THERE], "update": [{"status": "ok"}], "upgradestatus": progress})
                 plan = updates.update_opnsense(ctx, {})
-                self.assertIn("from 26.7.11_3 to 26.7.12", plan.lines[0])
-                self.assertEqual([s.do() or None for s in plan.steps], [None, "now 26.7.12", "the internet answers in 9 ms", None])
+                self.assertIn("from 26.7.11p3 to 26.7.12", plan.lines[0])
+                self.assertEqual([s.do() or None for s in plan.steps], [None, "now 26.7.12p1", "the internet answers in 9 ms", None])
                 self.assertEqual([a for a in self.asked if "proxmox" in a or a[-3:] == "100"], ["snapshot 100", "keep 100"])
                 self.assertTrue(plan.alone)
 
@@ -699,7 +699,8 @@ class Updates(unittest.TestCase):
         for status, why in ((self.THERE, "up to date"), ({**self.WAITING, "status": "upgrade"}, "major version"), ({**self.WAITING, "status": "error", "status_msg": "No address record found"}, "No address record")):
             self.assertRaisesRegex(jobs.Stop, why, updates.update_opnsense, self.ctx({"status": [status]}), {})
         busy = {"status": "none", "status_msg": "", "product": {"product_version": "26.7", "product_check": None}}
-        self.assertRaisesRegex(clients.ApiError, "busy", updates.update_opnsense, self.ctx({"status": [busy]}), {})
+        self.assertRaisesRegex(jobs.Stop, "Look now", updates.update_opnsense, self.ctx({"status": [busy]}), {})
+        self.assertEqual(updates.opnsense_row(self.ctx({"status": [busy, busy, self.WAITING]}))["latest"], "26.7.12p1")
         refused = clients.ApiError("OPNsense refused access")
         refused.code = 403
         self.assertRaisesRegex(clients.ApiError, "System: Firmware", updates.update_opnsense, self.ctx({"status": [refused]}), {})
@@ -785,7 +786,7 @@ class Wifi(unittest.TestCase):
         net = good()["opnsense"]
         self.clients = {"u1": {"enabled": "1", "name": "Basement-AP", "secret": "SECRET-radius", "ip": "10.0.10.6", "require_ma": "1"}}
 
-        def call(path, body=None):
+        def call(path, body=None, timeout=0):
             self.log.append((path, body))
             if "searchClient" in path:
                 return {"rows": [{"uuid": u, **{k: c[k] for k in ("enabled", "name", "secret", "ip")}} for u, c in self.clients.items()]}

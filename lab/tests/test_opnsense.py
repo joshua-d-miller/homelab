@@ -25,7 +25,7 @@ class Rebuild(unittest.TestCase):
             site[f"{series}/{n}"] = data[n].decode()
             site[f"{series}/{n.replace('-nano-amd64.img.bz2', '-checksums-amd64.sha256')}"] = f"SHA256 ({n}) = {total(n)}"
         with mock.patch.object(opn, "fetch", lambda path: io.BytesIO(site[path].encode())):
-            self.assertEqual(opn.image("26.7.11_3").name, "OPNsense-26.7.9-nano-amd64.img.bz2")
+            self.assertEqual(opn.image("26.7.11p3").name, "OPNsense-26.7.9-nano-amd64.img.bz2")
             self.assertEqual(opn.image("").name, "OPNsense-26.7.9-nano-amd64.img.bz2")  # one that is here will do
             self.assertEqual(opn.image("26.10.1").name, "OPNsense-26.10-nano-amd64.img.bz2")
             self.assertEqual(len(list(opn.CACHE.iterdir())), 2)  # the old one is gone
@@ -39,7 +39,7 @@ class Rebuild(unittest.TestCase):
         def pack(text):
             out = io.BytesIO()
             with tarfile.open(fileobj=out, mode="w:gz") as t:
-                for name, d in (("config.xml", text), ("version", b"26.7.11_3")):
+                for name, d in (("config.xml", text), ("version", b"26.7.11p3")):
                     info = tarfile.TarInfo(name)
                     info.size = len(d)
                     t.addfile(info, io.BytesIO(d))
@@ -47,7 +47,7 @@ class Rebuild(unittest.TestCase):
             subprocess.run("openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -pass pass:right".split() + ["-out", self.at / opn.KEPT], input=out.getvalue(), check=True)
         pack(b"<opnsense><interfaces><lan/></interfaces></opnsense>")
         with mock.patch.dict("os.environ", STATE_PASSPHRASE="right"):
-            self.assertEqual(opn.config()[2], "26.7.11_3")
+            self.assertEqual(opn.config()[2], "26.7.11p3")
             pack(b"<opnsense>")
             self.assertRaisesRegex(SystemExit, "damaged", opn.config)
         with mock.patch.dict("os.environ", STATE_PASSPHRASE="wrong"):
