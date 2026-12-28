@@ -37,11 +37,21 @@ def title(settings):
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### --------- ###
+### | phone | ###
+### --------- ###
+# The icon and name for a phone's Home Screen. A name of more than twelve
+# letters does not fit under an icon.
+def phone(settings):
+    name = title(settings)
+    return PHONE.replace("SHORT", e(name if len(name) <= 12 else "Homelab"))
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
 ### | login | ###
 ### --------- ###
 # The sign-in page.
 def login(settings):
-    return LOGIN.replace("PHONE", PHONE).replace("TITLE", e(title(settings)))
+    return LOGIN.replace("PHONE", phone(settings)).replace("TITLE", e(title(settings)))
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------- ###
@@ -392,7 +402,7 @@ def build(template, lab, csrf):
     return (
         '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta '
         'name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
-        f"{PHONE}"
+        f"{phone(lab.settings)}"
         f'<meta name="csrf" content="{e(csrf)}">\n<script src="/static/theme.js"></script>\n'
         '<script src="/static/lab.js" defer></script>\n<script src="/static/more.js" defer>'
         '</script>\n' + page + "\n</html>\n"
@@ -475,11 +485,11 @@ HOME = """
 <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
 """
 
-# For a phone's Home Screen. There is only room for a short name there.
+# For a phone's Home Screen.
 PHONE = (
-    '<link rel="icon" href="/static/icon.png">'
-    '<link rel="apple-touch-icon" href="/static/icon.png">'
-    '<meta name="apple-mobile-web-app-title" content="Homelab">'
+    '<link rel="icon" href="/icon.png">'
+    '<link rel="apple-touch-icon" href="/icon.png">'
+    '<meta name="apple-mobile-web-app-title" content="SHORT">'
     '<meta name="apple-mobile-web-app-capable" content="yes">\n'
 )
 LOGIN = """<!doctype html>

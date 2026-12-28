@@ -42,7 +42,7 @@ sys.path[:0] = [str(TMP / "repo/app"), str(HERE)]
 from unittest import mock
 
 # noqa: E402
-import addons, boards, clients, collect, containers, firewall, jobs, lab as labs
+import addons, boards, clients, collect, containers, firewall, icon, jobs, lab as labs
 import lists, live, modules, netmap, page, rebuild, roadmap, rules, server, source
 import speed, tailnet, updates, upgrade, wifi
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
@@ -1279,7 +1279,13 @@ class Modules(unittest.TestCase):
         lab.settings = SETTINGS
         whole = page.build(text, lab, "x")
         for shown in (whole, page.login(lab.settings)):
-            self.assertIn('rel="apple-touch-icon" href="/static/icon.png"', shown)
+            self.assertIn('rel="apple-touch-icon" href="/icon.png"', shown)
+        for name, short in (("Smith Lab", "Smith Lab"), ("The Smith Family", "Homelab")):
+            self.assertIn(f'app-title" content="{short}"', page.phone({"title": name}))
+        names = ("Miller Family", "42 été", "家")
+        self.assertEqual([icon.letter(n) for n in names], ["M", "E", "H"])
+        self.assertEqual(sorted(icon.LETTERS), sorted("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+        self.assertTrue(icon.png("M").startswith(b"\x89PNG"))
         script = (labs.ROOT / "app/static/lab.js").read_text()
         for tab, _, _ in page.TABS:  # each has a section, or is one the script knows has none
             self.assertTrue(f'id="{tab}"' in whole or f"VIEWS = ['{tab}'" in script, tab)

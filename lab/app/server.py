@@ -22,7 +22,7 @@
 import collections, hashlib, hmac, http.server, json, os, re, secrets, signal
 import threading, time, traceback, urllib.parse
 
-import addons, boards, jobs, live, modules, page, roadmap, source, updates, upgrade
+import addons, boards, icon, jobs, live, modules, page, roadmap, source, updates, upgrade
 from clients import ApiError
 from lab import Busy, Lab, ROOT
 
@@ -33,7 +33,6 @@ STATIC = {
     "more.js": "text/javascript",
     "theme.js": "text/javascript",
     "icons.svg": "image/svg+xml",
-    "icon.png": "image/png",
     "login.js": "text/javascript",
 }
 CSP = (
@@ -195,6 +194,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         for name, kind in STATIC.items():
             if path == f"/static/{name}":
                 return self.send(200, (APP / "static" / name).read_bytes(), kind)
+        if path == "/icon.png":  # a phone asks for it without signing in
+            drawn = icon.png(icon.letter(page.title(self.lab.settings)))
+            return self.send(200, drawn, "image/png")
         s = self.session()
         if path == "/":
             if not s:
