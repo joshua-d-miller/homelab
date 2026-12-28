@@ -154,6 +154,24 @@ class Room:
         }
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | same_host | ###
+### ----------- ###
+# After a rebuild or a rename, the Proxmox host can have another name than the
+# one the containers were built on. The code and its state follow it.
+def same_host(ctx):
+    here = {n["node"] for n in ctx.proxmox.get("/nodes")}
+    code = ctx.code.read(FILE)
+    gone = {c["node"] for c in code.values()} - here
+    if not gone:
+        return
+    if len(here) != 1:
+        raise Stop(f"The code has containers on {', '.join(sorted(gone))}, which Proxmox lacks")
+    new = min(here)
+    ctx.code.rename_host(gone, new)
+    ctx.code.write(FILE, {k: {**c, "node": new} for k, c in code.items()})
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------------------- ###
 ### | create_container | ###
 ### -------------------- ###
@@ -163,6 +181,7 @@ def create_container(ctx, v):
     name, docker = v["name"], v["install"] == "docker"
     memory, cores, disk = int(v["memory"]), int(v["cores"]), int(v["disk"])
     room = Room(ctx, memory)
+    same_host(ctx)
     if any(g.get("name") == name for g in room.guests):
         raise Stop(f"Proxmox already has a guest named {name}")
     number, where = room.number(), room.address(v["address"])
@@ -219,6 +238,7 @@ def built(ctx):
 def delete_container(ctx, v):
     if v["confirm"] != v["container"]:
         raise Stop("Type the container's name exactly to confirm")
+    same_host(ctx)
     tf = ctx.code.plan(
         "proxmox",
         {FILE: {k: c for k, c in ctx.code.read(FILE).items() if k != v["container"]}},

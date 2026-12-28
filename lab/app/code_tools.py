@@ -68,10 +68,11 @@ class Code:
             **({"SSL_CERT_FILE": ca} if ca else {}),
         }
 
-    def tofu(self, part, *args, ok=(0,), timeout=900):
+    def tofu(self, part, *args, ok=(0,), timeout=900, stdin=None):
         r = subprocess.run(
             ["tofu", f"-chdir={self.root / part}", *args],
             env=self.env(part),
+            input=stdin,
             text=True,
             capture_output=True,
             timeout=timeout,
@@ -145,6 +146,18 @@ class Code:
                 else "OpenTofu sees nothing to change, so this may already be done"
             )
         return plan
+
+    # Tells the state that Proxmox's host has another name now. It only passes
+    # through memory, and is encrypted again when it is saved.
+    def rename_host(self, old, new):
+        state = json.loads(self.tofu("proxmox", "state", "pull").stdout or "{}")
+        for r in state.get("resources", []):
+            for i in r["instances"]:
+                if i["attributes"].get("node_name") in old:
+                    i["attributes"]["node_name"] = new
+        if state:
+            state["serial"] += 1
+            self.tofu("proxmox", "state", "push", "-", stdin=json.dumps(state))
 
     # {the other system's ID: our key} for everything of one kind.
     def ids(self, part, kind):
