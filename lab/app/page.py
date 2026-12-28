@@ -443,6 +443,7 @@ HOME = """
 <div id="open-run"></div>
 <section id="home" data-view="home">
   <div class="verdict"><h1 id="verdict">Checking…</h1><p><span id="checked"></span> <button id="check" type="button" class="plain">Check again</button></p></div>
+  <div id="this-page" aria-live="polite"></div>
   <div id="results" aria-live="polite"></div>
   <ol id="path" class="path" aria-label="From the internet to the house"></ol>
   <div class="cols">

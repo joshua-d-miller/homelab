@@ -239,7 +239,7 @@ The page has no name until Nginx Proxy Manager is back, so use that command unti
 | Containers | Debian's packages, plus the app when it came from community-scripts.org (Omada, NPM, Homepage), with a snapshot |
 | Proxmox | Its own packages, without a restart. There is no undo |
 
-**The page itself** gets its code from the branch `main` of this repository. **Update this page** shows what is new and every changed line, starts a copy of the new version to see that it works, and only then switches. **Go back to the version before** undoes it. Your settings, lists, guides and `local/` stay, and every version is kept in the page's own git history.
+**The page itself** gets its code from the branch `main` of this repository. The top of **Home** says when a new version is out. **Update this page** shows what is new and every changed line, starts a copy of the new version to see that it works, and only then switches. **Go back to the version before** undoes it. Your settings, lists, guides and `local/` stay, and every version is kept in the page's own git history.
 
 The page can't change what runs as root: the helper on the Proxmox host, the backup, and the container's setup. When a version changes those, the page says so, and you run this on the Proxmox host:
 

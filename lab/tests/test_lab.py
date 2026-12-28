@@ -1131,6 +1131,11 @@ class Upgrade(unittest.TestCase):
         (lab / "opnsense/brand-new.json").write_text("{}")
         self.save(self.public, "Say something new")
         self.assertIn("the version of 20", upgrade.row(self.ctx)["latest"])
+        with mock.patch.dict(upgrade._news, {"at": time.time(), "row": {"latest": ""}}):
+            self.assertEqual(upgrade.news(self.ctx)["latest"], "")
+            got = upgrade.news(self.ctx, now=True)
+            self.assertIn("the version of 20", got["latest"])
+            self.assertEqual((got["root"], upgrade.news(self.ctx)), (False, got))
         plan = upgrade.update(self.ctx, {})
         self.assertEqual((plan.lines[0], plan.warning), ("Say something new", ""))
         self.assertIn("+# newer", plan.detail)
@@ -1173,9 +1178,12 @@ class Upgrade(unittest.TestCase):
         (lab / "remote/lab-remote").write_text("#!/bin/sh\n")
         self.save(self.public, "The part that runs as root")
         self.assertRaisesRegex(jobs.Stop, "infra-update", upgrade.update, self.ctx, {})
+        self.assertTrue(upgrade.row(self.ctx)["root"])
         (lab / "app/link.py").symlink_to("/etc/passwd")
         self.save(self.public, "A link")
         self.assertRaisesRegex(clients.ApiError, "not a normal file", upgrade.update, self.ctx, {})
+        with mock.patch.dict(upgrade._news):
+            self.assertIn("not a normal file", upgrade.news(self.ctx, now=True)["error"])
 
     def test_a_version_that_does_not_start_changes_nothing(self):
         upgrade.try_out(self.root)

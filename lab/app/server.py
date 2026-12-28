@@ -22,7 +22,7 @@
 import collections, hashlib, hmac, http.server, json, os, re, secrets, signal
 import threading, time, traceback, urllib.parse
 
-import addons, boards, jobs, live, modules, page, roadmap, source, updates
+import addons, boards, jobs, live, modules, page, roadmap, source, updates, upgrade
 from clients import ApiError
 from lab import Busy, Lab, ROOT
 
@@ -237,6 +237,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "/api/tailscale": self.lab.tailscale_view,
             "/api/wifi": self.lab.wifi_view,
             "/api/plans": self.lab.plans_list,
+            "/api/page": lambda: upgrade.news(self.lab.context()),
             "/api/code": lambda: source.files(self.lab.root),
         }
         if path in views:
@@ -318,6 +319,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if path == "/api/updates":
                 self.lab.look_later()
                 return self.send(200, {})
+            if path == "/api/page":
+                return self.send(200, upgrade.news(self.lab.context(), now=True))
             if path == "/api/speed":
                 self.lab.measure_later()
                 return self.send(200, {})

@@ -423,6 +423,14 @@ body:not([data-view='network']) main > footer {
   font-size: 14px;
   max-width: none;
 }
+#this-page p {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+#this-page .callout {
+  margin: 4px 0 16px;
+}
 #results {
   display: flex;
   flex-direction: column;

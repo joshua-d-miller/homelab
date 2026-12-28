@@ -19,7 +19,7 @@
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import fnmatch, hashlib, http.client, os, pathlib, shutil, socket, subprocess, sys
-import tempfile, time
+import tempfile, threading, time
 
 from clients import ApiError
 from jobkit import Job, Plan, Step, Stop
@@ -29,6 +29,7 @@ TITLE = "Update this page"
 # These run as root, on the Proxmox host or in the container. The page can't change
 # them, and shouldn't be able to.
 ROOTS = ("bootstrap/*", "remote/*", "rebuild/opnsense.py", "*/versions.tf")
+fetching, asking, _news = threading.Lock(), threading.Lock(), {"at": 0, "row": {}}
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------- ###
@@ -72,9 +73,14 @@ def fetch(ctx):
     # git has two formats, and can't fetch from one into the other
     kind = "sha256" if len(found[0]) == 64 else "sha1"
     repo = ctx.state / f"code-{kind}.git"
-    if not repo.exists():
-        subprocess.run(["git", "init", "-q", "--bare", f"--object-format={kind}", repo], check=True)
-    git(repo, "fetch", "-q", "--no-tags", s["repo"], f"+refs/heads/{s['branch']}:refs/heads/new")
+    with fetching:  # Home and a job can ask at the same moment
+        if not repo.exists():
+            subprocess.run(
+                ["git", "init", "-q", "--bare", f"--object-format={kind}", repo], check=True
+            )
+        git(
+            repo, "fetch", "-q", "--no-tags", s["repo"], f"+refs/heads/{s['branch']}:refs/heads/new"
+        )
     return repo, s["folder"], kind
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -162,7 +168,25 @@ def row(ctx):
     return {
         "version": date(have) if have else "",
         "latest": f"the version of {date('new')}" if differ or gone else "",
+        "root": any(matches(p, ROOTS) for p in differ | gone),
     }
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | news | ###
+### -------- ###
+# The same for the line at the top of Home. Asks GitHub at most every ten
+# minutes, unless someone pressed the button.
+def news(ctx, now=False):
+    with asking:
+        if now or time.time() - _news["at"] > 600:
+            try:
+                row_now = {**row(ctx), "error": ""}
+            except (ApiError, OSError, subprocess.SubprocessError) as e:
+                why = str(e) if isinstance(e, ApiError) else type(e).__name__
+                row_now = {"version": "", "latest": "", "root": False, "error": why}
+            _news.update(at=time.time(), row=row_now)
+        return _news["row"]
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###
@@ -221,6 +245,7 @@ def try_out(root):
 ### --------- ###
 # Puts the new files in place, each one whole.
 def write(root, repo, new, differ, gone):
+    _news["at"] = 0
     for p in sorted(differ):
         mode, blob = new[p]
         to = root / p
@@ -317,8 +342,8 @@ def update(ctx, v):
             "been changed by hand here. The full plan shows what would be replaced. It "
             "stays in this page's own git history."
         ),
-        after="The page restarts by itself in a few seconds. Reload it then. If something is "
-        "wrong, run 'Go back to the version before'.",
+        after="The page restarts and opens again by itself. You may have to sign in. If "
+        "something is wrong, run 'Go back to the version before'.",
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -343,6 +368,7 @@ def sides(work, old, new, names):
 ### ------- ###
 # Puts files back as they were before.
 def put(root, before):
+    _news["at"] = 0
     for p, data in before.items():
         if data is None:
             (root / p).unlink(missing_ok=True)
@@ -392,7 +418,7 @@ def go_back(ctx, v):
             Step("Switch to it", lambda: put(ctx.root, before), lambda: put(ctx.root, current)),
         ],
         discard=lambda: shutil.rmtree(work, ignore_errors=True),
-        after="The page restarts by itself in a few seconds. Reload it then.",
+        after="The page restarts and opens again by itself. You may have to sign in.",
     )
 
 JOBS = [

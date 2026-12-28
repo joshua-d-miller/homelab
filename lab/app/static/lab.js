@@ -815,10 +815,11 @@ async function showUpdates() {
   } catch (x) {
     return $('updates').replaceChildren(el('p', { className: 'down' }, x.message));
   }
+  u.rows = u.rows.filter(r => r.id !== 'page'); // has its own line at the top
   if (state) u.rows = u.rows.filter(r => !r.job || state.jobs.some(j => j.id === r.job)); // not for a module that is off
   for (const r of u.rows)
     for (const x of document.querySelectorAll(`[data-version="${r.id}"]`)) if (r.version) x.textContent = r.version;
-  const pictures = { page: 'house', opnsense: 'shield', proxmox: 'server', home_assistant: 'house' },
+  const pictures = { opnsense: 'shield', proxmox: 'server', home_assistant: 'house' },
     wants = r => r.latest || r.waiting; // unknown: its app does not say its version, so only Debian's packages were looked at
   const line = r => {
     const job = state && state.jobs.find(j => j.id === r.job && !j.unavailable);
@@ -848,7 +849,7 @@ async function showUpdates() {
               type: 'button',
               className: 'quiet turn-off',
               ariaLabel: `Update ${r.name}`,
-              onclick: () => openJob(job, r.values)
+              onclick: () => openJob(job, r.values, '', true)
             },
             'Update'
           )
@@ -899,6 +900,62 @@ async function showUpdates() {
 async function waitUpdates() {
   do await pause(4000);
   while (await showUpdates());
+}
+
+// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
+// ------------ //
+// | showPage | //
+// ------------ //
+// The version of this page itself, with a button to update it. Pressing it
+// goes straight to the preview.
+async function showPage(ask) {
+  const job = state && state.jobs.find(j => j.id === 'update-page');
+  let v;
+  try {
+    v = await api('/api/page', ask);
+  } catch (x) {
+    v = { error: x.message };
+  }
+  const again = el('button', { type: 'button', className: 'plain' }, 'Look again');
+  again.onclick = () => {
+    again.disabled = true;
+    again.textContent = 'Looking…';
+    showPage({});
+  };
+  $('this-page').replaceChildren(
+    v.error
+      ? el('p', { className: 'error' }, `Could not look for a new version of this page: ${v.error} `, again)
+      : !v.latest
+        ? el('p', {}, 'This page is up to date. ', again)
+        : el(
+            'div',
+            { className: 'callout' },
+            el('b', {}, 'A new version of this page is out'),
+            v.root || !job
+              ? el('span', {}, 'It also changes parts the page may not touch. In the Proxmox shell, run: infra-update')
+              : el(
+                  'div',
+                  { className: 'row' },
+                  el('button', { type: 'button', onclick: () => openJob(job, {}, '', true) }, 'Update this page')
+                )
+          )
+  );
+}
+
+// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
+// ----------- //
+// | restart | //
+// ----------- //
+// Opens the page again once its new version answers.
+async function restart() {
+  for (let ok = false; !ok;) {
+    await pause(8000); // it takes a few seconds to stop, and a few to start
+    ok = await fetch('/static/theme.js', { cache: 'no-store' }).then(
+      r => r.ok,
+      () => false
+    );
+  }
+  location.reload();
 }
 
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
@@ -1178,8 +1235,9 @@ const closer = (text = 'Close') =>
 // ----------- //
 // | openJob | //
 // ----------- //
-// The form of a job.
-function openJob(job, values = {}, error = '') {
+// The form of a job. With now, nothing has to be filled in, and it goes
+// straight to the preview.
+function openJob(job, values = {}, error = '', now = false) {
   const mine = ++watching;
   const fields = job.fields.map(f => {
     const id = 'field-' + f.name;
@@ -1268,6 +1326,7 @@ function openJob(job, values = {}, error = '') {
     }
   });
   show(job.title, el('p', { className: 'lead' }, job.about), form);
+  if (now) form.requestSubmit();
 }
 
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
@@ -1346,6 +1405,7 @@ async function watch(id) {
     }
     if (mine !== watching) return;
     if (r) showRun(r);
+    if (r && r.state === 'done' && ['update-page', 'go-back'].includes(r.job)) return restart();
     if (r && !['running', 'undoing'].includes(r.state)) break;
     if (misses > 800) {
       show('Lost contact', el('p', {}, 'The job may still be running. Reload the page to see it.'), closer());
@@ -1477,6 +1537,7 @@ showView();
 const ready = refresh()
   .then(() => {
     showLive();
+    showPage();
     return showUpdates();
   })
   .then(busy => busy && waitUpdates());
@@ -1485,6 +1546,6 @@ setInterval(showLive, 30000);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     showLive();
-    if (!dialog.open) refresh();
+    if (!dialog.open) refresh().then(() => showPage());
   }
 });
