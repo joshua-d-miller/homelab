@@ -255,6 +255,7 @@ const JOB_ICONS = {
   'match-code': 'git-compare',
   describe: 'network',
   'set-up-page': 'layout-dashboard',
+  'phone-alerts': 'triangle-alert',
   'update-container': 'refresh-cw',
   'create-container': 'box',
   'delete-container': 'trash-2',

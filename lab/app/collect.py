@@ -436,8 +436,10 @@ def npm(api):
 def home_assistant(api):
     states = {s["entity_id"]: s for s in api.get("/api/states")}
     entries = api.get("/api/config/config_entries/entry?domain=homekit")
+    notify = [d["services"] for d in api.get("/api/services") if d["domain"] == "notify"]
     return {
         "version": api.get("/api/config")["version"],
+        "phones": sorted(n for x in notify for n in x if n.startswith("mobile_app_")),
         "bridges": sorted(
             ({"title": e["title"], "state": e["state"]} for e in entries), key=lambda e: e["title"]
         ),

@@ -44,7 +44,7 @@ from unittest import mock
 # noqa: E402
 import addons, boards, clients, collect, containers, firewall, icon, jobs, lab as labs
 import lists, live, modules, netmap, page, rebuild, roadmap, rules, server, source
-import speed, tailnet, updates, upgrade, wifi
+import speed, tailnet, updates, upgrade, watch, wifi
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
 
 subprocess.run(["git", "init", "-q", "-b", "main", TMP / "repo"], check=True)
@@ -1219,6 +1219,7 @@ class Modules(unittest.TestCase):
         areas, checks = {j.area for j in jobs.JOBS.values()}, {r[0] for r in rules.RULES} | {
             "wifi-code",
             "tailscale",
+            *watch.IDS,
         }
         shown = page.HOME + (HERE.parent / "app/template/as-built.html").read_text()
         for name, m in modules.MODULES.items():
@@ -1354,6 +1355,130 @@ class Modules(unittest.TestCase):
             ("Smith Family Dashboard", False, True, SETTINGS["domain"]),
         )
         self.assertIn("lab setup", job.plan(ctx, {**now, "title": saved["title"]}).after)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | Watch | ###
+### --------- ###
+# The checks that run all day, and who hears about them.
+class Watch(unittest.TestCase):
+    def setUp(self):
+        self.parts = {
+            "backups": [{"name": "Photos", "ok": True, "note": ""}],
+            "server": {"name": "pve", "disks": [{"name": "local", "used": 89, "of": 100}]},
+            "apps": [{"title": "Docs", "up": True}],
+            "wifi": {"devices": [{"name": "Attic", "up": True}]},
+        }
+        self.disk = {"model": "SSD", "devpath": "/dev/sda", "health": "PASSED", "wearout": 97}
+        self.usb = {"devpath": "/dev/sdb", "health": "UNKNOWN", "wearout": "N/A"}
+        self.boot, sent = {"onboot": 1}, mock.Mock()
+        guest = lambda i, status: {
+            "vmid": i,
+            "name": f"n{i}",
+            "node": "pve",
+            "type": "lxc",
+            "status": status,
+        }
+        self.guests = [guest(104, "running")]
+        self.late = guest(107, "stopped")
+
+        def get(api, path):
+            if path.endswith("/config"):
+                return self.boot
+            return self.guests if "resources" in path else [self.disk, self.usb]
+
+        self.sent = sent
+        home = {**SETTINGS["home_assistant"], "notify": "mobile_app_me"}
+        for x in (
+            mock.patch.object(live, "shown", lambda name, *a: self.parts[name]),
+            mock.patch.object(clients.Proxmox, "get", get),
+            mock.patch.object(clients.HomeAssistant, "service", sent),
+            mock.patch.object(labs.Lab, "secrets", {"ha_token": "x", "proxmox_view_token": "x"}),
+            mock.patch.object(labs.Lab, "settings", {**SETTINGS, "home_assistant": home}),
+            mock.patch.object(labs.Lab, "facts", lambda lab: good()),
+        ):
+            x.start()
+            self.addCleanup(x.stop)
+        self.lab = labs.Lab()
+        old = {"id": "guest", "name": "Guest", "outcome": "fail", "detail": "open"}
+        labs.save(TMP / "state/status.json", {"at": 1, "results": [old], "told": ["guest:fail"]})
+        self.addCleanup((TMP / "state/status.json").unlink)
+
+    def problems(self):
+        rows = rules.run(good(), SETTINGS, watch.checks({"proxmox_view_token": "x"}), watch.IDS)
+        self.assertEqual({r["id"] for r in rows}, watch.IDS)
+        return {r["id"]: r["detail"] for r in rows if r["outcome"] != "pass"}
+
+    def test_each_check_catches_its_problem(self):
+        self.assertEqual(self.problems(), {})
+        self.guests.append(self.late)
+        self.disk.update(health="FAILED!", wearout=3)
+        self.parts["server"]["disks"][0]["used"] = 90
+        self.parts["backups"][0].update(ok=False, note="nothing new for two days")
+        self.parts["apps"][0]["up"] = self.parts["wifi"]["devices"][0]["up"] = False
+        self.assertEqual(
+            self.problems(),
+            {
+                "fresh-backups": "not recent: Photos (nothing new for two days)",
+                "disks": "look at these: local is 90% full, SSD reports FAILED!, "
+                "SSD has 3% of its life left",
+                "started": "stopped: 107 n107",
+                "websites": "no answer from: Docs",
+                "wifi-up": "disconnected: Attic",
+            },
+        )
+        unread = rules.run({**good(), "proxmox": None}, SETTINGS, watch.checks({}), watch.IDS)
+        self.assertEqual(unread[0]["outcome"], "unknown")  # not "no backup found"
+        self.boot = {}  # it was never meant to start by itself
+        self.assertNotIn("started", self.problems())
+
+    def test_one_alert_when_it_breaks_and_one_when_it_works(self):
+        self.lab.look_again()
+        self.parts["apps"][0]["up"] = False
+        self.lab.look_again()
+        self.sent.assert_not_called()  # it may only be restarting
+        self.lab.look_again()
+        self.lab.look_again()
+        self.sent.assert_called_once()
+        self.assertEqual(self.sent.call_args[0][0], "notify/mobile_app_me")
+        self.assertIn("no answer from: Docs", self.sent.call_args[0][1]["message"])
+        shown = {r["id"]: r["outcome"] for r in self.lab.status()["results"]}
+        self.assertEqual((shown["websites"], shown["guest"]), ("fail", "fail"))
+        self.parts["apps"][0]["up"] = True
+        self.lab.look_again()
+        self.assertEqual(self.sent.call_count, 2)
+        self.assertNotIn("Docs", self.sent.call_args[0][1]["message"])
+
+    def test_an_alert_that_did_not_arrive_is_sent_again(self):
+        self.parts["apps"][0]["up"] = False
+        self.sent.side_effect = clients.ApiError("down")
+        for _ in range(3):
+            self.lab.look_again()
+        self.assertEqual(self.sent.call_count, 2)
+        self.sent.side_effect = None
+        self.lab.look_again()
+        self.lab.look_again()
+        self.assertEqual(self.sent.call_count, 3)
+
+    def test_choosing_a_phone(self):
+        kept = {"config/settings.json": copy.deepcopy(SETTINGS)}
+        ctx = mock.Mock(
+            settings=SETTINGS,
+            facts={"home_assistant": {"phones": ["mobile_app_my_phone"]}},
+            code=mock.Mock(read=lambda f: kept[f], write=lambda f, d: kept.update({f: d})),
+        )
+        job = jobs.JOBS["phone-alerts"]
+        self.assertRaisesRegex(jobs.Stop, "pick one", jobs.clean, job, {"phone": "x/y"}, ctx)
+        plan = job.plan(ctx, jobs.clean(job, {"phone": "mobile_app_my_phone"}, ctx))
+        self.assertEqual(plan.lines, ["Send it a test message", "Send alerts to: My phone"])
+        for step in plan.steps:
+            step.do()
+        self.assertEqual(ctx.ha.service.call_args[0][0], "notify/mobile_app_my_phone")
+        saved = kept["config/settings.json"]["home_assistant"]
+        self.assertEqual(saved, {**SETTINGS["home_assistant"], "notify": "mobile_app_my_phone"})
+        ctx.settings = kept["config/settings.json"]
+        job.plan(ctx, {"phone": "off"}).steps[0].do()
+        self.assertEqual(kept["config/settings.json"]["home_assistant"]["notify"], "")
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------- ###

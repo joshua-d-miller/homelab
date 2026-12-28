@@ -21,7 +21,7 @@ import contextlib, datetime, fcntl, json, os, pathlib, secrets as random, subpro
 import threading, time
 
 import collect, firewall, jobs, lists, modules, roadmap, rules, speed, tailnet
-import updates, wifi
+import updates, watch, wifi
 from clients import ApiError, HomeAssistant
 
 ROOT = pathlib.Path(os.environ.get("LAB_ROOT") or pathlib.Path(__file__).resolve().parent.parent)
@@ -77,7 +77,7 @@ class Lab:
     def __init__(self, poll=5):
         self.root, self.state, self.poll = ROOT, STATE, poll
         self.plans, self.undos, self.previews, self.checking, self.answers = {}, {}, {}, False, {}
-        self.notes = threading.Lock()
+        self.notes, self.wrong = threading.Lock(), set()
         for folder in (STATE / "runs", ROOT / "facts"):
             folder.mkdir(exist_ok=True)
 
@@ -152,6 +152,7 @@ class Lab:
                 ("code", "OPNsense matches the code", self.check_code),
                 *mine,
                 ("hours", "Hour-long unblocks end on time", self.check_hours),
+                *watch.checks(self.secrets),
             ],
         )
         for r in status["results"]:
@@ -167,6 +168,21 @@ class Lab:
         save(STATE / "status.json", status)
         self.commit(title, [*body, *changed])
         return status
+
+    # Run only the checks of watch.py again. A new problem counts once it is
+    # there twice in a row, so a restart is no alarm.
+    def look_again(self):
+        found = rules.run(self.facts(), self.settings, watch.checks(self.secrets), watch.IDS)
+        wrong = {r["id"] for r in found if r["outcome"] != "pass"}
+        sure, self.wrong = {r["id"] for r in found} - (wrong - self.wrong), wrong
+        with self.lock():
+            status = self.status()
+            if not status["at"]:
+                return  # the first full check has not run yet
+            new = {r["id"]: r for r in found if r["id"] in sure}
+            status["results"] = [new.pop(r["id"], r) for r in status["results"]] + [*new.values()]
+            status["told"] = self.tell(status, watch.IDS)
+            save(STATE / "status.json", status)
 
     def check_code(self, facts, settings):
         code = jobs.Code(ROOT, STATE, self.settings, self.secrets)
@@ -295,19 +311,26 @@ class Lab:
         return "none are overdue"
 
     # Send a phone alert when the set of problems is different from the
-    # last one sent.
-    def tell(self, status):
+    # last one sent. `only`: the checks that ran, when it was not all of them.
+    def tell(self, status, only=None):
+        told = status.get("told", [])
+        kept = [t for t in told if only and t.split(":")[0] not in only]
         bad = sorted(
-            f"{r['id']}:{r['outcome']}" for r in status["results"] if r["outcome"] != "pass"
+            kept
+            + [
+                f"{r['id']}:{r['outcome']}"
+                for r in status["results"]
+                if r["outcome"] != "pass" and (not only or r["id"] in only)
+            ]
         )
         service = self.settings["home_assistant"]["notify"]
-        if (
-            bad == status.get("told", [])
-            or not service
-            or not modules.on(self.settings, "home_assistant")
-        ):
-            return status.get("told", [])
-        lines = [f"{r['name']}: {r['detail']}" for r in status["results"] if r["outcome"] != "pass"]
+        if bad == told or not service or not modules.on(self.settings, "home_assistant"):
+            return told
+        lines = [
+            f"{r['name']}: {r['detail']}"
+            for r in status["results"]
+            if f"{r['id']}:{r['outcome']}" in bad
+        ]
         try:
             HomeAssistant(self.settings, self.secrets).service(
                 f"notify/{service}",
@@ -320,7 +343,7 @@ class Lab:
             )
         except ApiError as e:
             print(f"alert not sent: {e}", flush=True)
-            return status.get("told", [])
+            return told
         return bad
 
     # ---- git

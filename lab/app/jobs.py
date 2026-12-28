@@ -299,6 +299,47 @@ def set_up_page(ctx, v):
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------------- ###
+### | phone_choices | ###
+### ----------------- ###
+# The phones that have the Home Assistant app.
+def phone_choices(ctx):
+    now = ctx.settings["home_assistant"]["notify"]
+    found = {*(ctx.facts.get("home_assistant") or {}).get("phones", []), *([now] if now else [])}
+    name = lambda p: p.removeprefix("mobile_app_").replace("_", " ").capitalize()
+    return [("off", "Nobody"), *((p, name(p)) for p in sorted(found))]
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | phone_alerts | ###
+### ---------------- ###
+# Job: picks the phone that gets alerts, and sends it a test first.
+def phone_alerts(ctx, v):
+    old, phone = ctx.code.read("config/settings.json"), v["phone"]
+    who = dict(phone_choices(ctx))[phone]
+    new = "" if phone == "off" else phone
+    plan = save_settings(
+        ctx,
+        old,
+        {**old, "home_assistant": {**old["home_assistant"], "notify": new}},
+        [f"Send alerts to: {who}"],
+        (
+            "Check that the test arrived. An alert comes when something breaks, and again when "
+            "it is fixed. Home Assistant sends it, so none arrives while that or your internet "
+            "is down."
+            if new
+            else ""
+        ),
+    )
+    if new:
+        test = {"title": "Homelab", "message": "This is a test. Alerts will look like this."}
+        plan.lines.insert(0, "Send it a test message")
+        plan.steps.insert(
+            0, Step("Send a test", lambda: ctx.ha.service(f"notify/{phone}", test) and None)
+        )
+    return plan
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------------- ###
 ### | fix_no_response | ###
 ### ------------------- ###
@@ -1439,6 +1480,24 @@ JOBS = {
                         default=lambda c, k=k: "on" if modules.on(c.settings, k) else "off",
                     )
                     for k, m in modules.MODULES.items()
+                ),
+            ),
+        ),
+        Job(
+            "phone-alerts",
+            "Phone alerts",
+            "This page",
+            "Which phone hears about it when something breaks.",
+            phone_alerts,
+            (
+                Field(
+                    "phone",
+                    "Send alerts to",
+                    kind="select",
+                    choices=phone_choices,
+                    default=lambda c: c.settings["home_assistant"]["notify"] or "off",
+                    hint="phones with the Home Assistant app. If yours is missing, press Check "
+                    "again on Home first",
                 ),
             ),
         ),

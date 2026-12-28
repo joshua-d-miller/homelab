@@ -360,6 +360,21 @@ def clock(lab):
         time.sleep(wait)
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | watch | ###
+### --------- ###
+# Every ten minutes, looks for what can break at any hour.
+def watch(lab):
+    while True:
+        time.sleep(600)
+        try:
+            lab.look_again()
+        except Busy:
+            pass  # a job may well have stopped something on purpose
+        except Exception as x:
+            print(f"could not look for problems: {lab.reason(x)}", flush=True)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------- ###
 ### | code | ###
 ### -------- ###
@@ -402,6 +417,7 @@ def main():
     host, port = (os.environ.get("LAB_LISTEN") or lab.settings["page"]["listen"]).rsplit(":", 1)
     server = http.server.ThreadingHTTPServer((host, int(port)), Handler)
     threading.Thread(target=clock, args=(lab,), daemon=True).start()
+    threading.Thread(target=watch, args=(lab,), daemon=True).start()
     threading.Thread(target=new_code, args=(lab, started), daemon=True).start()
     print(f"listening on {host}:{port}", flush=True)
     server.serve_forever()

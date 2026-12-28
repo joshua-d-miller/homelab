@@ -9,6 +9,7 @@ One page to see and run a homelab, with the settings behind it kept as code.
 - **Dashboards** edits Home Assistant dashboards card by card or as YAML, suggests what is missing, and publishes when you are ready.
 - **Roadmap** holds your plans, and **Guides** your own how-to steps.
 - **Every night** it checks that nothing important changed, such as "Guest is isolated" or "Nothing is open to the internet", and can alert your phone.
+- **Every ten minutes** it looks for old backups, full or failing disks, stopped servers, websites that don't answer and access points that are down. A problem that is still there the next time goes to your phone too.
 
 It is also a small, real example of infrastructure as code. See [Learn from it](#learn-from-it).
 
@@ -82,7 +83,7 @@ Change every address and name to yours. The ones that matter most:
 | `npm` | Its address, and the access list that new sites get |
 | `vlans`, `wifi`, `aliases` | Your VLAN numbers, Wi-Fi names and OPNsense alias names. The checks use them |
 | `health` | Container number → address and port that should answer after an update |
-| `skip_checks` | Checks that don't fit your network, such as `["minecraft", "tvs"]`. The names are in `RULES` in `app/rules.py` |
+| `skip_checks` | Checks that don't fit your network, such as `["minecraft", "tvs"]`. The names are in `RULES` in `app/rules.py`, and at the end of `app/watch.py` |
 
 ### 3. Run the installer
 
@@ -159,7 +160,7 @@ These go in `config/settings.json` inside the container:
 | `"hidden_apps": ["old-site"]` | Leaves a website off Home. It keeps working |
 | `"crafty": "https://crafty.example.net"` | Where the Minecraft panel is |
 | `"homepage": false` | No Homepage tiles |
-| `notify`, inside `home_assistant`: `"mobile_app_my_phone"` | Where alerts go |
+| `notify`, inside `home_assistant`: `"mobile_app_my_phone"` | Where alerts go. The job **Phone alerts** sets it and sends a test |
 
 - **Your notes** go in `guides.json` and `app/template/as-built.html`. Updates leave both alone.
 - **Something only you need**, such as jobs for a program of your own, goes in a folder `local/`. `app/addons.py` says what a file there can add. Its own pictures go in `local/icons.svg`. Updates never touch it.
