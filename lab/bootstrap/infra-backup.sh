@@ -220,42 +220,56 @@ else
 fi
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-# WHOLE CONTAINERS
+# WHOLE CONTAINERS AND VMS
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 
 ### --------- ###
 ### | image | ###
 ### --------- ###
-# Keeps one whole container in the Syncthing one, so it comes back on another
-# server just as it was: host, container ID, name, bytes in use. Not packed,
-# because Restic then only stores what changed since the week before.
+# Keeps one whole container or VM in the Syncthing one, so it comes back on
+# another server just as it was: host, ID, name, tar or vma, bytes in use (0 if
+# not known). Not packed, because Restic then only stores what changed since
+# the week before.
 image() {
-    local host="$1" ct="$2" file="$DEST/images/$2-$3.tar" used="$4"
+    local host="$1" id="$2" name="$3" file="$DEST/images/$2-$3.$4" used="$5" room skip=()
     pct exec "$SYNCTHING_CTID" -- sh -c '
         umask 077; mkdir -p "${1%/*}"; rm -f "$1.new"
         [ -z "$(find "$1" -mtime -6 2>/dev/null)" ]' image "$file" </dev/null || return 0
-    pct exec "$SYNCTHING_CTID" -- sh -c '
-        [ "$(df --output=avail -B1 "${1%/*}" | tail -n 1)" -gt "$(($2 + 2147483648))" ]' \
-        image "$file" "$used" </dev/null ||
-        { failed "There is no room for a whole copy of $3 ($ct). Give the Syncthing container a bigger disk."; return 0; }
-    # What Syncthing holds is offsite already, and this copy is in there too.
-    on-host "$host" vzdump "$ct" --stdout 1 --mode snapshot --compress 0 \
-        --exclude-path /srv/syncthing </dev/null 2>"$TMP/vzdump" |
-        pct exec "$SYNCTHING_CTID" -- sh -c '
-            umask 077
-            cat > "$1.new" && tar -tf "$1.new" ./etc/vzdump/pct.conf >/dev/null &&
-                mv "$1.new" "$1"' image "$file" || {
+    # 2 GB stay free.
+    room="$(pct exec "$SYNCTHING_CTID" -- df --output=avail -B1 "$DEST/images" </dev/null | tail -n 1)"
+    room=$((room - 2147483648))
+    if [ "$room" -gt "$used" ]; then
+        # What Syncthing holds is offsite already, and this copy is in there too.
+        [ "$4" = vma ] || skip=(--exclude-path '/srv/syncthing/?*')
+        if on-host "$host" vzdump "$id" --stdout 1 --mode snapshot --compress 0 "${skip[@]}" \
+            </dev/null 2>"$TMP/vzdump" |
+            pct exec "$SYNCTHING_CTID" -- sh -c 'umask 077; head -c "$2" > "$1.new"' image "$file" "$room" &&
+            pct exec "$SYNCTHING_CTID" -- sh -c '
+                case "$1" in
+                *.vma) [ "$(head -c 3 "$1.new")" = VMA ] ;;
+                *) tar -tf "$1.new" ./etc/vzdump/pct.conf >/dev/null ;;
+                esac && mv "$1.new" "$1"' image "$file" </dev/null; then
+            return 0
+        fi
+        used="$(pct exec "$SYNCTHING_CTID" -- stat -c %s "$file.new" </dev/null || echo 0)"
         pct exec "$SYNCTHING_CTID" -- rm -f "$file.new" </dev/null
-        failed "$3 ($ct) was not copied whole. $(grep -m1 -i error "$TMP/vzdump" || true)"
-    }
+    fi
+    if [ "$used" -ge "$room" ]; then
+        failed "There is no room for a whole copy of $name ($id). Give the Syncthing container a bigger disk."
+    else
+        failed "$name ($id) was not copied whole. $(grep -m1 -i error "$TMP/vzdump" || true)"
+    fi
 }
 
-# Containers with a recipe are built again from it. The rest is copied once a week.
+# What has a recipe is built again from it. The rest is copied once a week.
 RECIPES="$(pct exec "$CTID" -- python3 -Ic 'import json, pathlib
 for d in ("rebuild", "local"):
     f = pathlib.Path("/opt/homelab-private", d, "recipes.json")
     if f.exists():
-        print(*(r["id"] for r in json.loads(f.read_text()).values()))')"
+        print(*(r["id"] for r in json.loads(f.read_text()).values()))
+f = pathlib.Path("/opt/homelab-private/rebuild/opnsense.json")
+if f.exists():
+    print(json.loads(f.read_text())["id"])')"
 pvesh get /cluster/resources --type vm --output-format json > "$TMP/guests"
 # These hold keys and logins, so no other device gets them if this folder is shared.
 pct exec "$SYNCTHING_CTID" -- sh -c '
@@ -263,11 +277,12 @@ pct exec "$SYNCTHING_CTID" -- sh -c '
 python3 -Ic 'import json, sys
 skip = {int(n) for n in sys.argv[2:]}
 for g in json.load(open(sys.argv[1])):
-    if g["type"] == "lxc" and g["status"] == "running" and g["vmid"] not in skip:
-        print(g["node"], g["vmid"], g["name"], int(g.get("disk", 0)))' \
+    if g["status"] == "running" and g["vmid"] not in skip:
+        lxc = g["type"] == "lxc"
+        print(g["node"], g["vmid"], g["name"], "tar" if lxc else "vma", int(g.get("disk", 0)) if lxc else 0)' \
     "$TMP/guests" "$CTID" $RECIPES > "$TMP/whole"
-while read -r host ct name used; do
-    image "$host" "$ct" "$name" "$used"
+while read -r host id name kind used; do
+    image "$host" "$id" "$name" "$kind" "$used"
 done < "$TMP/whole"
 
 pct exec "$CTID" -- runuser -u lab -- tee /var/lib/lab/backup.txt < "$TMP/failed" >/dev/null

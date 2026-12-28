@@ -224,25 +224,28 @@ Put back from the hosts' part only what you need: names, disks and network cards
 
 The proxy's recipe runs the installer from community-scripts.org, so it needs the internet and takes the newest version. Its logs are not backed up. The copy has the real sites and certificates, but no certbot, so it can't renew or revoke anything.
 
-**Whole containers.** Once a week the same script also copies every running container without a recipe, complete, to `images/` in that folder, so Restic takes it offsite too. They are not encrypted there, so the script tells Syncthing never to share that folder. Each needs as much room in the Syncthing container as it uses. VMs are not copied: OPNsense is rebuilt from its settings, and Home Assistant has backups of its own.
+**Whole containers and VMs.** Once a week the same script also copies everything that runs and has no recipe, complete, to `images/` in that folder, so Restic takes it offsite too. That includes the Home Assistant VM. The copies are not encrypted there, so the script tells Syncthing never to share that folder. Each needs as much room in the Syncthing container as it uses.
 
 ### Rebuild everything on a new server
 
-Install Proxmox with the same address, and make its two networks: `vmbr0` to the house switch, VLAN aware, and `vmbr1` to the modem. Get the whole `InfraBackup` folder from Restic, copy it to the host, open a shell in it and run:
+1. Install Proxmox with the same address.
+2. Make its two networks, with the names from `opnsense.json`: `vmbr0` to the house switch, VLAN aware, and `vmbr1` to the modem.
+3. Get the `InfraBackup` folder from Restic, copy it to the host, open a shell in it and run:
 
 ```sh
 tar -xzf infra-backup.tgz
 rebuild/everything.sh
 ```
 
-It asks for the state passphrase and your logins, and does this, in this order:
+It asks for the state passphrase and your logins, and brings back, in this order:
 
 1. OPNsense from its last settings, with the image in the same folder, because without it there is no internet.
-2. The containers that were copied whole.
+2. The containers and VMs that were copied whole.
 3. The page, at the address it had.
-4. `lab job match-all`, twice. The first time it builds the containers with a recipe and puts last night's data back. Then the proxy works again, and the second time it can reach every system and repair what differs from the code. It shows everything first and asks.
+4. Everything in the code, with `lab job match-all`: it builds the containers with a recipe, puts last night's data back and repairs what differs. It shows everything first and asks. It runs twice, because only then does the proxy work again and can it reach every system.
+5. Syncthing's own folders, straight from the offsite backup.
 
-If something fails, fix that and run it again: what is there already is left alone. It ends with a list of what is left for you, such as Home Assistant.
+If something fails, fix that and run it again: what is there already is left alone. It ends with `lab check`, or with a list of what did not come back. What was copied whole is up to a week old; Home Assistant's own backup in Syncthing may be newer.
 
 The page has no name until Nginx Proxy Manager is back, so use `pct exec <infra ID> -- lab job match-all` until then. `infra` needs neither: while Proxmox doesn't answer by its name, `infra` goes straight to `proxmox_host` in `config/settings.json`, port 8006, and checks its certificate. The installer picks the address that certificate is good for: the IP, or another name in it, tied to the IP in infra's `/etc/hosts`. After you change Proxmox's certificate, run the installer again. Once the name works again, it uses that. The new host can have any name: the containers built from code follow it. If the new host has another IP, change `proxmox_host` and the name first.
 

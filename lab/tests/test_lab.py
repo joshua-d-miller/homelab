@@ -1016,6 +1016,51 @@ esac
         self.assertIn(f"cat {d}/.config/backrest/config.json", asked)
         self.assertNotIn("it's", "".join(asked))  # no password on a command line
 
+    def test_syncthings_folders_come_back_once(self):
+        loader = importlib.machinery.SourceFileLoader("remote", str(TMP / "repo/remote/lab-remote"))
+        remote = importlib.util.module_from_spec(importlib.util.spec_from_loader("remote", loader))
+        loader.exec_module(remote)
+        note, asked, broken = [None], [], [True]
+        since = "1798426800"  # 2026-12-28 03:00
+        made = lambda i, t: {"id": i, "time": f"2026-12-{t}:00:00Z", "paths": ["/srv/syncthing"]}
+
+        def inside(ct, *cmd, stdin=None):
+            if cmd[0] == "cat":
+                return note[0]
+            if cmd[0] == "rm":
+                note[0] = None
+            elif stdin is not None:
+                note[0] = stdin
+            return since if note[0] is not None else ""
+
+        def restic(env, repo, *args, limit=150):
+            asked.append(args)
+            if args[0] == "snapshots":
+                return json.dumps(
+                    [made("old", "27T02"), made("last", "28T02"), made("half", "29T02")]
+                )
+            if broken[0]:
+                sys.exit("connection lost")
+
+        def refill():
+            asked.clear()
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                remote.refill()
+            return out.getvalue()
+
+        patches = {"inside": inside, "restic": restic, "places": lambda: ({}, [{"id": "cloud"}])}
+        with mock.patch.multiple(remote, **patches):
+            self.assertIn("there already", refill())  # in use: nothing is touched
+            self.assertEqual(asked, [])
+            note[0] = ""
+            self.assertRaisesRegex(SystemExit, "connection lost", refill)
+            self.assertEqual(note[0], "cloud last")  # not the one made while it was empty
+            broken[0] = False
+            self.assertIn("back from cloud", refill())
+            self.assertEqual({a[1] for a in asked}, {"last:/srv/syncthing"})
+            self.assertEqual([a[4] for a in asked], ["--exclude", "--include"])  # markers last
+            self.assertIn("there already", refill())
+
     def test_only_one_key_gets_into_the_host(self):
         line = next(
             l.strip().removesuffix(')"')

@@ -623,7 +623,7 @@ def backup_ages():
 ### ---------- ###
 # Runs restic in the Syncthing container, against one place Backrest knows.
 # Everything secret goes in through stdin, so it is on no command line.
-def restic(env, repo, *args):
+def restic(env, repo, *args, limit=150):
     env = {**env, "RESTIC_REPOSITORY": repo["uri"]}
     if repo.get("password"):
         env["RESTIC_PASSWORD"] = repo["password"]
@@ -636,17 +636,18 @@ def restic(env, repo, *args):
         f"for r in \"$BACKREST_RESTIC_COMMAND\" {shlex.quote(data)}/restic* restic; do",
         'r="$(command -v "$r")" && [ -f "$r" ] && break; done',
         # --no-lock: only look, write nothing there
-        "exec timeout 150 \"$r\" --no-lock --json " + shlex.join([*flags, *args]) + " </dev/null",
+        f"exec timeout {limit} \"$r\" --no-lock --json "
+        + shlex.join([*flags, *args])
+        + " </dev/null",
     ]
     return inside(SYNC, "sh", "-s", stdin="\n".join(lines) + "\n")
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-### ----------- ###
-### | offsite | ###
-### ----------- ###
-# For each place Backrest knows, in a cloud or on a disk: when its newest
-# backup was made, and from when the page's code in it is.
-def offsite():
+### ---------- ###
+### | places | ###
+### ---------- ###
+# Where Backrest backs up to, and the settings it runs with.
+def places():
     env = inside(
         SYNC,
         "sh",
@@ -657,7 +658,66 @@ def offsite():
     env = dict(e.split("=", 1) for e in env.split("\0") if "=" in e)
     config = env.get("XDG_CONFIG_HOME") or f"{env.get('HOME', '/root')}/.config"
     path = env.get("BACKREST_CONFIG") or f"{config}/backrest/config.json"
-    for repo in json.loads(inside(SYNC, "cat", path)).get("repos", []):
+    return env, json.loads(inside(SYNC, "cat", path)).get("repos", [])
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | refill | ###
+### ---------- ###
+# Fills an empty Syncthing container again from the newest offsite backup.
+# Only rebuild/everything.sh leaves the note that asks for this, so nothing
+# that is in use is ever overwritten.
+def refill():
+    top, note = os.path.dirname(CODE), f"{CODE}/.refill"
+    since = inside(SYNC, "sh", "-c", 'stat -c %Y "$1" 2>/dev/null || true', "sh", note).strip()
+    if not since:
+        return print("Syncthing's folders are there already")
+    # The same backup after a try that failed: a newer one may hold only half.
+    chosen = inside(SYNC, "cat", note).split()
+    env, repos = places()
+    why = "Backrest has no place to back up to"
+    for repo in repos:
+        try:
+            if not chosen:
+                when = lambda s: datetime.datetime.fromisoformat(s["time"]).timestamp()
+                # A newer one was made here, while the folders were still empty.
+                found = [
+                    s
+                    for s in json.loads(restic(env, repo, "snapshots"))
+                    if when(s) < int(since)
+                    and any(f"{CODE}/".startswith(p + "/") for p in s["paths"])
+                ]
+                if not found:
+                    why = f"{repo['id']} has no backup of {top}"
+                    continue
+                chosen = [repo["id"], max(found, key=when)["id"]]
+                inside(SYNC, "sh", "-c", 'cat > "$1"', "sh", note, stdin=" ".join(chosen))
+            if repo["id"] != chosen[0]:
+                continue
+            into = ("restore", f"{chosen[1]}:{top}", "--target", top)
+            # Without its .stfolder, Syncthing leaves a folder alone. So those come last, or it
+            # would tell the other devices that everything not back yet was deleted.
+            restic(
+                env, repo, *into, "--exclude", ".stfolder", "--exclude", "/InfraBackup", limit=43200
+            )
+            restic(env, repo, *into, "--include", ".stfolder", limit=3600)
+            inside(SYNC, "rm", note)
+            return print(f"Syncthing's folders are back from {repo['id']}")
+        except SystemExit as e:
+            why = str(e)
+        except (ValueError, KeyError, TypeError) as e:
+            why = f"restic gave an unexpected answer ({type(e).__name__})"
+    sys.exit(why)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | offsite | ###
+### ----------- ###
+# For each place Backrest knows, in a cloud or on a disk: when its newest
+# backup was made, and from when the page's code in it is.
+def offsite():
+    env, repos = places()
+    for repo in repos:
         row = {"id": repo["id"], "at": 0, "code": 0, "error": ""}
         try:
             snapshots = json.loads(restic(env, repo, "snapshots", "--latest", "1"))
@@ -765,6 +825,7 @@ COMMANDS = {
     rf"proxmox in-use ({IP})": in_use,
     r"sync ages": backup_ages,
     r"sync offsite": offsite,
+    r"sync refill": refill,
 }
 
 if __name__ == "__main__":

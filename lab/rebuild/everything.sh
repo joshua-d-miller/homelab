@@ -10,8 +10,8 @@
 #   Updated:   2026-12-28
 #
 #   Purpose:   Brings the whole network back on a new, empty Proxmox host:
-#              OPNsense, the containers that were copied whole, the page, and
-#              then everything the page can build and check itself.
+#              OPNsense, what was copied whole, the page, everything the page
+#              can build and check itself, and Syncthing's folders.
 #
 #   Runs as:   root, on the new Proxmox host, in the InfraBackup folder that
 #              came out of the offsite backup.
@@ -23,7 +23,7 @@
 #              again after you fixed that: what is there already is left alone.
 #
 #   Known limitations
-#     - Home Assistant comes back from its own backup, by hand.
+#     - What was copied whole is as old as the copy, a week at most.
 #
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
@@ -63,7 +63,15 @@ step() { printf '\n== %s\n' "$1"; }
 
 command -v pct >/dev/null || die "Run this on the Proxmox host."
 [ -e homelab-private.bundle ] || die "First unpack infra-backup.tgz here: tar -xzf infra-backup.tgz"
-FIREWALL="$(python3 -Ic 'import json; print(json.load(open("rebuild/opnsense.json"))["id"])')"
+read -r FIREWALL LAN WAN < <(python3 -Ic 'import json
+v = json.load(open("rebuild/opnsense.json"))
+print(v["id"], v["lan_bridge"], v["wan_bridge"])')
+for bridge in "$LAN" "$WAN"; do
+    [ -d "/sys/class/net/$bridge/bridge" ] ||
+        die "This host has no network $bridge yet. Make it under Network, press Apply Configuration, and run this again."
+done
+[ "$(cat "/sys/class/net/$LAN/bridge/vlan_filtering")" = 1 ] ||
+    die "$LAN is not VLAN aware yet. Tick that under Network, press Apply Configuration, and run this again."
 if qm status "$FIREWALL" >/dev/null 2>&1; then
     step "OPNsense is there already"
 else
@@ -79,24 +87,32 @@ getent hosts github.com >/dev/null ||
     die "There is no internet yet. Restart the modem, then run this again."
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-# THE CONTAINERS THAT WERE COPIED WHOLE
+# WHAT WAS COPIED WHOLE
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 
-for file in images/*.tar; do
-    [ -e "$file" ] || break
-    name="$(basename "$file" .tar)"
-    ct="${name%%-*}"
-    if pct status "$ct" >/dev/null 2>&1; then
+for file in images/*.tar images/*.vma; do
+    [ -e "$file" ] || continue
+    name="$(basename "${file%.*}")"
+    id="${name%%-*}"
+    tool=pct
+    [ "${file##*.}" = tar ] || tool=qm
+    if "$tool" status "$id" >/dev/null 2>&1; then
         echo "$name is there already"
         continue
     fi
     step "$name"
-    if ! pct restore "$ct" "$PWD/$file" --storage "$STORAGE" >/dev/null; then
-        LEFT+=("$name was not restored")
-        continue
-    fi
+    # Proxmox only takes a VM from a file with a name of its own kind, but from stdin always.
+    if [ "$tool" = pct ]; then
+        pct restore "$id" "$PWD/$file" --storage "$STORAGE" >/dev/null
+    else
+        qmrestore - "$id" --storage "$STORAGE" < "$file" >/dev/null
+    fi || { LEFT+=("$name was not restored"); continue; }
     # A radio or USB stick can have another name on a new server.
-    pct start "$ct" || LEFT+=("$name is back but does not start. See: pct start $ct --debug")
+    "$tool" start "$id" || LEFT+=("$name is back but does not start. See: $tool start $id")
+    # Its folders were left out of the copy. This asks for them further on.
+    [ "$id" != "$SYNCTHING_CTID" ] ||
+        pct exec "$id" -- sh -c 'mkdir -p "$1" && : > "$1/.refill"' note "$DEST" ||
+        LEFT+=("Syncthing's folders are not back")
 done
 
 # The page reads what is too big for its own backup from there, and so does the next backup.
@@ -124,9 +140,15 @@ step "Everything else, from the code"
 # Twice: the first brings the containers back, the proxy too. Only then can the page reach the rest.
 for _ in 1 2; do pct exec "$CTID" -- lab job match-all || true; done
 
-step "Done"
-printf 'Still to do: %s\n' "${LEFT[@]}" \
-    "Home Assistant, from its own backup" \
-    "the other folders of Syncthing, from the offsite backup" \
-    "a last look: pct exec $CTID -- lab check"
-[ "${#LEFT[@]}" = 0 ]
+if pct status "$SYNCTHING_CTID" 2>/dev/null | grep running >/dev/null; then
+    step "Syncthing's folders, from the offsite backup. This can take long"
+    SSH_ORIGINAL_COMMAND="sync refill" lab-remote ||
+        LEFT+=("Syncthing's folders are not back. Run this again")
+fi
+if [ "${#LEFT[@]}" -gt 0 ]; then
+    step "Not everything is back"
+    printf '%s\n' "${LEFT[@]}"
+    exit 1
+fi
+step "Everything is back. A last look"
+pct exec "$CTID" -- lab check
