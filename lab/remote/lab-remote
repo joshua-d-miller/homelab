@@ -37,6 +37,7 @@ DNS, HOMEKIT, HOMEPAGE, SYNC, FIREWALL, OWN = (
     "100",
     os.environ.get("LAB_CTID", "106"),
 )
+LOGS = os.environ.get("LAB_LOGS", "/var/log")
 POOL = "terraform"  # only containers built from the page are in it
 NAMES, SERVICES = "/etc/dns-sync/names.ini", "/opt/homepage/config/services.yaml"
 START, END = "# lab: start (written by the lab page, changes here are lost)", "# lab: end"
@@ -616,6 +617,42 @@ def in_use(ip):
         else "no"
     )
 
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | behind | ###
+### ---------- ###
+# Starts infra-update or infra-backup on its own, because both wait for the
+# page's job to end, and an update restarts the page. The page has no say in
+# what is installed: always the newest public code.
+def behind(what):
+    # It says so by itself when one is still busy.
+    run(
+        "systemd-run",
+        f"--unit=lab-{what}",
+        "--collect",
+        "--quiet",
+        f"--setenv=CTID={OWN}",
+        "--setenv=HOME=/root",
+        "sh",
+        "-c",
+        '{ "infra-$1"; echo "exit $?"; } > "$2" 2>&1',
+        "sh",
+        what,
+        f"{LOGS}/lab-{what}.log",
+    )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | ended | ###
+### --------- ###
+# The last lines of the one before. The very last is "exit" and a number,
+# unless it is still busy.
+def ended(what):
+    path = f"{LOGS}/lab-{what}.log"
+    if os.path.exists(path):
+        with open(path, errors="replace") as f:
+            print("".join(f.readlines()[-12:]), end="")
+
 CT = r"(\d{3,6})"
 COMMANDS = {
     rf"dns name-get ({MAC})": name_get,
@@ -647,6 +684,8 @@ COMMANDS = {
     r"proxmox host-pending": host_pending,
     r"proxmox host-upgrade": host_upgrade,
     r"proxmox opnsense (new|check|delete) (real|test)": opnsense,
+    r"proxmox start (update|backup)": behind,
+    r"proxmox ended (update|backup)": ended,
     rf"proxmox in-use ({IP})": in_use,
     r"sync ages": backup_ages,
 }

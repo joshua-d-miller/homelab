@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for infra-update, for tests only.
+echo "ran update"
+exit "${FAKE_EXIT:-0}"

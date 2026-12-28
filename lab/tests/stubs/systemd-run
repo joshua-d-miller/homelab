@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stand-in for systemd-run, for tests only: writes down what was asked, and refuses when told to.
+[ ! -e "$CTROOT/busy" ] || { echo "Unit was already loaded" >&2; exit 1; }
+printf '%s\n' "$@" > "$CTROOT/unit"
+while [ "$1" != sh ]; do shift; done
+exec "$@"

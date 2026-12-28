@@ -200,7 +200,7 @@ If you change a public file by hand, the next update shows your change and repla
 
 ## Backup and restore
 
-Every night at 1:30 the Proxmox host copies the private repo, its history and the encrypted state to a folder in your Syncthing container, set in `bootstrap/infra-backup.sh`. Logins are left out.
+Every night at 1:30, or with the job **Back up now**, the Proxmox host copies the private repo, its history and the encrypted state to a folder in your Syncthing container, set in `bootstrap/infra-backup.sh`. Logins are left out.
 
 The same script keeps the data of each container that has a recipe in `rebuild/`, encrypted with the state passphrase. **Rebuild from git** follows the recipe and puts the data back. While the real container exists it works on a copy, checks it, lists what the copy lacks, and deletes it. When the real one is gone, it builds that. The example rebuilds [dns-sync](../dns) with BIND. If you don't run that, remove it from `rebuild/recipes.json` and `bootstrap/infra-backup.sh`.
 
@@ -242,13 +242,11 @@ The page has no name until Nginx Proxy Manager is back, so use that command unti
 
 **The page itself** gets its code from the branch `main` of this repository. The top of **Home** says when a new version is out. **Update this page** shows what is new and every changed line, starts a copy of the new version to see that it works, and only then switches. **Go back to the version before** undoes it. Your settings, lists, guides and `local/` stay, and every version is kept in the page's own git history.
 
-The page can't change what runs as root: the helper on the Proxmox host, the backup, and the container's setup. When a version changes those, the page says so, and you run this on the Proxmox host:
+The page can't change what runs as root: the helper on the Proxmox host, the backup, and the container's setup. When a version changes those, the same button asks the host to run `infra-update`. The host always installs the newest version of this repository, whatever the page says, and there is no undo. You can also run it yourself in the Proxmox shell.
 
-```sh
-infra-update
-```
+That means whoever can write to the branch `main` can run code on your Proxmox host once you press the button. Protect that GitHub account with two-factor sign-in.
 
-To follow your own fork, add `"code": {"repo": "https://github.com/you/homelab"}` to the settings, and `CODE=you/homelab` before `infra-update`.
+To follow your own fork, add `"code": {"repo": "https://github.com/you/homelab"}` to the settings. The page then refuses to start that kind of update. Run `CODE=you/homelab infra-update` on the host yourself.
 
 An app in another container updates in its own way. To add one that brought an `update` command, add its container name to `APPS` in `app/updates.py`.
 

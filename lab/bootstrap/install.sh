@@ -198,7 +198,11 @@ install -d /usr/local/lib/lab
 install -m 755 "$HERE/rebuild/opnsense.py" /usr/local/lib/lab/opnsense.py
 [ ! -d "$HERE/local" ] && [ -e /usr/local/lib/lab/opnsense.json ] ||
     install -m 600 "$HERE/rebuild/opnsense.json" /usr/local/lib/lab/opnsense.json
-KEY="$(pct exec "$CTID" -- cat /var/lib/lab/ssh/id_ed25519.pub)"
+# One key and nothing else. The page can write that file, and a second line in it would be a login
+# without the limits below.
+KEY="$(pct exec "$CTID" -- cat /var/lib/lab/ssh/id_ed25519.pub |
+    awk '$1 == "ssh-ed25519" && $2 ~ /^[A-Za-z0-9+\/=]+$/ && !n++ {print $1, $2}')"
+[ -n "$KEY" ] || die "infra has no SSH key of its own"
 KEYS=/root/.ssh/authorized_keys
 mkdir -p /root/.ssh
 touch "$KEYS"

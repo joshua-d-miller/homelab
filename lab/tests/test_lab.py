@@ -703,6 +703,9 @@ class Helper(unittest.TestCase):
             "proxmox in-use $(id)",
             "homepage tiles a b",
             "homekit add zzzz",
+            "proxmox start update main",
+            "proxmox start reboot",
+            "proxmox ended ../x",
         ):
             self.ask(c, fails=True)
         self.ask("proxmox upgrade 106", fails=True)
@@ -756,6 +759,31 @@ class Helper(unittest.TestCase):
             "app 101 ../x",
         ):
             self.ask("proxmox " + c, fails=True)
+
+    def test_starts_an_update_or_a_backup_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as logs, mock.patch.dict(os.environ, LAB_LOGS=logs):
+            self.assertEqual(self.ask("proxmox ended update"), "")
+            self.ask("proxmox start update")
+            self.assertEqual(self.ask("proxmox ended update"), "ran update\nexit 0\n")
+            asked = (TMP / "ct/unit").read_text().splitlines()
+            self.assertIn("--unit=lab-update", asked)
+            self.assertIn("--setenv=CTID=106", asked)
+            with mock.patch.dict(os.environ, FAKE_EXIT="1"):
+                self.ask("proxmox start backup")
+            self.assertEqual(self.ask("proxmox ended backup"), "ran backup\nexit 1\n")
+            (TMP / "ct/busy").touch()
+            self.ask("proxmox start update", fails=True)
+
+    def test_only_one_key_gets_into_the_host(self):
+        line = next(
+            l.strip().removesuffix(')"')
+            for l in (HERE.parent / "bootstrap/install.sh").read_text().splitlines()
+            if "awk '$1 == \"ssh-ed25519" in l
+        )
+        key = "ssh-ed25519 AAAAC3Nz+/abc="
+        for text in (f"{key} lab@infra\n", f"{key}\nssh-ed25519 BBBB evil\n", f"x\n{key}\n"):
+            r = subprocess.run(["bash", "-c", line], input=text, text=True, capture_output=True)
+            self.assertEqual(r.stdout, key + "\n")
 
     def test_names(self):
         self.ask("dns name-set", "02:00:00:00:00:02 = B | Two\n")
@@ -1177,13 +1205,35 @@ class Upgrade(unittest.TestCase):
         self.assertRaisesRegex(clients.ApiError, "Preview it again", plan.steps[1].do)
         (lab / "remote/lab-remote").write_text("#!/bin/sh\n")
         self.save(self.public, "The part that runs as root")
-        self.assertRaisesRegex(jobs.Stop, "infra-update", upgrade.update, self.ctx, {})
+        self.assertRaisesRegex(jobs.Stop, "infra-update", upgrade.update, self.ctx, {})  # a fork
         self.assertTrue(upgrade.row(self.ctx)["root"])
         (lab / "app/link.py").symlink_to("/etc/passwd")
         self.save(self.public, "A link")
         self.assertRaisesRegex(clients.ApiError, "not a normal file", upgrade.update, self.ctx, {})
         with mock.patch.dict(upgrade._news):
             self.assertIn("not a normal file", upgrade.news(self.ctx, now=True)["error"])
+
+    def test_the_host_installs_what_runs_as_root(self):
+        (self.public / "lab/remote/lab-remote").write_text("#!/bin/sh\n")
+        self.save(self.public, "The part that runs as root")
+        self.ctx.settings.pop("code")
+        source = {**upgrade.SOURCE, "repo": str(self.public)}
+        run = self.ctx.remote.run
+        with mock.patch.object(upgrade, "SOURCE", source):
+            run.side_effect = clients.ApiError("that command is not allowed")  # an older host
+            self.assertRaisesRegex(jobs.Stop, "infra-update", upgrade.update, self.ctx, {})
+            run.side_effect, run.return_value = None, "no space left\nexit 1\n"
+            plan = upgrade.update(self.ctx, {})
+        self.addCleanup(plan.discard)
+        self.assertIn("no space left", plan.warning)
+        before = (self.root / "remote/lab-remote").read_bytes()
+        plan.steps[1].do()
+        run.assert_called_with("proxmox", "start update")
+        self.assertEqual((self.root / "remote/lab-remote").read_bytes(), before)
+        # the page waits for this step by its name
+        self.assertIn(f"'{upgrade.BY_HOST}'", (HERE.parent / "app/static/lab.js").read_text())
+        run.return_value = "fine\nexit 0\n"
+        self.assertEqual(upgrade.back_up(self.ctx, {}).warning, "")
 
     def test_a_version_that_does_not_start_changes_nothing(self):
         upgrade.try_out(self.root)

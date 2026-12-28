@@ -72,7 +72,7 @@ def firewall(ctx):
     if not data.exists():
         raise Stop(
             "There is no copy of OPNsense's settings yet. It is made every night at 1:30. To "
-            "make one now, run infra-backup on the Proxmox host"
+            "make one now, run the job Back up now"
         )
     room = containers.Room(ctx, 2048)
     here = {g["vmid"]: g.get("name") for g in room.guests}
@@ -135,7 +135,7 @@ def rebuild(ctx, v):
     if not kept and not recipe.get("starts_empty"):
         raise Stop(
             f"There is no backup of {name}'s data yet. It is made every night at 1:30. To make "
-            "one now, run infra-backup on the Proxmox host"
+            "one now, run the job Back up now"
         )
     saved = (
         datetime.datetime.fromtimestamp(data.stat().st_mtime) if kept else datetime.datetime.now()
@@ -247,8 +247,8 @@ def rebuild(ctx, v):
             "time."
             if not kept
             else (
-                "Its data has not been backed up for more than two days. Check infra-backup on "
-                "the Proxmox host."
+                "Its data has not been backed up for more than two days. The job Back up "
+                "now makes a new copy and says what goes wrong."
                 if old
                 else ""
             )

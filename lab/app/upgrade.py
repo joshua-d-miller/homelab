@@ -25,7 +25,7 @@ from clients import ApiError
 from jobkit import Job, Plan, Step, Stop
 
 SOURCE = {"repo": "https://github.com/joshua-d-miller/homelab", "branch": "main", "folder": "lab"}
-TITLE = "Update this page"
+TITLE, BY_HOST = "Update this page", "Let Proxmox install it"
 # These run as root, on the Proxmox host or in the container. The page can't change
 # them, and shouldn't be able to.
 ROOTS = ("bootstrap/*", "remote/*", "rebuild/opnsense.py", "*/versions.tf")
@@ -276,18 +276,25 @@ def staged(ctx, change):
 ### ---------- ###
 ### | update | ###
 ### ---------- ###
-# Job: updates this page's own code. Refuses when parts that run as root
-# changed: infra-update does those.
+# Job: updates this page's own code. When parts that run as root changed,
+# the Proxmox host does it, with infra-update.
 def update(ctx, v):
     repo, folder, kind, keep, new, now, differ, gone = compare(ctx)
     if not differ and not gone:
         raise Stop("This page already runs the newest version")
     roots = sorted(p for p in differ | gone if matches(p, ROOTS))
+    by_hand = (
+        "This version also changes parts that run as root, and the page may not touch those. "
+        "In the Proxmox shell, run: infra-update"
+    )
+    if roots and ctx.settings.get("code"):
+        raise Stop(by_hand)  # the host would install the original, not this other version
+    failed = ""
     if roots:
-        raise Stop(
-            "This version also changes parts that run as root, and the page may not touch "
-            "those. In the Proxmox shell, run: infra-update"
-        )
+        try:
+            failed = trouble(ctx, "update")
+        except ApiError as e:
+            raise Stop(f"{by_hand}. ({e})") from None
     have = version(repo, folder, keep, now)
     news = (
         git(
@@ -323,6 +330,24 @@ def update(ctx, v):
         write(ctx.root, repo, new, differ, gone)
         return f"{len(names)} file{'s' * (len(names) != 1)}"
 
+    if roots:
+        return Plan(
+            [
+                *news,
+                f"Change {len(names)} file{'s' * (len(names) != 1)}, also what runs as root. Your "
+                "settings, lists, guides and additions stay",
+            ],
+            [
+                Step("Try the new version on a copy", check),
+                Step(BY_HOST, lambda: ctx.remote.run("proxmox", "start update") and None),
+            ],
+            detail=diff,
+            discard=lambda: shutil.rmtree(work, ignore_errors=True),
+            warning="Proxmox installs this one, and there is no undo. " + failed,
+            after="Proxmox is installing it. In a few minutes this page stops for a moment, and "
+            "you sign in again. If Home still offers this version after fifteen minutes, press "
+            "Update this page again: it says what went wrong.",
+        )
     return Plan(
         [
             *news,
@@ -344,6 +369,31 @@ def update(ctx, v):
         ),
         after="The page restarts and opens again by itself. You may have to sign in. If "
         "something is wrong, run 'Go back to the version before'.",
+    )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | trouble | ###
+### ----------- ###
+# How the last update or backup on the Proxmox host went wrong, or "".
+def trouble(ctx, what):
+    said = ctx.remote.run("proxmox", f"ended {what}").strip()
+    if not said or said.endswith("exit 0"):
+        return ""
+    return f"The last one did not finish, or is still busy. It said: {said[-500:]}"
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | back_up | ###
+### ----------- ###
+# Job: runs the nightly backup now.
+def back_up(ctx, v):
+    return Plan(
+        ["Run the nightly backup of this page and its containers' data now"],
+        [Step("Start it", lambda: ctx.remote.run("proxmox", "start backup") and None)],
+        warning=trouble(ctx, "backup"),
+        after="It takes a few minutes. Backups on Home shows the new time up to ten minutes "
+        "later. If it doesn't, open this job again: it says what went wrong.",
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -435,5 +485,12 @@ JOBS = [
         "This page",
         "Undoes this page's last update.",
         go_back,
+    ),
+    Job(
+        "back-up",
+        "Back up now",
+        "This page",
+        "Runs the nightly backup right away.",
+        back_up,
     ),
 ]

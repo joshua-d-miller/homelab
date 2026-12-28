@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for infra-backup, for tests only.
+echo "ran backup"
+exit "${FAKE_EXIT:-0}"

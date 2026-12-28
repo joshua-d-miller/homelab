@@ -256,6 +256,7 @@ const JOB_ICONS = {
   describe: 'network',
   'set-up-page': 'layout-dashboard',
   'phone-alerts': 'triangle-alert',
+  'back-up': 'database-backup',
   'update-container': 'refresh-cw',
   'create-container': 'box',
   'delete-container': 'trash-2',
@@ -932,13 +933,12 @@ async function showPage(ask) {
             'div',
             { className: 'callout' },
             el('b', {}, 'A new version of this page is out'),
-            v.root || !job
-              ? el('span', {}, 'It also changes parts the page may not touch. In the Proxmox shell, run: infra-update')
-              : el(
-                  'div',
-                  { className: 'row' },
-                  el('button', { type: 'button', onclick: () => openJob(job, {}, '', true) }, 'Update this page')
-                )
+            v.root ? el('span', {}, 'It changes parts that run as root, so Proxmox installs it.') : '',
+            el(
+              'div',
+              { className: 'row' },
+              el('button', { type: 'button', onclick: () => openJob(job, {}, '', true) }, 'Update this page')
+            )
           )
   );
 }
@@ -1406,7 +1406,8 @@ async function watch(id) {
     }
     if (mine !== watching) return;
     if (r) showRun(r);
-    if (r && r.state === 'done' && ['update-page', 'go-back'].includes(r.job)) return restart();
+    const later = r && r.steps.some(s => s.label === 'Let Proxmox install it');
+    if (r && r.state === 'done' && !later && ['update-page', 'go-back'].includes(r.job)) return restart();
     if (r && !['running', 'undoing'].includes(r.state)) break;
     if (misses > 800) {
       show('Lost contact', el('p', {}, 'The job may still be running. Reload the page to see it.'), closer());
