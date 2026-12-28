@@ -113,8 +113,8 @@ class Code:
         os.replace(f.name, path)
 
     # Plan with the edited files, then put them back. expect: {address:
-    # action}; None accepts anything.
-    def plan(self, part, edits=None, expect=None):
+    # action}; None accepts anything. only: look at this address and nothing else.
+    def plan(self, part, edits=None, expect=None, only=None):
         edits = edits or {}
         before = {f: self.maybe(f) for f in edits}
         (self.state / "plans").mkdir(mode=0o700, exist_ok=True)
@@ -123,7 +123,8 @@ class Code:
         try:
             for f, data in edits.items():
                 self.write(f, data)
-            self.tofu(part, "plan", "-input=false", "-no-color", f"-out={file}")
+            target = [f"-target={only}"] if only else []
+            self.tofu(part, "plan", "-input=false", "-no-color", f"-out={file}", *target)
             shown = json.loads(self.tofu(part, "show", "-json", file).stdout)
             text = self.tofu(part, "show", "-no-color", file).stdout
         except BaseException:

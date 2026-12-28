@@ -41,9 +41,13 @@ PATH="$TMP/bin:$PATH"
 # One that exists keeps its address.
 [ -n "${ADDRESS:-}" ] ||
     ADDRESS="$(pct config "$CTID" 2>/dev/null | sed -nE 's/^net0:.*[ ,]ip=([0-9.]+\/[0-9]+).*/\1/p')"
-ADDRESS="${ADDRESS:-10.0.10.21/24}"
-GATEWAY="${GATEWAY:-10.0.10.1}"
 RESTORE="${RESTORE:-}"
+# What it had when the backup was made.
+had() { [ -z "$RESTORE" ] || tar -xzOf "$RESTORE" address 2>/dev/null | sed -nE "s/^$1=([0-9.\/]+)$/\1/p"; }
+ADDRESS="${ADDRESS:-$(had ADDRESS || true)}"
+ADDRESS="${ADDRESS:-10.0.10.21/24}"
+GATEWAY="${GATEWAY:-$(had GATEWAY || true)}"
+GATEWAY="${GATEWAY:-10.0.10.1}"
 IP="${ADDRESS%/*}"
 REPO=/opt/homelab-private
 
@@ -133,7 +137,7 @@ if ! pct exec "$CTID" -- test -d "$REPO/.git"; then
             cp -r state runs /var/lib/lab/
             [ ! -e data ] || cp -rp data /var/lib/lab/
             [ ! -e status.json ] || cp status.json /var/lib/lab/
-            rm -rf restore.tgz homelab-private.bundle state runs data rebuild status.json'
+            rm -rf restore.tgz homelab-private.bundle state runs data rebuild status.json address'
     else
         tar -C "$HERE" --exclude=.git --exclude=.terraform --exclude='*.tfstate*' -cf "$TMP/repo.tar" .
         pct push "$CTID" "$TMP/repo.tar" /root/repo.tar

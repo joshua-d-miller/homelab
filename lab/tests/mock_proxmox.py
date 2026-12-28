@@ -99,7 +99,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def reply(self, data, code=200):
         out = json.dumps({"data": data}).encode()
-        self.send_response(code)
+        # Proxmox puts its reason in the first line of the answer
+        self.send_response(code, "Configuration file does not exist" if code == 500 else None)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out)))
         self.end_headers()

@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+#
+#   everything.sh
+#
+#   Version:   1.0.0
+#   Author:    Joshua Miller
+#   Created:   2026-12-28
+#   Updated:   2026-12-28
+#
+#   Purpose:   Brings the whole network back on a new, empty Proxmox host:
+#              OPNsense, the containers that were copied whole, the page, and
+#              then everything the page can build and check itself.
+#
+#   Runs as:   root, on the new Proxmox host, in the InfraBackup folder that
+#              came out of the offsite backup.
+#
+#   Usage:     tar -xzf infra-backup.tgz && rebuild/everything.sh
+#              CTID=106 SYNCTHING_CTID=204 STORAGE=local-lvm can be changed.
+#
+#   Returns:   0 on success. Non-zero with the reason if a part fails. Run it
+#              again after you fixed that: what is there already is left alone.
+#
+#   Known limitations
+#     - Home Assistant comes back from its own backup, by hand.
+#
+#   CHANGELOG
+#   | Version | Date       | Author        | Description                     |
+#   |---------|------------|---------------|---------------------------------|
+#   | 1.0.0   | 2026-12-28 | Joshua Miller | First version.                  |
+#
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+set -euo pipefail
+
+CTID="${CTID:-106}"
+SYNCTHING_CTID="${SYNCTHING_CTID:-204}"
+STORAGE="${STORAGE:-local-lvm}"
+DEST=/srv/syncthing/InfraBackup
+cd "$(dirname "$(readlink -f "$0")")/.."
+LEFT=()
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# MESSAGES
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+
+### ------- ###
+### | die | ###
+### ------- ###
+# Prints an error and stops.
+die() { printf '%s\n' "$*" >&2; exit 1; }
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | step | ###
+### -------- ###
+# Prints the title of the next step.
+step() { printf '\n== %s\n' "$1"; }
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# THE FIREWALL
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+
+command -v pct >/dev/null || die "Run this on the Proxmox host."
+[ -e homelab-private.bundle ] || die "First unpack infra-backup.tgz here: tar -xzf infra-backup.tgz"
+FIREWALL="$(python3 -Ic 'import json; print(json.load(open("rebuild/opnsense.json"))["id"])')"
+if qm status "$FIREWALL" >/dev/null 2>&1; then
+    step "OPNsense is there already"
+else
+    step "OPNsense"
+    rebuild/opnsense.py rebuild real
+fi
+step "Waiting for the internet"
+for _ in $(seq 60); do
+    getent hosts github.com >/dev/null && break
+    sleep 5
+done
+getent hosts github.com >/dev/null ||
+    die "There is no internet yet. Restart the modem, then run this again."
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# THE CONTAINERS THAT WERE COPIED WHOLE
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+
+for file in images/*.tar; do
+    [ -e "$file" ] || break
+    name="$(basename "$file" .tar)"
+    ct="${name%%-*}"
+    if pct status "$ct" >/dev/null 2>&1; then
+        echo "$name is there already"
+        continue
+    fi
+    step "$name"
+    if ! pct restore "$ct" "$PWD/$file" --storage "$STORAGE" >/dev/null; then
+        LEFT+=("$name was not restored")
+        continue
+    fi
+    # A radio or USB stick can have another name on a new server.
+    pct start "$ct" || LEFT+=("$name is back but does not start. See: pct start $ct --debug")
+done
+
+# The page reads what is too big for its own backup from there, and so does the next backup.
+if pct status "$SYNCTHING_CTID" 2>/dev/null | grep running >/dev/null; then
+    step "Putting this backup back in $SYNCTHING_CTID"
+    pct exec "$SYNCTHING_CTID" -- mkdir -p "$DEST"
+    tar -cf - --exclude=./homelab-private . |
+        pct exec "$SYNCTHING_CTID" -- tar -C "$DEST" --no-same-owner --skip-old-files -xf -
+fi
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# THE PAGE, AND WHAT IT BUILDS
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+
+if pct status "$CTID" >/dev/null 2>&1; then
+    step "The page is there already"
+else
+    step "The page"
+    command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq git >/dev/null; }
+    rm -rf homelab-private
+    git clone -q homelab-private.bundle homelab-private
+    CTID="$CTID" RESTORE="$PWD/infra-backup.tgz" homelab-private/bootstrap/install.sh
+fi
+step "Everything else, from the code"
+# Twice: the first brings the containers back, the proxy too. Only then can the page reach the rest.
+for _ in 1 2; do pct exec "$CTID" -- lab job match-all || true; done
+
+step "Done"
+printf 'Still to do: %s\n' "${LEFT[@]}" \
+    "Home Assistant, from its own backup" \
+    "the other folders of Syncthing, from the offsite backup" \
+    "a last look: pct exec $CTID -- lab check"
+[ "${#LEFT[@]}" = 0 ]

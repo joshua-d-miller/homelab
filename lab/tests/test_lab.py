@@ -562,7 +562,7 @@ class Containers(unittest.TestCase):
         )
         ctx.proxmox.get = lambda path: answers.get(path, {})
         ctx.remote.run = run
-        ctx.code.plan.side_effect = lambda part, edits, expect: mock.Mock(
+        ctx.code.plan.side_effect = lambda part, edits, expect=None, only=None: mock.Mock(
             text="", apply=lambda: files.update(edits), undo=None, expect=expect
         )
         kept = TMP / "state/data/dns.tgz.enc"
@@ -599,14 +599,17 @@ class Containers(unittest.TestCase):
 
     def test_a_missing_container_is_built_for_real(self):
         plan, _, asked, left, plans = self.rebuild(
-            gone=True, code={"photos": {"id": 209, "node": "old"}}
+            gone=True,
+            code={
+                "photos": {"id": 209, "node": "old"},
+            },
         )
         self.assertEqual({c["node"] for c in left.values()}, {"pve"})  # the host's name now
         self.assertEqual((left["dns"]["id"], left["dns"]["address"]), (104, self.address + "/24"))
         self.assertIn("recipe 104 start real", asked)
-        self.assertEqual(
-            plans[0].args[2], {containers.address(n): "create" for n in ("dns", "photos")}
-        )
+        # the other one that is gone waits for its own turn, or it would come back empty
+        address = containers.address("dns")
+        self.assertEqual(plans[0].args[2:], ({address: "create"}, address))
 
     def test_two_hosts(self):
         guests = [{"vmid": 209, "name": "app", "type": "lxc", "node": "two"}]

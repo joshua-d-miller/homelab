@@ -190,6 +190,9 @@ pct exec "$CTID" -- flock -w 1200 /var/lib/lab/lock bash -c '
     cp -r /var/lib/lab/state /var/lib/lab/runs /opt/homelab-private/rebuild "$d/"
     [ ! -e /var/lib/lab/data ] || cp -rp /var/lib/lab/data "$d/"
     [ ! -e /var/lib/lab/status.json ] || cp /var/lib/lab/status.json "$d/"
+    # So a rebuilt page gets the same address.
+    ip -4 -o addr show dev eth0 | awk "{print \"ADDRESS=\" \$4; exit}" > "$d/address"
+    ip -4 route show default | awk "{print \"GATEWAY=\" \$3; exit}" >> "$d/address"
     tar -C "$d" -czf /root/infra-backup.tgz $(ls "$d")'
 pct pull "$CTID" /root/infra-backup.tgz "$TMP/infra-backup.tgz"
 pct exec "$CTID" -- rm /root/infra-backup.tgz
@@ -215,6 +218,57 @@ if IMAGE="$(CTID="$CTID" /usr/local/lib/lab/opnsense.py image)"; then
 else
     failed "OPNsense's image was not added to the backup."
 fi
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# WHOLE CONTAINERS
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+
+### --------- ###
+### | image | ###
+### --------- ###
+# Keeps one whole container in the Syncthing one, so it comes back on another
+# server just as it was: host, container ID, name, bytes in use. Not packed,
+# because Restic then only stores what changed since the week before.
+image() {
+    local host="$1" ct="$2" file="$DEST/images/$2-$3.tar" used="$4"
+    pct exec "$SYNCTHING_CTID" -- sh -c '
+        umask 077; mkdir -p "${1%/*}"; rm -f "$1.new"
+        [ -z "$(find "$1" -mtime -6 2>/dev/null)" ]' image "$file" </dev/null || return 0
+    pct exec "$SYNCTHING_CTID" -- sh -c '
+        [ "$(df --output=avail -B1 "${1%/*}" | tail -n 1)" -gt "$(($2 + 2147483648))" ]' \
+        image "$file" "$used" </dev/null ||
+        { failed "There is no room for a whole copy of $3 ($ct). Give the Syncthing container a bigger disk."; return 0; }
+    # What Syncthing holds is offsite already, and this copy is in there too.
+    on-host "$host" vzdump "$ct" --stdout 1 --mode snapshot --compress 0 \
+        --exclude-path /srv/syncthing </dev/null 2>"$TMP/vzdump" |
+        pct exec "$SYNCTHING_CTID" -- sh -c '
+            umask 077
+            cat > "$1.new" && tar -tf "$1.new" ./etc/vzdump/pct.conf >/dev/null &&
+                mv "$1.new" "$1"' image "$file" || {
+        pct exec "$SYNCTHING_CTID" -- rm -f "$file.new" </dev/null
+        failed "$3 ($ct) was not copied whole. $(grep -m1 -i error "$TMP/vzdump" || true)"
+    }
+}
+
+# Containers with a recipe are built again from it. The rest is copied once a week.
+RECIPES="$(pct exec "$CTID" -- python3 -Ic 'import json, pathlib
+for d in ("rebuild", "local"):
+    f = pathlib.Path("/opt/homelab-private", d, "recipes.json")
+    if f.exists():
+        print(*(r["id"] for r in json.loads(f.read_text()).values()))')"
+pvesh get /cluster/resources --type vm --output-format json > "$TMP/guests"
+# These hold keys and logins, so no other device gets them if this folder is shared.
+pct exec "$SYNCTHING_CTID" -- sh -c '
+    grep -qsx /images "$1/.stignore" || echo /images >> "$1/.stignore"' ignore "$DEST"
+python3 -Ic 'import json, sys
+skip = {int(n) for n in sys.argv[2:]}
+for g in json.load(open(sys.argv[1])):
+    if g["type"] == "lxc" and g["status"] == "running" and g["vmid"] not in skip:
+        print(g["node"], g["vmid"], g["name"], int(g.get("disk", 0)))' \
+    "$TMP/guests" "$CTID" $RECIPES > "$TMP/whole"
+while read -r host ct name used; do
+    image "$host" "$ct" "$name" "$used"
+done < "$TMP/whole"
 
 pct exec "$CTID" -- runuser -u lab -- tee /var/lib/lab/backup.txt < "$TMP/failed" >/dev/null
 exit "$FAILED"

@@ -166,13 +166,12 @@ def rebuild(ctx, v):
     else:
         number, address = room.number(), room.address()
     row = room.row(number, address, recipe["cores"], recipe["memory_mb"], recipe["disk_gb"])
-    # Others the code knows but Proxmox lost come back empty, or OpenTofu would
-    # refuse to do only this one.
-    lost = [n for n, c in code.items() if n != new and c["id"] not in here]
+    # Only this one: on a new host the others are gone too, and wait for their own turn.
     tf = ctx.code.plan(
         "proxmox",
         {containers.FILE: {**code, new: row}},
-        {containers.address(n): "create" for n in (new, *lost)},
+        {containers.address(new): "create"},
+        containers.address(new),
     )
     ask = lambda what, stdin="", timeout=600: ctx.remote.run(
         "proxmox", what, stdin, timeout=timeout
@@ -187,14 +186,13 @@ def rebuild(ctx, v):
             else "" if real else ". Nothing else is on the real one"
         )
 
+    # Also after a rebuild that failed: half a container would look as if it were back.
     def remove():
         left = {k: c for k, c in ctx.code.read(containers.FILE).items() if k != new}
-        ctx.code.plan(
-            "proxmox", {containers.FILE: left}, {containers.address(new): "delete"}
-        ).apply()
+        ctx.code.plan("proxmox", {containers.FILE: left}, only=containers.address(new)).apply()
 
     steps = [
-        Step("Create it", tf.apply, tf.undo),
+        Step("Create it", tf.apply, remove),
         Step(
             "Install Debian's updates", lambda: ask(f"setup-debian {number}", timeout=1800) and None
         ),
@@ -230,8 +228,6 @@ def rebuild(ctx, v):
         ),
         f"Put back its data from {saved:%A %-d %B, %H:%M}" if kept else "Start it empty",
     ]
-    if lost:
-        lines.append("Also create again, but empty: " + ", ".join(lost))
     if not real:
         steps.append(Step("Delete the copy", remove))
         lines += [
