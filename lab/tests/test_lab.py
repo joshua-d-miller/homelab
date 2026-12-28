@@ -557,7 +557,7 @@ class Containers(unittest.TestCase):
             settings=SETTINGS,
             state=TMP / "state",
             fresh=lambda s: good()["opnsense"],
-            code=mock.Mock(read=lambda f: copy.deepcopy(files[f])),
+            code=mock.Mock(read=lambda f: copy.deepcopy(files[f]), write=files.__setitem__),
         )
         ctx.proxmox.get = lambda path: answers.get(path, {})
         ctx.remote.run = run
@@ -597,7 +597,10 @@ class Containers(unittest.TestCase):
         self.assertIn("more than two days", self.rebuild(age=3 * 86400)[0].warning)
 
     def test_a_missing_container_is_built_for_real(self):
-        plan, _, asked, left, plans = self.rebuild(gone=True, code={"photos": {"id": 209}})
+        plan, _, asked, left, plans = self.rebuild(
+            gone=True, code={"photos": {"id": 209, "node": "old"}}
+        )
+        self.assertEqual({c["node"] for c in left.values()}, {"pve"})  # the host's name now
         self.assertEqual((left["dns"]["id"], left["dns"]["address"]), (104, self.address + "/24"))
         self.assertIn("recipe 104 start real", asked)
         self.assertEqual(

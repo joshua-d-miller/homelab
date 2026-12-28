@@ -162,6 +162,7 @@ def rebuild(ctx, v):
         number, address = recipe["id"], recipe["address"]
     else:
         number, address = room.number(), room.address()
+    containers.same_host(ctx)
     code = ctx.code.read(containers.FILE)
     row = room.row(number, address, recipe["cores"], recipe["memory_mb"], recipe["disk_gb"])
     # Others the code knows but Proxmox lost come back empty, or OpenTofu would

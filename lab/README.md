@@ -226,7 +226,7 @@ pct exec <infra ID> -- lab job rebuild-container container=dns
 
 Restore the containers without a recipe from their Proxmox backups.
 
-The page has no name until Nginx Proxy Manager is back, so use that command until then. `infra` needs neither: while Proxmox doesn't answer by its name, `infra` goes straight to `proxmox_host` in `config/settings.json`, port 8006, and checks its certificate. The installer picks the address that certificate is good for: the IP, or another name in it, tied to the IP in infra's `/etc/hosts`. After you change Proxmox's certificate, run the installer again. Once the name works again, it uses that. If the new host has another IP, change `proxmox_host` and the name first.
+The page has no name until Nginx Proxy Manager is back, so use that command until then. `infra` needs neither: while Proxmox doesn't answer by its name, `infra` goes straight to `proxmox_host` in `config/settings.json`, port 8006, and checks its certificate. The installer picks the address that certificate is good for: the IP, or another name in it, tied to the IP in infra's `/etc/hosts`. After you change Proxmox's certificate, run the installer again. Once the name works again, it uses that. The new host can have any name: the containers built from code follow it. If the new host has another IP, change `proxmox_host` and the name first.
 
 ## Updates
 
