@@ -8,6 +8,7 @@
 ./proxmox/settings.tf
 ./*/.terraform.lock.hcl
 ./dashboards
+./homeassistant
 ./facts
 ./roadmap.json
 # From here on: written by hand, so a private copy may bring newer ones.

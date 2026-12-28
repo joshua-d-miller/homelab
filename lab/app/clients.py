@@ -311,6 +311,9 @@ class HomeAssistant:
     def get(self, path, raw=False):
         return request("Home Assistant", "GET", self.url + path, self.headers, raw=raw)
 
+    def call(self, method, path, body=None):
+        return request("Home Assistant", method, self.url + path, self.headers, body, 60)
+
     def service(self, name, data, timeout=60):
         return request(
             "Home Assistant", "POST", f"{self.url}/api/services/{name}", self.headers, data, timeout

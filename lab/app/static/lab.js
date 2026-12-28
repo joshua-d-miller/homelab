@@ -255,6 +255,7 @@ const JOB_ICONS = {
   'match-code': 'git-compare',
   'match-all': 'git-compare',
   'copy-settings': 'file-text',
+  'change-bridge': 'house',
   describe: 'network',
   'set-up-page': 'layout-dashboard',
   'phone-alerts': 'triangle-alert',

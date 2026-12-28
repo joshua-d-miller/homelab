@@ -23,6 +23,8 @@ FOLDERS = {
     "opnsense": "OPNsense: names, addresses, networks, blocklists and the firewall",
     "proxmox": "Proxmox: containers, backup jobs and storage",
     "tailscale": "Tailscale: who can reach what",
+    "omada": "Omada: Wi-Fi, access points and switches",
+    "homeassistant": "Home Assistant: automations, Apple Home and Meross devices",
 }
 ABOUT = {
     "main.tf": "What to make, and which list each part is read from",
@@ -38,6 +40,13 @@ ABOUT = {
     "adopt-settings.tf": "The same as adopt.json, for settings.tf",
     "adopt.json": "What OpenTofu is taking over right now. Empty the rest of the time",
     "adopt-lists.json": "The same, for the named lists",
+    "wifi.json": "The Wi-Fi networks, without their passwords",
+    "devices.json": "The access points and switches, and what each port does",
+    "automations.yaml": "The automations made in Home Assistant's editor",
+    "scripts.yaml": "The scripts made there",
+    "scenes.yaml": "The scenes made there",
+    "bridges.yaml": "What each HomeKit bridge shows in Apple Home",
+    "devices.yaml": "The room and name of each Meross device, by the end of its MAC address",
     "policy.hujson": "Tailscale's whole policy",
     ".terraform.lock.hcl": "The exact provider that was downloaded, so it can't change unnoticed",
 }
@@ -46,7 +55,7 @@ ABOUT = {
 ### --------- ###
 ### | files | ###
 ### --------- ###
-# Every OpenTofu file in git, and whether it is public code or local.
+# Every file that describes a system, and whether it is public code or local.
 def files(root):
     keep, out = upgrade.local(root), []
     for path in upgrade.git(root, "ls-files", "-z", "--", *FOLDERS).decode().split("\0")[:-1]:

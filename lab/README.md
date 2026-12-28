@@ -175,7 +175,7 @@ The page runs from a git repository on your own server, in `/opt/homelab-private
 | | Public | Local |
 |---|---|---|
 | What | The code: `app/`, `bootstrap/`, `remote/`, `rebuild/`, `tests/`, and every `.tf` file except `settings.tf` | What describes your home, and your own additions |
-| Which files | Everything that isn't local | The folder `local/`, and what `bootstrap/local.txt` lists: your settings, the `.json` lists OpenTofu reads, `settings.tf`, the Tailscale policy, dashboards, the roadmap, guides and recorded facts |
+| Which files | Everything that isn't local | The folder `local/`, and what `bootstrap/local.txt` lists: your settings, the `.json` lists OpenTofu reads, `settings.tf`, the Tailscale policy, dashboards, what Home Assistant has, the roadmap, guides and recorded facts |
 | Comes from | This repository on GitHub | You, and the jobs on the page |
 | An update | Replaces it | Never touches it |
 
@@ -193,6 +193,7 @@ If you change a public file by hand, the next update shows your change and repla
 | `rebuild/` | Recipes to make a container again from nothing. `dns.sh` is the example. `opnsense.py` rebuilds the firewall VM; put your own VM's number, address, bridges and MAC addresses in `opnsense.json` |
 | `app/` | The page (Python standard library and PyYAML, no framework), the jobs and the checks |
 | `config/` | Your settings |
+| `homeassistant/` | Automations, scripts, scenes, HomeKit bridges and Meross names, once you copy them |
 | `dashboards/`, `roadmap.json`, `guides.json` | What the tabs with those names show |
 | `remote/lab-remote` | The only commands the page may run on the Proxmox host |
 | `bootstrap/` | Installer, updater and backup. `local.txt` lists the files an update leaves alone |
@@ -246,12 +247,15 @@ The page has no name until Nginx Proxy Manager is back, so use that command unti
 
 ## Settings as code
 
-The code holds what you want, the backups hold what can't be written down. Two jobs keep them together:
+The code holds what you want, the backups hold what can't be written down. These jobs keep them together:
 
-- **Copy settings into the code** lets OpenTofu write `settings.tf` from what a system has now. From OPNsense: VLANs, DHCP ranges, DNS settings and forwards, outbound NAT and port forwards. From Proxmox: backup jobs and storage. It only goes in if OpenTofu then sees nothing to change. What it can't write down exactly is left out, and the job says why.
-- **Check everything against the code** finds what is missing or different in OPNsense, Proxmox, Tailscale and Omada, shows it, and puts it back. Run it after a restore, or when the nightly check says something differs.
+- **Copy settings into the code** lets OpenTofu write `settings.tf` from what a system has now. From OPNsense: VLANs, DHCP ranges, DNS settings and forwards, outbound NAT and port forwards. From Proxmox: backup jobs and storage. It only goes in if OpenTofu then sees nothing to change. From Home Assistant it copies the automations, scripts and scenes made in its editor, what each HomeKit bridge shows in Apple Home, and the names of the Meross devices, into `homeassistant/`. What it can't write down exactly is left out, and the job says why.
+- **Copy Omada into the code** does the same for the Wi-Fi networks, the access points and switches, and what each switch port does.
+- **Check everything against the code** finds what is missing or different in OPNsense, Proxmox, Tailscale, Home Assistant and Omada, shows it, and puts it back. Run it after a restore, or when the nightly check says something differs.
 
-To change one of these settings, change it in its own console and copy again, or edit `settings.tf` and run the check. The page never deletes anything that is in `settings.tf`. Delete it in its console, then copy again.
+To change one of these settings, change it in its own console and copy again, or edit `settings.tf` and run the check. The page never deletes anything that is in `settings.tf`. Delete it in its console, then copy again. Whatever is only in Home Assistant or Omada is left alone too. How many backups a backup job keeps can only be changed in Proxmox, because that right would also let the page delete backups.
+
+Three things can't be code: HomeKit setup codes and pairings, Wi-Fi passwords, and add-ons and integrations of Home Assistant. Those come back from the backups.
 
 ## A second Proxmox host
 

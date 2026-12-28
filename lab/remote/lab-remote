@@ -590,6 +590,15 @@ def add(last4):
     inside(HOMEKIT, "hk-provision", "add", last4, stdin=text)
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | labels | ###
+### ---------- ###
+# The name of each device in the homekit vault. The codes stay there.
+def labels():
+    vault = json.loads(inside(HOMEKIT, "cat", "/etc/homekit-provisioner/vault.json"))
+    print(json.dumps({k: d.get("label", k) for k, d in sorted(vault["devices"].items())}))
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### --------------- ###
 ### | backup_ages | ###
 ### --------------- ###
@@ -724,6 +733,7 @@ COMMANDS = {
     rf"dns name-get ({MAC})": name_get,
     r"dns name-set": name_set,
     rf"dns name-remove ({MAC})": lambda m: change_name(m, ""),
+    r"homekit labels": labels,
     r"homekit check": lambda: print(inside(HOMEKIT, "hk-provision", "sync", "--check", ok=(0, 1))),
     r"homekit pin": lambda: print(inside(HOMEKIT, "hk-provision", "pin")),
     r"homekit sync": lambda: print(inside(HOMEKIT, "hk-provision", "sync")),

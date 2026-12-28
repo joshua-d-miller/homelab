@@ -60,7 +60,7 @@ MODULES = {
         "House",
         "Home Assistant",
         ("Home Assistant",),
-        ("add-meross", "pin-meross", "rename-device"),
+        ("add-meross", "pin-meross", "rename-device", "change-bridge"),
         ("mdns", "bridges"),
         ("house",),
         ("smarthome", "dashboards", "house", "printer"),

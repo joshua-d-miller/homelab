@@ -24,7 +24,7 @@ from clients import ApiError
 from code_tools import reservation
 from jobkit import Field, Job, Plan, Step, Stop
 
-FILE = "omada/wifi.json"
+FILE, GEAR = "omada/wifi.json", "omada/devices.json"
 BANDS = {"2.4": 1, "5": 2, "6": 4}
 # name, Omada's version, protected frames
 SECURITY = {"wpa2": ("WPA2 only (older smart devices)", 2, 3), "wpa23": ("WPA2 and WPA3", 4, 2)}
@@ -272,7 +272,7 @@ def managed(ctx):
     code = ctx.code.read(FILE)
     if not code:
         raise Stop(
-            "The Wi-Fi is not in the code yet. Run 'Copy the Wi-Fi into the code' first. It "
+            "The Wi-Fi is not in the code yet. Run 'Copy Omada into the code' first. It "
             "changes nothing in Omada"
         )
     return code
@@ -285,11 +285,11 @@ def managed(ctx):
 def current(ctx, name):
     code, air = managed(ctx), Air(ctx)
     if name not in air.found:
-        raise Stop(f"Omada no longer has {name}. Run 'Copy the Wi-Fi into the code'")
+        raise Stop(f"Omada no longer has {name}. Run 'Copy Omada into the code'")
     if code.get(name) != air.rows()[name]:
         raise Stop(
-            f"{name} was changed outside this page. First choose which side is right: 'Copy the "
-            "Wi-Fi into the code' or 'Match Omada to the code'"
+            f"{name} was changed outside this page. First choose which side is right: 'Copy "
+            "Omada into the code' or 'Match Omada to the code'"
         )
     return code, air
 
@@ -561,20 +561,142 @@ def remove_wifi(ctx, v):
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | gear | ###
+### -------- ###
+# The access points and switches as the code keeps them: name, light, and
+# what each port does. Profiles go by name, because another controller gives
+# them other IDs.
+def gear(ctx, facts):
+    api, out = ctx.omada, {}
+    full = devices(api)
+    for d in facts["devices"]:
+        if d["type"] not in ("ap", "switch") or d["mac"] not in full:
+            continue
+        light = api.get(general(api, full[d["mac"]])).get("ledSetting")
+        out[d["mac"]] = {
+            "name": d["name"],
+            **({} if light is None else {"light": light}),
+            **(
+                {
+                    "ports": {
+                        str(p["port"]): {
+                            "name": p["name"],
+                            "on": p["on"],
+                            "profile": p["profile_name"],
+                        }
+                        for p in d["ports"]
+                    }
+                }
+                if "ports" in d
+                else {}
+            ),
+        }
+    return out
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | keep_gear | ###
+### ------------- ###
+# The step that saves a change to one device in the code, or to one of its
+# ports. None takes the device out. No step when it was never copied.
+def keep_gear(ctx, mac, new, port=None):
+    old = ctx.code.maybe(GEAR) or {}
+    if mac not in old:
+        return []
+    d = old[mac]
+    if new is None:
+        rows = {m: x for m, x in old.items() if m != mac}
+    elif port:
+        ports = d.get("ports", {})
+        rows = {
+            **old,
+            mac: {**d, "ports": {**ports, port: {**ports.get(port, {}), **new}}},
+        }
+    else:
+        rows = {**old, mac: {**d, **new}}
+    return [
+        Step(
+            "Save it in the code",
+            lambda: ctx.code.write(GEAR, rows),
+            lambda: ctx.code.write(GEAR, old),
+        )
+    ]
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------------- ###
+### | match_gear | ###
+### -------------- ###
+# The plans that put the devices back to what the code says, and notes about
+# what they can't do. Each goes through the job for one device or port, so
+# its rules count here too.
+def match_gear(ctx):
+    code = ctx.code.maybe(GEAR)
+    if not code:
+        return [], []
+    facts = ctx.fresh("omada")
+    ctx.facts = {**ctx.facts, "omada": facts}  # change_port looks up the profiles there
+    now, ids = gear(ctx, facts), {p["name"]: p["id"] for p in facts["profiles"]}
+    plans, notes = [], []
+
+    def go(name, job, v):
+        try:
+            plans.append(job(ctx, v))
+        except Stop as e:
+            notes.append(f"{name}: {e}")
+
+    for mac, want in code.items():
+        name, have = want["name"], now.get(mac)
+        if not have:
+            notes.append(f"{name} is gone from Omada. Add it again first")
+            continue
+        if (want["name"], want.get("light")) != (have["name"], have.get("light")):
+            light = want.get("light")
+            v = {"device": mac, "name": name, "light": "keep" if light is None else str(light)}
+            go(name, change_device, v)
+        live = {
+            str(p["port"]): p
+            for d in facts["devices"]
+            if d["mac"] == mac
+            for p in d.get("ports", [])
+        }
+        for n, p in want.get("ports", {}).items():
+            if n not in live or p == have["ports"][n]:
+                continue
+            same = p["profile"] == live[n]["profile_name"]
+            profile = live[n]["profile"] if same else ids.get(p["profile"])
+            if not profile:
+                notes.append(f"{name}, port {n}: Omada has no profile called {p['profile']}")
+                continue
+            v = {
+                "port": f"{mac} {n}",
+                "name": p["name"],
+                "profile": profile,
+                "on": "yes" if p["on"] else "no",
+            }
+            go(f"{name}, port {n}", change_port, v)
+    return plans, notes
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------- ###
 ### | copy_wifi | ###
 ### ------------- ###
-# Job: takes the Wi-Fi into the code. Changes nothing in Omada.
+# Job: takes the Wi-Fi, access points and switches into the code. Changes
+# nothing in Omada.
 def copy_wifi(ctx, v):
-    old = ctx.code.read(FILE)
+    old, facts, had = ctx.code.read(FILE), ctx.fresh("omada"), ctx.code.maybe(GEAR) or {}
     new = {
         n["name"]: {k: x for k, x in n.items() if k not in ("name", "group")}
-        for n in ctx.fresh("omada")["networks"]
+        for n in facts["networks"]
     }
+    unread = [d["name"] for d in facts["devices"] if d.get("ports_error")]
+    if unread:
+        raise Stop(f"Omada did not show the ports of {', '.join(unread)}, so nothing was copied")
+    has = gear(ctx, facts)
     if not new:
         raise Stop("Omada has no Wi-Fi networks")
-    if new == old:
-        raise Stop("The code already has every network as it is in Omada")
+    if new == old and has == had:
+        raise Stop("The code already has everything as it is in Omada")
     changes = (
         [f"New: {n}" for n in new if n not in old]
         + [f"Gone: {n}" for n in old if n not in new]
@@ -583,14 +705,24 @@ def copy_wifi(ctx, v):
             for n in new
             if n in old and new[n] != old[n]
         ]
+        + [f"New: {d['name']}" for m, d in has.items() if m not in had]
+        + [f"Gone: {d['name']}" for m, d in had.items() if m not in has]
+        + [f"Changed: {d['name']}" for m, d in has.items() if had.get(m, d) != d]
     )
     return Plan(
         [
-            f"Copy {len(new)} Wi-Fi networks from Omada into the code. Nothing in Omada changes, "
-            "and passwords are left out",
+            f"Copy {len(new)} Wi-Fi networks and {len(has)} devices from Omada into the code. "
+            "Nothing in Omada changes, and passwords are left out",
             *changes,
         ],
-        [keep(ctx, old, new)],
+        [
+            keep(ctx, old, new),
+            Step(
+                "Save the devices in the code",
+                lambda: ctx.code.write(GEAR, has),
+                lambda: ctx.code.write(GEAR, had),
+            ),
+        ],
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -607,10 +739,13 @@ def match_wifi(ctx, v):
         f"{n} is gone from Omada. The code doesn't hold passwords, so add it again by hand"
         for n in missing
     ] + [f"{n} is new in Omada. This job leaves it alone" for n in extra]
-    if not wrong:
+    plans, more = match_gear(ctx)
+    notes += more
+    if not wrong and not plans:
         raise Stop(". ".join(notes) or "Omada already matches the code")
     new = {**now, **{n: code[n] for n in wrong}}
-    guard(ctx, now, new)
+    if wrong:
+        guard(ctx, now, new)
     lines = [
         x
         for n in wrong
@@ -621,13 +756,14 @@ def match_wifi(ctx, v):
         )
     ]
     return Plan(
-        lines + notes,
+        lines + [x for p in plans for x in p.lines] + notes,
         [
             *(send(air, n, now[n], code[n], n) for n in wrong),
-            took(ctx, {n: code[n] for n in wrong}),
+            *[took(ctx, {n: code[n] for n in wrong})] * bool(wrong),
+            *(s for p in plans for s in p.steps),
         ],
-        confirm=STILL,
-        warning="Devices on these networks drop off for a moment.",
+        confirm=STILL if wrong or any(p.confirm for p in plans) else "",
+        warning="Devices on these networks and ports drop off for a moment.",
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -936,7 +1072,12 @@ def change_device(ctx, v):
                 "Change it in Omada",
                 lambda: configure(ctx.omada, d, new),
                 lambda: configure(ctx.omada, d, old),
-            )
+            ),
+            *keep_gear(
+                ctx,
+                d["mac"],
+                {k: new[s] for k, s in (("name", "name"), ("light", "ledSetting")) if s in new},
+            ),
         ],
     )
 
@@ -984,7 +1125,8 @@ def remove_device(ctx, v):
         Step(
             "Remove it from Omada and reset it",
             lambda: api.call("POST", f"{api.site}/devices/{d['mac']}/forget", {"reset": True}),
-        )
+        ),
+        *keep_gear(ctx, d["mac"], None),
     ]
     lines, ip, tf = (
         [f"Remove {d['name']} from Omada and reset it to factory settings"],
@@ -1112,7 +1254,20 @@ def change_port(ctx, v):
 
     return Plan(
         lines,
-        [*steps, Step("Check Omada took it", check)],
+        [
+            *steps,
+            Step("Check Omada took it", check),
+            *keep_gear(
+                ctx,
+                mac,
+                {
+                    "name": v["name"],
+                    "on": v["on"] == "yes",
+                    "profile": names.get(v["profile"], p["profile_name"]),
+                },
+                number,
+            ),
+        ],
         confirm="Does the device on this port still work?" if moves else "",
         warning="Whatever is on this port loses its connection for a moment." if moves else "",
     )
@@ -1271,7 +1426,7 @@ JOBS = [
     ),
     Job(
         "copy-wifi",
-        "Copy the Wi-Fi into the code",
+        "Copy Omada into the code",
         "Wi-Fi",
         "Run once to start, or after a change in Omada.",
         copy_wifi,
@@ -1280,7 +1435,7 @@ JOBS = [
         "match-wifi",
         "Match Omada to the code",
         "Wi-Fi",
-        "Puts back Wi-Fi settings changed outside the code.",
+        "Puts back Wi-Fi, port and device settings changed outside the code.",
         match_wifi,
     ),
     Job(

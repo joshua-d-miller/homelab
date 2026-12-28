@@ -43,7 +43,7 @@ sys.path[:0] = [str(TMP / "repo/app"), str(HERE)]
 from unittest import mock
 
 # noqa: E402
-import addons, adopt, boards, clients, collect, containers, firewall, icon, jobs, lab as labs
+import addons, adopt, house, boards, clients, collect, containers, firewall, icon, jobs, lab as labs
 import lists, live, modules, netmap, page, push, rebuild, roadmap, rules, server, source
 import speed, tailnet, updates, upgrade, watch, wifi
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
@@ -790,6 +790,9 @@ class Adopt(unittest.TestCase):
             mock.patch.object(adopt, "lost", lambda c: list(lost)),
             mock.patch.object(tailnet, "match_policy", same),
             mock.patch.object(wifi, "match_wifi", air),
+            mock.patch.object(
+                house, "match_house", mock.Mock(side_effect=jobs.Stop("It already matches"))
+            ),
         ):
             return adopt.match_all(ctx, {})
 
@@ -2920,6 +2923,7 @@ class Wifi(unittest.TestCase):
         self.ctx.facts = {"opnsense": net, "omada": collect.omada(self.air)}
         self.ctx.fresh = lambda source: collect.omada(self.air) if source == "omada" else net
         self.ctx.code.read.side_effect = lambda f: copy.deepcopy(self.files[f])
+        self.ctx.code.maybe.side_effect = lambda f: copy.deepcopy(self.files.get(f))
         self.ctx.code.write.side_effect = self.files.__setitem__
         self.ctx.code.plan.side_effect = lambda *a: mock.Mock(
             text="plan",
@@ -3141,6 +3145,21 @@ class Wifi(unittest.TestCase):
         self.stops("the server's", "change-port", **port(1, on="no"))
         self.assertFalse(self.go("change-port", **port(1, name="Rack")).confirm)
         self.stops("settings of its own", "change-port", **port(3, profile="iot"))
+        # the change above went into the code, and an outside one goes back
+        code = copy.deepcopy(self.files[wifi.GEAR])
+        self.assertEqual(code[self.SWITCH]["ports"]["1"]["name"], "Rack")
+        self.stops("already matches", "match-wifi")
+        self.air.port_rows[3].update(name="Mystery", profileId="iot")
+        self.air.rows[self.AP]["name"] = "Loft"
+        self.go("match-wifi")
+        self.assertEqual(
+            [self.air.port_rows[3][k] for k in ("name", "profileId")], ["Spare", "all"]
+        )
+        self.assertEqual(self.air.rows[self.AP]["name"], "Basement")
+        self.assertEqual(self.files[wifi.GEAR], code)
+        self.air.port_rows[0]["status"] = 0  # the server's own port is never touched
+        self.stops("the server's", "match-wifi")
+        self.air.port_rows[0]["status"] = 1
         self.air.people = self.air.people[1:]
         self.stops("can't tell which port", "change-port", **port(4, on="no"))
 
@@ -3407,6 +3426,108 @@ views:
                 ("Old", 0, "", True),
             )
             boards.change(ctx, "kid-room", {"op": "discard"})
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | House | ###
+### --------- ###
+# Home Assistant as code. The answers here have the layout of a real 2026.2.
+class House(unittest.TestCase):
+    def setUp(self):
+        self.auto = {"1": {"alias": "Night", "triggers": []}}
+        self.filter = {"include_entities": ["light.a", "light.b"], "include_domains": []}
+        self.states = ["light.a", "light.b", "light.c", "automation.night", "automation.yaml"]
+        self.labels, self.sent, self.files = {"00aa": "Den | Lamp"}, [], {}
+        ha = mock.Mock(get=self.get, call=self.call, ws=lambda m: [[]])
+        run = lambda what, cmd, text="", **k: (
+            json.dumps(self.labels)
+            if cmd == "labels"
+            else self.labels.update({cmd[-4:]: text[:-1]})
+        )
+        self.ctx = mock.Mock(ha=ha, remote=mock.Mock(run=run), wait=lambda *a: None)
+        self.ctx.code.maybe = self.files.get
+        self.ctx.code.write = self.files.__setitem__
+
+    def get(self, path):
+        end = path.rsplit("/", 1)[1]
+        if path == "/api/states":
+            ids = {"automation.night": {"id": "1"}, "automation.yaml": {"id": "x"}}
+            return [
+                {"entity_id": e, "attributes": {"friendly_name": e[-1] + " lamp", **ids.get(e, {})}}
+                for e in self.states
+            ]
+        if "/config/automation/" in path:
+            if end not in self.auto:
+                error = clients.ApiError("not found")
+                error.code = 404
+                raise error
+            return {"id": end, **self.auto[end]}
+        if "diagnostics" in path:
+            f = {**self.filter, "exclude_entities": ["light.z"] * (end == "e2")}
+            return {"data": {"config-entry": {"options": {"mode": "bridge", "filter": f}}}}
+        return [
+            {"title": t, "entry_id": e, "source": "user", "state": "loaded"}
+            for t, e in (("House", "e1"), ("Odd", "e2"))
+        ]
+
+    def call(self, method, path, body=None):
+        self.sent.append((method, path.split("config/", 1)[1], body))
+        form = lambda step: {"type": "form", "flow_id": "f", "step_id": step, "data_schema": []}
+        if "automation" in path:
+            self.auto[path[-1]] = body
+        elif path.endswith("flow"):
+            return form("init")
+        elif "mode" in (body or {}):
+            return form("include")
+        elif body:
+            self.filter["include_entities"] = body["entities"]
+            return {"type": "create_entry"}
+
+    def go(self, job, **v):
+        p = job(self.ctx, v)
+        for s in p.steps:
+            s.do()
+        return p
+
+    def test_copy_then_put_back(self):
+        lines = " ".join(self.go(house.copy_house).lines)
+        self.assertIn("1 automations made outside the editor", lines)
+        self.assertIn("Not in the code: Odd", lines)
+        self.assertRaisesRegex(jobs.Stop, "already has everything", house.copy_house, self.ctx, {})
+        self.assertRaisesRegex(jobs.Stop, "already matches", house.match_house, self.ctx, {})
+        self.auto["1"], self.labels["00aa"] = {"alias": "Changed"}, "x"
+        self.filter["include_entities"] = ["light.a"]
+        p = self.go(house.match_house)
+        self.assertIn("Show light.b in Apple Home, on House", p.lines)
+        self.assertEqual(self.auto["1"]["alias"], "Night")
+        self.assertEqual(self.labels, {"00aa": "Den | Lamp"})
+        self.assertEqual(self.filter["include_entities"], ["light.a", "light.b"])
+        self.ctx.ha.service.assert_called_with("homeassistant/restart", {})
+
+    def test_a_missing_entity_never_leaves_a_bridge(self):
+        self.go(house.copy_house)
+        self.filter["include_entities"], self.sent = ["light.a"], []
+        self.states.remove("light.b")
+        self.assertRaisesRegex(jobs.Stop, "right now", house.match_house, self.ctx, {})
+        self.assertEqual(self.sent, [])
+
+    def test_show_and_hide(self):
+        change = lambda entity, show, bridge="House": self.go(
+            house.change_bridge, bridge=bridge, entity=entity, show=show
+        )
+        change("C Lamp", "yes")
+        self.assertEqual(self.filter["include_entities"], ["light.a", "light.b", "light.c"])
+        self.assertIn("light.c", self.files["homeassistant/bridges.yaml"])
+        for e, show, why in (
+            ("light.c", "yes", "already on"),
+            ("light.zz", "yes", "0 things"),
+            ("light.zz", "no", "0 things"),
+        ):
+            self.assertRaisesRegex(jobs.Stop, why, change, e, show)
+        self.assertRaisesRegex(jobs.Stop, "can't be changed", change, "light.c", "yes", "Odd")
+        change("light.c", "no")
+        change("light.b", "no")
+        self.assertRaisesRegex(jobs.Stop, "last one", change, "light.a", "no")
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###

@@ -361,7 +361,7 @@ async function showWifi() {
               el(
                 'div',
                 { className: 'row' },
-                button('Copy the Wi-Fi into the code', () => run('copy-wifi'), '')
+                button('Copy Omada into the code', () => run('copy-wifi'), '')
               )
             )
           : strange
@@ -1416,7 +1416,7 @@ async function showCode() {
     el(
       'p',
       { className: 'lead' },
-      'The OpenTofu files behind this page. OpenTofu compares them with the real thing and changes only what differs.'
+      'What your home should look like. OpenTofu, and the jobs for Omada and Home Assistant, compare these files with the real thing and change only what differs.'
     ),
     el(
       'ul',

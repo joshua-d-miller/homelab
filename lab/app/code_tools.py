@@ -102,6 +102,7 @@ class Code:
         path = self.root / file
         if data is None:
             return path.unlink(missing_ok=True)
+        path.parent.mkdir(exist_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
             f.write(
                 json.dumps(data, indent=2, sort_keys=True) + "\n"

@@ -19,11 +19,12 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import datetime, ipaddress, json, re, socket, ssl, time
 
-import addons, adopt, boards, collect, containers, firewall, lists, modules, netmap, rebuild
+import addons, adopt, boards, collect, containers, firewall, house, lists, modules, netmap, rebuild
 import tailnet, updates, upgrade, wifi
 from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox, Remote, Tailscale, tls
 from code_tools import Code, reservation
 from jobkit import Field, Job, Plan, Step, Stop, snapshot
+from house import bridge_states, ha_ready, restart
 from rules import RESTART
 
 SITE = containers.SITE
@@ -98,35 +99,6 @@ def clean(job, values, ctx):
 # HOME ASSISTANT
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 
-### ----------------- ###
-### | bridge_states | ###
-### ----------------- ###
-# The state of each HomeKit bridge, by name.
-def bridge_states(ha):
-    return {
-        e["title"]: e["state"] for e in ha.get("/api/config/config_entries/entry?domain=homekit")
-    }
-
-# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-### ------------ ###
-### | ha_ready | ###
-### ------------ ###
-# Home Assistant is running and every HomeKit entry that was there is
-# loaded.
-def ha_ready(ctx, before):
-    def check():
-        ha = ctx.ha
-        now = bridge_states(ha)
-        return (
-            ha.get("/api/config")["state"] == "RUNNING"
-            and set(before) <= set(now)
-            and all(now[t] == "loaded" for t in before)
-        )
-
-    ctx.wait("Home Assistant coming back with its HomeKit bridges", check, 20)
-    return f"running, {len(before)} HomeKit entries loaded"
-
-# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------------- ###
 ### | check_pins | ###
 ### -------------- ###
@@ -372,22 +344,6 @@ def fix_no_response(ctx, v):
             f"saved to {name}" if log else "saved the bridge state, but the log could not be read"
         )
 
-    def restart():
-        ctx.ha.service("homeassistant/check_config", {})
-        try:
-            ctx.ha.service("homeassistant/restart", {})
-        except ApiError as e:
-            if getattr(e, "code", None) and e.code < 500:
-                raise
-
-        def down():
-            try:
-                return ctx.ha.get("/api/config")["state"] != "RUNNING"
-            except ApiError:
-                return True
-
-        ctx.wait("Home Assistant starting to restart", down, 5)
-
     return Plan(
         [
             f"Save the state of {len(before)} HomeKit entries and the log",
@@ -396,7 +352,7 @@ def fix_no_response(ctx, v):
         ],
         [
             Step("Save the state and log", save),
-            Step("Restart Home Assistant", restart),
+            Step("Restart Home Assistant", lambda: restart(ctx)),
             Step("Check HomeKit came back", lambda: ha_ready(ctx, before)),
             Step("Check accessory pins", lambda: check_pins(ctx)),
         ],
@@ -592,11 +548,10 @@ def add_meross(ctx, v):
                 "Save it in the vault",
                 lambda: ctx.remote.run("homekit", f"add {last4}", f"{code}\n{label}\n") and None,
             ),
+            *house.keep_device(ctx, last4, label),
         ],
-        after="Now factory-reset the device and wait for it to pair. Then add it to the HomeKit "
-        "Bridge entity list in Home Assistant, "
-        "and run 'Name and pin Meross devices' here. That bridge list is the one part this page "
-        "can't edit.",
+        after="Now factory-reset the device and wait for it to pair. Then run 'Show or "
+        "hide something in Apple Home', and 'Name and pin Meross devices' last.",
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -666,6 +621,7 @@ def rename_device(ctx, v):
                 lambda: ctx.remote.run("homekit", "learn", timeout=600) and None,
             )
         )
+        steps += house.keep_device(ctx, last4, label)
     elif found:
         name = (
             lambda n: [
@@ -1535,6 +1491,7 @@ JOBS = {
         *updates.JOBS,
         *containers.JOBS,
         *rebuild.JOBS,
+        *house.JOBS,
         *adopt.JOBS,
         *upgrade.JOBS,
         *addons.every("JOBS"),

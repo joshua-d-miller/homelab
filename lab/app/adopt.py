@@ -21,7 +21,7 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import difflib, json, re
 
-import containers, lists, modules, rebuild, tailnet, wifi
+import containers, house, lists, modules, rebuild, tailnet, wifi
 from clients import ApiError
 from jobkit import Field, Job, Plan, Step, Stop
 
@@ -119,6 +119,8 @@ def tidy(text):
 ### ----------------- ###
 # Job: makes the code say what a system has.
 def copy_settings(ctx, v):
+    if v["system"] == "home_assistant":
+        return house.copy_house(ctx, v)
     part = v["system"]
     system, file, takes = SYSTEMS[part], f"{part}/settings.tf", f"{part}/adopt-settings.tf"
     known, code, new, notes = ctx.code.named(part), {}, {}, []
@@ -272,6 +274,7 @@ def match_all(ctx, v):
             )
     for module, system, job in (
         ("tailscale", "Tailscale", tailnet.match_policy),
+        ("home_assistant", "Home Assistant", house.match_house),
         ("omada", "Omada", wifi.match_wifi),
     ):
         if not modules.on(ctx.settings, module):
@@ -305,14 +308,18 @@ JOBS = [
         "copy-settings",
         "Copy settings into the code",
         "This page",
-        "VLANs, DHCP, DNS, NAT, storage and backup jobs, as OpenTofu code.",
+        "What was made by hand in OPNsense, Proxmox and Home Assistant.",
         copy_settings,
         (
             Field(
                 "system",
                 "From",
                 kind="select",
-                choices=lambda c: list(SYSTEMS.items()),
+                choices=lambda c: [
+                    *SYSTEMS.items(),
+                    *[("home_assistant", "Home Assistant")]
+                    * modules.on(c.settings, "home_assistant"),
+                ],
             ),
         ),
     ),
