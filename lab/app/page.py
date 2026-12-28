@@ -17,7 +17,7 @@
 #   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-import datetime, html, re, urllib.parse
+import datetime, html, json, re, urllib.parse
 
 import modules
 
@@ -37,13 +37,36 @@ def title(settings):
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### --------- ###
+### | short | ###
+### --------- ###
+# The name under the icon. Phones cut off longer ones.
+def short(settings):
+    name = title(settings)
+    return name if len(name) <= 12 else "Homelab"
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
 ### | phone | ###
 ### --------- ###
-# The icon and name for a phone's Home Screen. A name of more than twelve
-# letters does not fit under an icon.
+# The icon and name for a phone's Home Screen.
 def phone(settings):
-    name = title(settings)
-    return PHONE.replace("SHORT", e(name if len(name) <= 12 else "Homelab"))
+    return PHONE.replace("SHORT", e(short(settings)))
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | manifest | ###
+### ------------ ###
+# What a phone needs to know to run the page as an app.
+def manifest(settings):
+    return json.dumps(
+        {
+            "name": title(settings),
+            "short_name": short(settings),
+            "start_url": "/",
+            "display": "standalone",
+            "icons": [{"src": "/icon.png", "sizes": "180x180", "type": "image/png"}],
+        }
+    )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### --------- ###
@@ -475,6 +498,7 @@ HOME = """
   </div>
 </section>
 <section id="jobs" data-view="jobs"><h2>Jobs</h2><p class="lead">Every job shows what it will do before it changes anything.</p>
+  <div id="alerts" class="part" aria-live="polite"></div>
   <div id="job-list"></div>
   <h3>Recent jobs</h3><div id="runs"></div>
 </section>
@@ -489,6 +513,7 @@ HOME = """
 PHONE = (
     '<link rel="icon" href="/icon.png">'
     '<link rel="apple-touch-icon" href="/icon.png">'
+    '<link rel="manifest" href="/app.json">'
     '<meta name="apple-mobile-web-app-title" content="SHORT">'
     '<meta name="apple-mobile-web-app-capable" content="yes">\n'
 )

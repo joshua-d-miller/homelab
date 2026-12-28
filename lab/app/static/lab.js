@@ -345,6 +345,84 @@ async function refresh() {
   showJobs();
 }
 
+// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
+// ------------ //
+// | alertsOn | //
+// ------------ //
+// Asks this device for permission, and gives the page its address for alerts.
+async function alertsOn(key) {
+  if ((await Notification.requestPermission()) !== 'granted')
+    throw new Error("This device doesn't allow them. Turn on notifications for this page in its settings.");
+  await navigator.serviceWorker.register('/sw.js');
+  const { pushManager } = await navigator.serviceWorker.ready,
+    old = await pushManager.getSubscription();
+  if (old) await old.unsubscribe();
+  const raw = atob(key.replaceAll('-', '+').replaceAll('_', '/')),
+    applicationServerKey = Uint8Array.from(raw, c => c.charCodeAt(0));
+  const made = await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
+  await api('/api/push', { add: made.toJSON() });
+}
+
+// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
+// -------------- //
+// | showAlerts | //
+// -------------- //
+// The devices that get alerts, and a button for this one.
+async function showAlerts(said = '') {
+  let v, own;
+  try {
+    v = await api('/api/push');
+    const worker = 'serviceWorker' in navigator && (await navigator.serviceWorker.getRegistration());
+    own = worker && worker.pushManager && (await worker.pushManager.getSubscription());
+  } catch (x) {
+    return $('alerts').replaceChildren(el('h3', {}, 'Alerts'), el('p', { className: 'error' }, x.message));
+  }
+  const press = (label, act, done = '') => {
+    const b = el('button', { type: 'button', className: label === 'Turn on alerts here' ? '' : 'plain' }, label);
+    b.onclick = async () => {
+      b.disabled = true;
+      let text = done;
+      await act().catch(x => (text = x.message));
+      showAlerts(text);
+    };
+    return b;
+  };
+  const here = d => own && own.endpoint === d.endpoint;
+  $('alerts').replaceChildren(
+    el('h3', {}, 'Alerts'),
+    el('p', { className: 'lead' }, 'A message when something breaks, and another when it is fixed.'),
+    v.phones.length
+      ? el(
+          'ul',
+          { className: 'facts' },
+          v.phones.map(d =>
+            el(
+              'li',
+              {},
+              el('span', {}, icon('triangle-alert'), d.name + (here(d) ? ' (this one)' : '')),
+              press('Turn off', () => api('/api/push', { remove: d.endpoint }))
+            )
+          )
+        )
+      : '',
+    el(
+      'div',
+      { className: 'row' },
+      v.phones.some(here)
+        ? ''
+        : 'PushManager' in window && 'Notification' in window
+          ? press('Turn on alerts here', () => alertsOn(v.key), 'On. A first message is on its way to this device.')
+          : el(
+              'span',
+              {},
+              'To get them on an iPhone or iPad, add this page to your Home Screen and open it from there. If it is there already, remove it and add it again.'
+            ),
+      v.phones.length ? press('Send a test', () => api('/api/push', {}), 'Sent.') : ''
+    ),
+    el('p', { role: 'status' }, said)
+  );
+}
+
 const size = b => (b >= 2 ** 40 ? (b / 2 ** 40).toFixed(1) + ' TB' : Math.round(b / 2 ** 30) + ' GB');
 const many = (n, one, more = one + 's') => `${n} ${n === 1 ? one : more}`;
 const row = (name, value, look = '', picture = 'gauge') =>
@@ -1539,6 +1617,7 @@ const ready = refresh()
   .then(() => {
     showLive();
     showPage();
+    showAlerts();
     return showUpdates();
   })
   .then(busy => busy && waitUpdates());

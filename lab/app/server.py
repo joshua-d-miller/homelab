@@ -22,7 +22,8 @@
 import collections, hashlib, hmac, http.server, json, os, re, secrets, signal
 import threading, time, traceback, urllib.parse
 
-import addons, boards, icon, jobs, live, modules, page, roadmap, source, updates, upgrade
+import addons, boards, icon, jobs, live, modules, page, push, roadmap, source, updates
+import upgrade
 from clients import ApiError
 from lab import Busy, Lab, ROOT
 
@@ -38,7 +39,7 @@ STATIC = {
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' "
     "https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
-    "connect-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'; "
+    "connect-src 'self'; manifest-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'; "
     "frame-ancestors 'none'"
 )
 HOURS = 12
@@ -197,6 +198,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/icon.png":  # a phone asks for it without signing in
             drawn = icon.png(icon.letter(page.title(self.lab.settings)))
             return self.send(200, drawn, "image/png")
+        if path == "/app.json":  # makes a phone treat the page as an app
+            return self.send(200, page.manifest(self.lab.settings), "application/manifest+json")
+        if path == "/sw.js":  # here, because it may only act for pages next to it or below
+            return self.send(200, (APP / "static/sw.js").read_bytes(), "text/javascript")
         s = self.session()
         if path == "/":
             if not s:
@@ -236,6 +241,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/live":
             return self.send(200, live.read(self.lab.settings, self.lab.secrets, self.lab.facts()))
         views = {
+            "/api/push": self.lab.phones,
             "/api/firewall": self.lab.firewall_view,
             "/api/tailscale": self.lab.tailscale_view,
             "/api/wifi": self.lab.wifi_view,
@@ -324,6 +330,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(200, {})
             if path == "/api/page":
                 return self.send(200, upgrade.news(self.lab.context(), now=True))
+            if path == "/api/push":
+                self.lab.change_phones(body, self.headers.get("User-Agent", ""))
+                return self.send(200, {})
             if path == "/api/speed":
                 self.lab.measure_later()
                 return self.send(200, {})
