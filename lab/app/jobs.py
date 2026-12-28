@@ -325,8 +325,7 @@ def phone_alerts(ctx, v):
         [f"Send alerts to: {who}"],
         (
             "Check that the test arrived. An alert comes when something breaks, and again when "
-            "it is fixed. Home Assistant sends it, so none arrives while that or your internet "
-            "is down."
+            "it is fixed."
             if new
             else ""
         ),
@@ -1485,9 +1484,9 @@ JOBS = {
         ),
         Job(
             "phone-alerts",
-            "Phone alerts",
-            "This page",
-            "Which phone hears about it when something breaks.",
+            "Alerts through Home Assistant",
+            "Home Assistant",
+            "Sends them with its app too. For alerts from the page itself, see the top of Jobs.",
             phone_alerts,
             (
                 Field(

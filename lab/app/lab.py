@@ -20,7 +20,7 @@
 import contextlib, datetime, fcntl, json, os, pathlib, secrets as random, subprocess
 import threading, time
 
-import collect, firewall, jobs, lists, modules, roadmap, rules, speed, tailnet
+import collect, firewall, jobs, lists, modules, push, roadmap, rules, speed, tailnet
 import updates, watch, wifi
 from clients import ApiError, HomeAssistant
 
@@ -323,28 +323,51 @@ class Lab:
                 if r["outcome"] != "pass" and (not only or r["id"] in only)
             ]
         )
-        service = self.settings["home_assistant"]["notify"]
-        if bad == told or not service or not modules.on(self.settings, "home_assistant"):
+        ways = []
+        if push.devices(self.state):
+            host = self.settings["page"]["host"]
+            ways.append(lambda title, text: push.send_all(self.state, host, title, text))
+        if modules.on(self.settings, "home_assistant"):
+            service = self.settings["home_assistant"]["notify"]
+            if service:
+                ways.append(
+                    lambda title, text: HomeAssistant(self.settings, self.secrets).service(
+                        f"notify/{service}", {"title": title, "message": text}
+                    )
+                )
+        if bad == told or not ways:
             return told
         lines = [
             f"{r['name']}: {r['detail']}"
             for r in status["results"]
             if f"{r['id']}:{r['outcome']}" in bad
         ]
-        try:
-            HomeAssistant(self.settings, self.secrets).service(
-                f"notify/{service}",
-                {
-                    "title": (
-                        f"Homelab: {len(lines)} to look at" if lines else "Homelab: all checks pass"
-                    ),
-                    "message": "\n".join(lines)[:900] or "Everything that was failing is fixed.",
-                },
-            )
-        except ApiError as e:
-            print(f"alert not sent: {e}", flush=True)
-            return told
-        return bad
+        title = f"Homelab: {len(lines)} to look at" if lines else "Homelab: all checks pass"
+        text = "\n".join(lines)[:900] or "Everything that was failing is fixed."
+        arrived = False
+        for way in ways:
+            try:
+                way(title, text)
+                arrived = True
+            except ApiError as e:
+                print(f"alert not sent: {e}", flush=True)
+        return bad if arrived else told
+
+    # The phones that get alerts from the page itself.
+    def phones(self):
+        return {
+            "key": push.b64(push.public(push.own(self.state))),
+            "phones": [{k: d[k] for k in ("endpoint", "name")} for d in push.devices(self.state)],
+        }
+
+    def change_phones(self, body, browser):
+        host = self.settings["page"]["host"]
+        if "add" in body:
+            push.add(self.state, host, body["add"], browser)
+        elif "remove" in body:
+            push.keep(self.state, body["remove"])
+        else:
+            push.send_all(self.state, host, "This is a test", "Alerts look like this.")
 
     # ---- git
     def git(self, *args):

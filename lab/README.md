@@ -9,7 +9,7 @@ One page to see and run a homelab, with the settings behind it kept as code.
 - **Dashboards** edits Home Assistant dashboards card by card or as YAML, suggests what is missing, and publishes when you are ready.
 - **Roadmap** holds your plans, and **Guides** your own how-to steps.
 - **Every night** it checks that nothing important changed, such as "Guest is isolated" or "Nothing is open to the internet", and can alert your phone.
-- **Every ten minutes** it looks for old backups, full or failing disks, stopped servers, websites that don't answer and access points that are down. A problem that is still there the next time goes to your phone too.
+- **Every ten minutes** it looks for old backups, full or failing disks, stopped servers, websites that don't answer and access points that are down. A problem that is still there the next time goes to your phone too. Turn that on at the top of **Jobs**, on each device that should hear about it. On an iPhone or iPad, first add the page to the Home Screen and open it from there. Alerts travel through Apple, Google, Mozilla or Microsoft, encrypted, so they arrive anywhere. Nothing can arrive while your internet or the page itself is down.
 
 It is also a small, real example of infrastructure as code. See [Learn from it](#learn-from-it).
 
@@ -23,7 +23,7 @@ It was built for one house and cleaned up for sharing. It fits best if you run t
 | OPNsense with Unbound, Kea DHCP and FreeRADIUS | DNS names, blocklists, reservations, VLAN assignment, firewall checks |
 | Omada controller 6.4 | Wi-Fi networks, access points, switches and the network map |
 | Nginx Proxy Manager, installed in a container | Websites and certificates |
-| Home Assistant | House status, updates and phone alerts |
+| Home Assistant | House status and updates |
 
 Proxmox and OPNsense are required. The rest are [modules](#modules): turn off what you don't have, and its sections, jobs and checks disappear. Three parts are more specific:
 
@@ -138,7 +138,7 @@ OPNsense and Proxmox are always on. Turn on the rest as you need it, with the jo
 |---|---|---|
 | `omada` | TP-Link Omada | Wi-Fi section, load, network map, Wi-Fi and switch jobs and checks |
 | `npm` | Nginx Proxy Manager | Apps on Home, website jobs, the certificate check |
-| `home_assistant` | Home Assistant | House, printer, the Dashboards tab, its jobs and checks, phone alerts |
+| `home_assistant` | Home Assistant | House, printer, the Dashboards tab, its jobs and checks, alerts through its app |
 | `devices` | [dns-sync](../dns) on a DNS container | Adding, naming and renaming devices |
 | `tailscale` | Tailscale | The access rules, their jobs and check |
 | `minecraft` | Your own Minecraft servers | Worlds on Home, the check that keeps them behind the proxy |
@@ -160,7 +160,7 @@ These go in `config/settings.json` inside the container:
 | `"hidden_apps": ["old-site"]` | Leaves a website off Home. It keeps working |
 | `"crafty": "https://crafty.example.net"` | Where the Minecraft panel is |
 | `"homepage": false` | No Homepage tiles |
-| `notify`, inside `home_assistant`: `"mobile_app_my_phone"` | Where alerts go. The job **Phone alerts** sets it and sends a test |
+| `notify`, inside `home_assistant`: `"mobile_app_my_phone"` | Sends alerts through Home Assistant's app too. The job **Alerts through Home Assistant** sets it |
 
 - **Your notes** go in `guides.json` and `app/template/as-built.html`. Updates leave both alone.
 - **Something only you need**, such as jobs for a program of your own, goes in a folder `local/`. `app/addons.py` says what a file there can add. Its own pictures go in `local/icons.svg`. Updates never touch it.

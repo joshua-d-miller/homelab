@@ -43,7 +43,7 @@ from unittest import mock
 
 # noqa: E402
 import addons, boards, clients, collect, containers, firewall, icon, jobs, lab as labs
-import lists, live, modules, netmap, page, rebuild, roadmap, rules, server, source
+import lists, live, modules, netmap, page, push, rebuild, roadmap, rules, server, source
 import speed, tailnet, updates, upgrade, watch, wifi
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
 
@@ -881,13 +881,16 @@ class Page(unittest.TestCase):
         for path in (
             "/api/state",
             "/api/live",
+            "/api/push",
             "/api/runs/x",
             "/app/server.py",
             "/static/../server.py",
             "/static/%2e%2e/server.py",
         ):
             self.assertEqual(self.call("GET", path)[0], 401, path)
-        for path in ("/api/check", "/api/apply", "/api/jobs/update-ha", "/api/logout"):
+        self.assertEqual(json.loads(self.call("GET", "/app.json")[1])["display"], "standalone")
+        self.assertIn("javascript", self.call("GET", "/sw.js")[2]["Content-Type"])
+        for path in ("/api/check", "/api/push", "/api/apply", "/api/jobs/update-ha", "/api/logout"):
             self.assertEqual(self.call("POST", path, {})[0], 401, path)
 
     def test_only_through_its_own_address(self):
@@ -1499,6 +1502,23 @@ class Watch(unittest.TestCase):
         self.assertEqual(self.sent.call_count, 2)
         self.assertNotIn("Docs", self.sent.call_args[0][1]["message"])
 
+    def test_a_phone_gets_it_with_or_without_home_assistant(self):
+        host = SETTINGS["page"]["host"]
+        with mock.patch.object(push, "request") as sent:
+            push.add(self.lab.state, host, Push.GIVEN, "Mozilla/5.0 (iPhone; CPU)")
+            self.addCleanup((self.lab.state / "push.json").unlink)
+            self.sent.side_effect = clients.ApiError("down")
+            status = {**self.lab.status(), "told": []}
+            self.assertEqual(self.lab.tell(status), ["guest:fail"])  # one of the two is enough
+            off = {**self.lab.settings, "modules": {"home_assistant": False}}
+            self.sent.reset_mock()
+            with mock.patch.object(labs.Lab, "settings", off):
+                self.assertEqual(self.lab.tell(status), ["guest:fail"])
+            self.sent.assert_not_called()
+            self.assertEqual(sent.call_count, 3)
+            sent.side_effect = clients.ApiError("down")
+            self.assertEqual(self.lab.tell(status), [])  # so the next look tries again
+
     def test_an_alert_that_did_not_arrive_is_sent_again(self):
         self.parts["apps"][0]["up"] = False
         self.sent.side_effect = clients.ApiError("down")
@@ -1529,6 +1549,96 @@ class Watch(unittest.TestCase):
         ctx.settings = kept["config/settings.json"]
         job.plan(ctx, {"phone": "off"}).steps[0].do()
         self.assertEqual(kept["config/settings.json"]["home_assistant"]["notify"], "")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | Push | ###
+### -------- ###
+# Notifications from the page itself.
+class Push(unittest.TestCase):
+    # The phone in the example of RFC 8291, appendix A.
+    KEYS = {
+        "p256dh": "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkN"
+        "toIAiw4",
+        "auth": "BTBZMqHH6r4Tts7J_aSIgg",
+    }
+    GIVEN = {"endpoint": "https://web.push.apple.com/abc", "keys": KEYS}
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.state = pathlib.Path(d.name)
+
+    def test_encrypts_like_the_standard(self):
+        private = push.unb64("yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw")
+        der = (bytes.fromhex(h) for h in ("30310201010420", "a00a06082a8648ce3d030107"))
+        (self.state / "key").write_bytes(private.join(der))
+        got = push.encrypt(
+            b"When I grow up, I want to be a watermelon",
+            push.unb64(self.KEYS["p256dh"]),
+            push.unb64(self.KEYS["auth"]),
+            str(self.state / "key"),
+            push.unb64("DGv6ra1nlYgDCS1FRnbzlw"),
+        )
+        self.assertEqual(
+            push.b64(got),
+            "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocI"
+            "nmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWG"
+            "NWQexSgSxsj_Qulcy4a-fN",
+        )
+
+    def test_signs_with_its_own_key(self):
+        key = push.own(self.state)
+        self.assertEqual((key.stat().st_mode & 0o777, push.own(self.state)), (0o600, key))
+        for _ in range(8):  # the numbers in it differ in length
+            text, _, proof = push.signed(key, "https://x.example", "lab.example.net").rpartition(
+                "."
+            )
+            r, s = (push.unb64(proof)[i : i + 32].lstrip(b"\0") for i in (0, 32))
+            r, s = ((b"\0" if n[0] > 127 else b"") + n for n in (r, s))
+            both = b"".join(b"\2" + bytes([len(n)]) + n for n in (r, s))
+            (self.state / "sig").write_bytes(b"0" + bytes([len(both)]) + both)
+            push.openssl(
+                *("dgst", "-sha256", "-prverify", str(key), "-signature", f"{self.state}/sig"),
+                data=text.encode(),
+            )
+            about = json.loads(push.unb64(text.split(".")[1]))
+            self.assertEqual(about["aud"], "https://x.example")
+
+    def test_only_sends_to_the_services_it_knows(self):
+        with mock.patch.object(push, "request") as sent:
+            for endpoint in (
+                "http://web.push.apple.com/a",
+                "https://10.0.10.1/a",
+                "https://web.push.apple.com.evil.example/a",
+                "https://evilfcm.googleapis.com/a",
+                "https://me@web.push.apple.com/a",
+                "https://web.push.apple.com:8443/a",
+                None,
+            ):
+                bad = {**self.GIVEN, "endpoint": endpoint}
+                self.assertRaises(clients.ApiError, push.add, self.state, "x", bad, "")
+            for keys in ({}, None, {**self.KEYS, "auth": "AAAA"}):
+                bad = {**self.GIVEN, "keys": keys}
+                self.assertRaises(clients.ApiError, push.add, self.state, "x", bad, "")
+            sent.assert_not_called()
+            sent.side_effect = clients.ApiError("refused")
+            self.assertRaises(clients.ApiError, push.add, self.state, "x", self.GIVEN, "")
+        self.assertEqual(push.devices(self.state), [])  # one that gets nothing is not kept
+
+    def test_forgets_a_phone_that_turned_it_off(self):
+        gone = clients.ApiError("gone")
+        gone.code = 410
+        other = {**self.GIVEN, "endpoint": "https://fcm.googleapis.com/b"}
+        with mock.patch.object(push, "request") as sent:
+            for given, browser in ((self.GIVEN, "iPhone"), (other, "x (Windows NT)")):
+                push.add(self.state, "x", given, browser)
+                push.add(self.state, "x", given, browser)  # twice is still one
+            self.assertEqual([d["name"] for d in push.devices(self.state)], ["iPhone", "Windows"])
+            self.assertEqual((self.state / "push.json").stat().st_mode & 0o777, 0o600)
+            sent.side_effect = [gone, None]
+            push.send_all(self.state, "x", "a", "b")
+        self.assertEqual([d["name"] for d in push.devices(self.state)], ["Windows"])
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------- ###
