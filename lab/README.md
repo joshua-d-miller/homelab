@@ -202,6 +202,12 @@ If you change a public file by hand, the next update shows your change and repla
 
 Every night at 1:30, or with the job **Back up now**, the Proxmox host copies the private repo, its history and the encrypted state to a folder in your Syncthing container, set in `bootstrap/infra-backup.sh`. Logins are left out.
 
+**A second copy, somewhere else.** That folder is on the same server, so it is no backup by itself. Install [Backrest](https://github.com/garethgeorge/backrest) in the same container and let it back up `/srv/syncthing` every night after 1:30. It uses Restic, which encrypts everything before it leaves, and can write to OneDrive, Google Drive, Dropbox and dozens of others through rclone, to S3, Backblaze B2 or SFTP, or to a USB disk or NAS at home. Add as many places as you like: one offsite and one at home is a good start.
+
+The page asks each of those places for its newest backup every six hours, shows them under **Backups**, and alerts you when one has nothing new for two days. It also looks whether its own code is in there. It only reads, and has no login for Backrest, because that could delete your backups. Without Backrest, put `"offsite": false` in the settings.
+
+Keep three things outside your home, in a password manager for example: Restic's password, the login of your cloud, and the state passphrase. Without the first, nobody can open the backup, including you.
+
 The same script keeps the data of each container that has a recipe in `rebuild/`, encrypted with the state passphrase. **Rebuild from git** follows the recipe and puts the data back. While the real container exists it works on a copy, checks it, lists what the copy lacks, and deletes it. When the real one is gone, it builds that. The example rebuilds [dns-sync](../dns) with BIND. If you don't run that, remove it from `rebuild/recipes.json` and `bootstrap/infra-backup.sh`.
 
 The proxy's recipe runs the installer from community-scripts.org, so it needs the internet and takes the newest version. Its logs are not backed up. The copy has the real sites and certificates, but no certbot, so it can't renew or revoke anything.

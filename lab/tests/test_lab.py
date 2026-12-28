@@ -19,7 +19,8 @@
 #   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-import copy, datetime, http.client, http.server, json, os, pathlib, re, shutil, socket
+import contextlib, copy, datetime, http.client, http.server, importlib.machinery
+import importlib.util, io, json, os, pathlib, re, shutil, socket
 import ssl, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -773,6 +774,51 @@ class Helper(unittest.TestCase):
             self.assertEqual(self.ask("proxmox ended backup"), "ran backup\nexit 1\n")
             (TMP / "ct/busy").touch()
             self.ask("proxmox start update", fails=True)
+
+    def test_asks_every_place_restic_backs_up_to(self):
+        d = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        data = d / ".local/share/backrest"
+        data.mkdir(parents=True)
+        (data / "restic-0.18").write_text("""#!/bin/sh
+case "$RESTIC_REPOSITORY $RESTIC_PASSWORD $EXTRA $*" in
+    "rclone:cloud:x it's; one "*" --limit-upload 9 snapshots "*)
+        echo '[{"id":"a","time":"2026-12-28T02:00:00.123456789Z","paths":["/srv/syncthing"]},' \
+            '{"id":"b","time":"2026-12-28T03:00:00Z","paths":["/other"]}]' ;;
+    *" ls a /srv/syncthing/InfraBackup") echo '{"struct_type":"snapshot"}'
+        echo '{"name":"infra-backup.tgz","mtime":"2026-12-28T01:30:00Z"}' ;;
+    "/mnt/usb "*) echo "Fatal: no such disk" >&2; exit 1 ;;
+    *) echo "[]" ;;
+esac
+""")
+        (data / "restic-0.18").chmod(0o755)
+        first = {"id": "onedrive", "uri": "rclone:cloud:x", "password": "it's; one"}
+        first |= {"env": ["EXTRA=yes"], "flags": ["--limit-upload 9"]}
+        rest = [{"id": "usb", "uri": "/mnt/usb"}, {"id": "new", "uri": "s3:x"}]
+        config = json.dumps({"repos": [first, *rest]})
+        loader = importlib.machinery.SourceFileLoader("remote", str(TMP / "repo/remote/lab-remote"))
+        remote = importlib.util.module_from_spec(importlib.util.spec_from_loader("remote", loader))
+        loader.exec_module(remote)
+        asked = []
+
+        def inside(ct, *cmd, stdin=None):
+            asked.append(" ".join(cmd))
+            if cmd[:2] == ("sh", "-c"):
+                return f"HOME={d}\0PATH={os.environ['PATH']}\0"
+            return config if cmd[0] == "cat" else remote.run(*cmd, stdin=stdin)
+
+        out = io.StringIO()
+        with mock.patch.object(remote, "inside", inside), contextlib.redirect_stdout(out):
+            remote.offsite()
+        self.assertEqual(
+            [json.loads(line) for line in out.getvalue().splitlines()],
+            [
+                {"id": "onedrive", "at": 1798426800, "code": 1798421400, "error": ""},
+                {"id": "usb", "at": 0, "code": 0, "error": "Fatal: no such disk"},
+                {"id": "new", "at": 0, "code": 0, "error": ""},
+            ],
+        )
+        self.assertIn(f"cat {d}/.config/backrest/config.json", asked)
+        self.assertNotIn("it's", "".join(asked))  # no password on a command line
 
     def test_only_one_key_gets_into_the_host(self):
         line = next(
@@ -3268,6 +3314,34 @@ class Numbers(unittest.TestCase):
                 ("Third", False, "the folder No is not there"),
             ],
         )
+
+    def test_offsite_backups(self):
+        path, now = live.STATE / "offsite.json", int(time.time())
+        self.addCleanup(path.unlink, missing_ok=True)
+        s, says = {**SETTINGS, "backup_folders": {"One": "First"}}, mock.Mock()
+        row = lambda i, at, error="": {"id": i, "at": at, "code": at, "error": error}
+
+        def look(*rows):
+            says.side_effect = None
+            says.return_value = "".join(json.dumps(r) + "\n" for r in rows)
+            live.look_offsite(s)
+            return [(r["name"], r["at"], r["ok"], r["note"]) for r in live.offsite()]
+
+        with mock.patch.object(clients.Remote, "run", says):
+            self.assertEqual(live.offsite(), [])  # nobody looked yet
+            code = "This page's code (Restic)"
+            fine = [("a (Restic)", now, True, ""), (code, now, True, "")]
+            self.assertEqual(look(row("a", now)), fine)
+            look()
+            says.assert_called_once()  # a cloud is not asked again for hours
+            path.write_text(path.read_text().replace(f'"at": {now}, "rows"', '"at": 0, "rows"'))
+            down = look(row("a", 0, "timed out"), row("b", 0, "no such disk"))
+            self.assertEqual(down[0], ("a (Restic)", now, True, "timed out"))
+            self.assertEqual(down[1], ("b (Restic)", 0, False, "no such disk"))
+            path.unlink()
+            self.assertEqual(look()[0][2:], (False, "Backrest has no place to back up to"))
+            s["offsite"] = False
+            self.assertEqual(look(), [])
 
     def test_minecraft_falls_back_when_crafty_is_down(self):
         def request(*a, **k):

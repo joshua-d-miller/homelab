@@ -375,6 +375,10 @@ def clock(lab):
 # Every ten minutes, looks for what can break at any hour.
 def watch(lab):
     while True:
+        try:
+            live.look_offsite(lab.settings)
+        except Exception as x:
+            print(f"could not look at the offsite backups: {lab.reason(x)}", flush=True)
         time.sleep(600)
         try:
             lab.look_again()

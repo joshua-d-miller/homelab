@@ -6,7 +6,7 @@
 #   Version:   1.0.0
 #   Author:    Joshua Miller
 #   Created:   2026-12-26
-#   Updated:   2026-12-27
+#   Updated:   2026-12-28
 #
 #   Purpose:   Live numbers for Home. Each part comes from its own system, so
 #              one that is down says so instead of showing old data.
@@ -17,7 +17,7 @@
 #   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-import collections, concurrent.futures, datetime, os, pathlib, socket, time
+import collections, concurrent.futures, datetime, json, os, pathlib, socket, time
 import urllib.parse
 
 import addons, modules, netmap, speed as speedtest
@@ -545,6 +545,60 @@ def stamp(t):
     return int(datetime.datetime.fromisoformat(t).timestamp()) if t else 0
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | look_offsite | ###
+### ---------------- ###
+# Asks every place Backrest knows for its newest backup. A cloud is slow to
+# answer, so this runs every six hours, and Home shows what it found.
+def look_offsite(s):
+    path = STATE / "offsite.json"
+    was = json.loads(path.read_text()) if path.exists() else {"at": 0, "rows": []}
+    failed = any(r["error"] for r in was["rows"])
+    if not s.get("backup_folders") or not s.get("offsite", True):
+        return path.unlink(missing_ok=True)
+    if time.time() - was["at"] < (3600 if failed else 6 * 3600):
+        return
+    try:
+        found = Remote(s, STATE).run("sync", "offsite", timeout=1200)
+        rows = [json.loads(line) for line in found.splitlines()]
+        error = "" if rows else "Backrest has no place to back up to"
+    except (ApiError, ValueError) as e:
+        rows, error = [], str(e)
+    if error:
+        rows = [{**r, "error": error} for r in was["rows"]] or [
+            {"id": "Restic", "at": 0, "code": 0, "error": error}
+        ]
+    # A place that can't be reached for once still has what it had.
+    before = {r["id"]: r for r in was["rows"]}
+    rows = [
+        {**before[r["id"]], "error": r["error"]} if r["error"] and r["id"] in before else r
+        for r in rows
+    ]
+    new = path.with_suffix(".new")
+    new.write_text(json.dumps({"at": int(time.time()), "rows": rows}))
+    os.replace(new, path)
+    _saved["until"] = 0
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | offsite | ###
+### ----------- ###
+# What look_offsite found: one line for each place, and one for the page's
+# own code, which has your settings and lists in it.
+def offsite():
+    path = STATE / "offsite.json"
+    rows = json.loads(path.read_text())["rows"] if path.exists() else []
+    out = [
+        {"name": f"{r['id']} (Restic)", "at": r["at"], "ok": r["at"] > 0, "note": r["error"]}
+        for r in rows
+    ]
+    if out:
+        code = max(r["code"] for r in rows)
+        note = "" if code else "not found in any Restic backup"
+        out.append({"name": "This page's code (Restic)", "at": code, "ok": code > 0, "note": note})
+    return out
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###
 ### | backups | ###
 ### ----------- ###
@@ -612,6 +666,7 @@ def backups(s, k, facts):
         ("Containers and VMs", proxmox),
         *([("Home Assistant", home_assistant)] if modules.on(s, "home_assistant") else []),
         ("Copies for offsite", folders),
+        ("Restic", offsite),
     ):
         try:
             rows += read_one()
@@ -627,7 +682,7 @@ def backups(s, k, facts):
             )
     for r in rows:
         if r["ok"] and time.time() - r["at"] > 50 * 3600:
-            r.update(ok=False, note="nothing new for two days")
+            r.update(ok=False, note=r["note"] or "nothing new for two days")
     _saved.update(until=time.time() + (60 if problem else 600), rows=rows)
     return rows
 

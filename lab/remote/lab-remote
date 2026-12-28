@@ -7,7 +7,7 @@
 #   Version:   1.0.0
 #   Author:    Joshua Miller
 #   Created:   2026-12-26
-#   Updated:   2026-12-27
+#   Updated:   2026-12-28
 #
 #   Purpose:   The only commands the lab page may run on the Proxmox host.
 #              Everything else is refused.
@@ -27,7 +27,7 @@
 #   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-import json, os, re, subprocess, sys
+import datetime, json, os, re, shlex, subprocess, sys
 
 DNS, HOMEKIT, HOMEPAGE, SYNC, FIREWALL, OWN = (
     "104",
@@ -37,6 +37,7 @@ DNS, HOMEKIT, HOMEPAGE, SYNC, FIREWALL, OWN = (
     "100",
     os.environ.get("LAB_CTID", "106"),
 )
+CODE = "/srv/syncthing/InfraBackup"  # where infra-backup puts the page's code
 LOGS = os.environ.get("LAB_LOGS", "/var/log")
 POOL = "terraform"  # only containers built from the page are in it
 NAMES, SERVICES = "/etc/dns-sync/names.ini", "/opt/homepage/config/services.yaml"
@@ -604,6 +605,66 @@ def backup_ages():
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------- ###
+### | restic | ###
+### ---------- ###
+# Runs restic in the Syncthing container, against one place Backrest knows.
+# Everything secret goes in through stdin, so it is on no command line.
+def restic(env, repo, *args):
+    env = {**env, "RESTIC_REPOSITORY": repo["uri"]}
+    if repo.get("password"):
+        env["RESTIC_PASSWORD"] = repo["password"]
+    env.update(e.split("=", 1) for e in repo.get("env", []) if "=" in e)
+    flags = [f for line in repo.get("flags", []) for f in shlex.split(line)]
+    data = env.get("BACKREST_DATA") or f"{env.get('HOME', '/root')}/.local/share/backrest"
+    lines = [f"export {k}={shlex.quote(v)}" for k, v in env.items() if re.fullmatch(r"\w+", k)]
+    lines += [
+        # Backrest brings its own restic
+        f"for r in \"$BACKREST_RESTIC_COMMAND\" {shlex.quote(data)}/restic* restic; do",
+        'r="$(command -v "$r")" && [ -f "$r" ] && break; done',
+        # --no-lock: only look, write nothing there
+        "exec timeout 150 \"$r\" --no-lock --json " + shlex.join([*flags, *args]) + " </dev/null",
+    ]
+    return inside(SYNC, "sh", "-s", stdin="\n".join(lines) + "\n")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | offsite | ###
+### ----------- ###
+# For each place Backrest knows, in a cloud or on a disk: when its newest
+# backup was made, and from when the page's code in it is.
+def offsite():
+    env = inside(
+        SYNC,
+        "sh",
+        "-c",
+        'p=$(systemctl show -p MainPID --value backrest); [ "${p:-0}" -gt 0 ] || '
+        '{ echo "Backrest is not running" >&2; exit 1; }; cat "/proc/$p/environ"',
+    )
+    env = dict(e.split("=", 1) for e in env.split("\0") if "=" in e)
+    config = env.get("XDG_CONFIG_HOME") or f"{env.get('HOME', '/root')}/.config"
+    path = env.get("BACKREST_CONFIG") or f"{config}/backrest/config.json"
+    for repo in json.loads(inside(SYNC, "cat", path)).get("repos", []):
+        row = {"id": repo["id"], "at": 0, "code": 0, "error": ""}
+        try:
+            snapshots = json.loads(restic(env, repo, "snapshots", "--latest", "1"))
+            when = lambda t: int(datetime.datetime.fromisoformat(t).timestamp())
+            if snapshots:
+                newest = max(snapshots, key=lambda s: when(s["time"]))
+                row["at"] = when(newest["time"])
+            has = [s for s in snapshots if any(f"{CODE}/".startswith(p + "/") for p in s["paths"])]
+            if has:
+                newest = max(has, key=lambda s: when(s["time"]))
+                for x in map(json.loads, restic(env, repo, "ls", newest["id"], CODE).splitlines()):
+                    if x.get("name") == "infra-backup.tgz":
+                        row["code"] = when(x["mtime"])
+        except SystemExit as e:
+            row["error"] = str(e)[-200:]
+        except (ValueError, KeyError, TypeError) as e:
+            row["error"] = f"restic gave an unexpected answer ({type(e).__name__})"
+        print(json.dumps(row))
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
 ### | in_use | ###
 ### ---------- ###
 # Prints whether an address is already taken.
@@ -688,6 +749,7 @@ COMMANDS = {
     r"proxmox ended (update|backup)": ended,
     rf"proxmox in-use ({IP})": in_use,
     r"sync ages": backup_ages,
+    r"sync offsite": offsite,
 }
 
 if __name__ == "__main__":
