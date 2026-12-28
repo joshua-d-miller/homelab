@@ -94,6 +94,8 @@ def job_list(lab):
         fields, unavailable = [], ""
         for f in j.fields:
             choices = [list(c) for c in f.choices(ctx)] if f.choices else None
+            if f.skip_one and len(choices) < 2:
+                continue
             if choices == []:
                 unavailable = "Nothing to choose from right now"
             fields.append(

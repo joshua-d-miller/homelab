@@ -234,6 +234,42 @@ Restore the containers without a recipe from their Proxmox backups.
 
 The page has no name until Nginx Proxy Manager is back, so use that command until then. `infra` needs neither: while Proxmox doesn't answer by its name, `infra` goes straight to `proxmox_host` in `config/settings.json`, port 8006, and checks its certificate. The installer picks the address that certificate is good for: the IP, or another name in it, tied to the IP in infra's `/etc/hosts`. After you change Proxmox's certificate, run the installer again. Once the name works again, it uses that. The new host can have any name: the containers built from code follow it. If the new host has another IP, change `proxmox_host` and the name first.
 
+## A second Proxmox host
+
+The page can show and run several hosts, if they are one Proxmox **cluster**. The one at `proxmox_host` is the main one. With a second host, Home shows both, **Create a container** asks which one or takes the one with the most free memory, and updates, alerts, backups and rebuilds reach containers on either. A container you move in Proxmox stays known to the code.
+
+**What goes where.** Keep on the main host what the house needs to work, and what tells you when the other host is down:
+
+| Host | Guests |
+|---|---|
+| Main | OPNsense (the modem's cable is there), Home Assistant, this page, Tailscale |
+| Second | Everything else |
+
+To send new containers to the second host, put its name in `config/settings.json` as `"proxmox": {"node": "its-name"}`. The form still lets you pick another.
+
+**Before you join them:**
+
+- The new host must have no guests yet, and its name and address must be final. Install the same version as the main one.
+- Give it a `vmbr0` with the port to the house switch and **VLAN aware** ticked, and the storages `local` and `local-lvm`.
+- Create the cluster on the main host (**Datacenter → Cluster → Create Cluster**), then use **Join Cluster** on the new one.
+- Download the Debian 13 template on the new host too.
+
+**So the main host never waits for the other.** A cluster only starts guests while more than half of the votes are there. With one vote each, the main host would not start OPNsense after a power cut while the other is off. So give the main one two votes, in its shell:
+
+```sh
+cp /etc/pve/corosync.conf /root/corosync.conf.old
+cp /etc/pve/corosync.conf /etc/pve/corosync.conf.new
+nano /etc/pve/corosync.conf.new   # the main host: quorum_votes: 2. Also raise config_version by 1
+mv /etc/pve/corosync.conf.new /etc/pve/corosync.conf
+pvecm status                      # Total votes: 3, Quorum: 2
+```
+
+While the main host is off, guests on the other keep running, but it can't start any. If the main one is gone for good, run `pvecm expected 1` there first.
+
+Nothing moves by itself, as long as you add no guests to Proxmox's own **HA**. Move them with **Migrate**. A container with snapshots on `local-lvm` has to lose those first.
+
+After joining, run `infra-update` on the main host, then press **Check again** on Home.
+
 ## Updates
 
 **Home → Versions and updates** shows what everything runs and what is waiting, as of last night or when you press "Look now".

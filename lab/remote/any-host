@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+#
+#   any-host
+#
+#   Version:   1.0.0
+#   Author:    Joshua Miller
+#   Created:   2026-12-28
+#   Updated:   2026-12-28
+#
+#   Purpose:   Proxmox's pct and qm only reach guests on their own host. This
+#              one runs them on whichever host of the cluster has the guest,
+#              over the login Proxmox hosts have for each other. With one host
+#              it changes nothing.
+#
+#   Runs as:   root, on the Proxmox host. bootstrap/install.sh links it as pct,
+#              qm and on-host in /usr/local/lib/lab/bin, which only lab-remote,
+#              infra-backup and opnsense.py look in.
+#
+#   Usage:     pct ... and qm ... as always
+#              on-host <host> <command> ...
+#
+#   Returns:   what the command returns. ssh's 255 if the other host is off.
+#
+#   CHANGELOG
+#   | Version | Date       | Author        | Description                     |
+#   |---------|------------|---------------|---------------------------------|
+#   | 1.0.0   | 2026-12-28 | Joshua Miller | First version.                  |
+#
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+import json, os, pathlib, shlex, socket, subprocess, sys
+
+PVE = pathlib.Path(os.environ.get("LAB_PVE", "/etc/pve"))
+name, args = pathlib.Path(sys.argv[0]).name, sys.argv[1:]
+
+# Not this file again, but the real pct and qm.
+mine = pathlib.Path(sys.argv[0]).parent.resolve()
+path = [d for d in os.environ["PATH"].split(":") if d and pathlib.Path(d).resolve() != mine]
+os.environ["PATH"] = ":".join([*path, "/usr/sbin"])
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---- ###
+### | on | ###
+### ---- ###
+# The command, as it has to be started here to run on that host.
+def on(host, cmd):
+    if host in ("", socket.gethostname().split(".")[0]):
+        return cmd
+    known = json.loads((PVE / ".members").read_text()).get("nodelist", {}).get(host)
+    if not known:
+        sys.exit(f"Proxmox has no host named {host}")
+    options = {
+        "BatchMode": "yes",
+        "ConnectTimeout": "10",
+        "HostKeyAlias": host,
+        "UserKnownHostsFile": PVE / "nodes" / host / "ssh_known_hosts",
+        "GlobalKnownHostsFile": "none",
+    }
+    flags = [f for k, v in options.items() for f in ("-o", f"{k}={v}")]
+    return ["ssh", "-T", "-e", "none", *flags, f"root@{known['ip']}", shlex.join(cmd)]
+
+if name == "on-host":
+    cmd = on(args[0], args[1:])
+else:
+    guests = PVE / ".vmlist"
+    ids = json.loads(guests.read_text())["ids"] if guests.exists() else {}
+    host = ids.get(args[1] if len(args) > 1 else "", {}).get("node", "")
+    cmd = on(host, [name, *args])
+    # These two read or write a file on this host.
+    if cmd[0] == "ssh" and args[0] in ("push", "pull"):
+        ct, source, to = args[1:4]
+        if args[0] == "push":
+            mode = args[args.index("--perms") + 1] if "--perms" in args else "644"
+            save = 'cat > "$1" && chmod "$2" "$1"'
+            cmd = on(host, ["pct", "exec", ct, "--", "sh", "-c", save, "sh", to, mode])
+            with open(source, "rb") as f:
+                sys.exit(subprocess.run(cmd, stdin=f).returncode)
+        with open(to, "wb") as f:
+            sys.exit(
+                subprocess.run(
+                    on(host, ["pct", "exec", ct, "--", "cat", source]), stdout=f
+                ).returncode
+            )
+os.execvp(cmd[0], cmd)

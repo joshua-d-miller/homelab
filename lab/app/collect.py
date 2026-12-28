@@ -379,7 +379,10 @@ def proxmox(api):
         for g in api.get("/cluster/resources?type=vm")
         if not g.get("template")
     ]
+    hosts = [h for h in api.get("/cluster/status") if h["type"] == "node"]
     return {
+        # The main one, which answers here, comes first.
+        "hosts": [h["name"] for h in sorted(hosts, key=lambda h: (not h.get("local"), h["name"]))],
         "guests": sorted(guests, key=lambda g: g["id"]),
         "jobs": sorted(
             (

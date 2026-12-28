@@ -53,25 +53,30 @@ def checks(secrets):
         return bad("not recent", old, f"all {len(rows)} are recent")
 
     def disks(facts, s):
-        host = part("server", facts, s)
-        found = [
-            f"{d['name']} is {100 * d['used'] / d['of']:.0f}% full"
-            for d in host["disks"]
-            if 100 * d["used"] / d["of"] >= FULL
-        ]
-        for d in Proxmox(s, secrets).get(f"/nodes/{host['name']}/disks/list"):
-            name = d.get("model") or d["devpath"]
-            # Many USB sticks and controllers report nothing, which is no problem.
-            if str(d.get("health") or "UNKNOWN").upper() not in ("PASSED", "OK", "UNKNOWN"):
-                found.append(f"{name} reports {d['health']}")
-            if str(d.get("wearout")).isdigit() and int(d["wearout"]) < WORN:
-                found.append(f"{name} has {d['wearout']}% of its life left")
+        host, found = part("server", facts, s), []
+        others = [h for h in host.get("others", []) if h["up"]]
+        for h in (host, *others):
+            on = f" on {h['name']}" if others else ""
+            found += [
+                f"{d['name']}{on} is {100 * d['used'] / d['of']:.0f}% full"
+                for d in h["disks"]
+                if 100 * d["used"] / d["of"] >= FULL
+            ]
+            for d in Proxmox(s, secrets).get(f"/nodes/{h['name']}/disks/list"):
+                name = (d.get("model") or d["devpath"]) + on
+                # Many USB sticks and controllers report nothing, which is no problem.
+                if str(d.get("health") or "UNKNOWN").upper() not in ("PASSED", "OK", "UNKNOWN"):
+                    found.append(f"{name} reports {d['health']}")
+                if str(d.get("wearout")).isdigit() and int(d["wearout"]) < WORN:
+                    found.append(f"{name} has {d['wearout']}% of its life left")
         return bad("look at these", found, "healthy, with room left")
 
     def started(facts, s):
-        api, down = Proxmox(s, secrets), []
+        api = Proxmox(s, secrets)
+        off = [h["name"] for h in part("server", facts, s).get("others", []) if not h["up"]]
+        down = [f"the whole host {name}" for name in off]
         for g in api.get("/cluster/resources?type=vm"):
-            if g["status"] != "running" and not g.get("template"):
+            if g["status"] != "running" and not g.get("template") and g["node"] not in off:
                 about = api.get(f"/nodes/{g['node']}/{g['type']}/{g['vmid']}/config")
                 if str(about.get("onboot")) == "1":
                     down.append(f"{g['vmid']} {g.get('name', '')}")

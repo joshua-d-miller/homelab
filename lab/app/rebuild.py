@@ -21,7 +21,7 @@
 import datetime, json
 
 import addons, containers
-from jobkit import Field, Job, Plan, Step, Stop
+from jobkit import Field, Job, Plan, Step, Stop, hosts
 
 RECIPES = "rebuild/recipes.json"
 
@@ -74,7 +74,8 @@ def firewall(ctx):
             "There is no copy of OPNsense's settings yet. It is made every night at 1:30. To "
             "make one now, run the job Back up now"
         )
-    room = containers.Room(ctx, 2048)
+    # It can only be on the host with the modem's cable, the main one.
+    room = containers.Room(ctx, 2048, next(iter(hosts(ctx)), ""))
     here = {g["vmid"]: g.get("name") for g in room.guests}
     real = vm["id"] not in here
     if not real and vm["test_id"] in here:
@@ -140,7 +141,9 @@ def rebuild(ctx, v):
     saved = (
         datetime.datetime.fromtimestamp(data.stat().st_mtime) if kept else datetime.datetime.now()
     )
-    room = containers.Room(ctx, recipe["memory_mb"])
+    containers.follow(ctx)
+    code = ctx.code.read(containers.FILE)
+    room = containers.Room(ctx, recipe["memory_mb"], code.get(name, {}).get("node"))
     here = {g["vmid"]: g.get("name") for g in room.guests}
     real = recipe["id"] not in here and name not in here.values()
     if not real and here.get(recipe["id"]) != name:
@@ -162,8 +165,6 @@ def rebuild(ctx, v):
         number, address = recipe["id"], recipe["address"]
     else:
         number, address = room.number(), room.address()
-    containers.same_host(ctx)
-    code = ctx.code.read(containers.FILE)
     row = room.row(number, address, recipe["cores"], recipe["memory_mb"], recipe["disk_gb"])
     # Others the code knows but Proxmox lost come back empty, or OpenTofu would
     # refuse to do only this one.

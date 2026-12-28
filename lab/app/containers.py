@@ -20,7 +20,7 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import ipaddress, re
 
-from jobkit import Field, Job, Plan, Step, Stop
+from jobkit import Field, Job, Plan, Step, Stop, hosts
 
 FILE = "proxmox/containers.json"
 SITE = r"[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?"
@@ -69,23 +69,22 @@ def container_addresses(pve, guests):
 ### -------- ###
 ### | Room | ###
 ### -------- ###
-# Where a new container can go: host, memory, number and address.
+# Where a new container can go: host, memory, number and address. Without a
+# host, it is the one with the most free memory.
 class Room:
 
-    def __init__(self, ctx, memory):
+    def __init__(self, ctx, memory, host=""):
         self.ctx, self.s, self.pve = ctx, ctx.settings["proxmox"], ctx.proxmox
         self.guests = self.pve.get("/cluster/resources?type=vm")
-        nodes = self.pve.get("/nodes")
-        self.node = self.s["node"] or (nodes[0]["node"] if len(nodes) == 1 else "")
-        if not self.node:
-            raise Stop(
-                "There is more than one Proxmox host. Set proxmox.node in config/settings.json"
-            )
-        m = self.pve.get(f"/nodes/{self.node}/status")["memory"]
+        host = host or self.s["node"]
+        up = [n["node"] for n in self.pve.get("/nodes") if n.get("status") != "offline"]
+        room = {n: self.pve.get(f"/nodes/{n}/status")["memory"] for n in ([host] if host else up)}
+        self.node = max(room, key=lambda n: room[n]["total"] - room[n]["used"])
+        m = room[self.node]
         self.after = 100 * (m["used"] + memory * 2**20) / m["total"]
         if self.after > self.s["max_memory_percent"]:
             raise Stop(
-                f"This would take the host to about {self.after:.0f}% of its memory. The limit "
+                f"This would take {self.node} to about {self.after:.0f}% of its memory. The limit "
                 f"is {self.s['max_memory_percent']}%"
             )
         self.lan = ipaddress.ip_network(ctx.settings["npm"]["address"] + "/24", strict=False)
@@ -136,7 +135,7 @@ class Room:
             if re.search(r"debian-13-standard.*amd64", t["volid"])
         ]
         if not templates:
-            raise Stop("Proxmox has no Debian 13 template downloaded")
+            raise Stop(f"{self.node} has no Debian 13 template downloaded")
         return {
             "id": number,
             "node": self.node,
@@ -154,22 +153,26 @@ class Room:
         }
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-### ----------- ###
-### | same_host | ###
-### ----------- ###
-# After a rebuild or a rename, the Proxmox host can have another name than the
-# one the containers were built on. The code and its state follow it.
-def same_host(ctx):
-    here = {n["node"] for n in ctx.proxmox.get("/nodes")}
+### ---------- ###
+### | follow | ###
+### ---------- ###
+# A container can be on another host than the one it was built on: it was
+# moved in Proxmox, or the host has another name since a rebuild. The code
+# and its state follow it.
+def follow(ctx):
     code = ctx.code.read(FILE)
-    gone = {c["node"] for c in code.values()} - here
-    if not gone:
-        return
-    if len(here) != 1:
-        raise Stop(f"The code has containers on {', '.join(sorted(gone))}, which Proxmox lacks")
-    new = min(here)
-    ctx.code.rename_host(gone, new)
-    ctx.code.write(FILE, {k: {**c, "node": new} for k, c in code.items()})
+    here = {n["node"] for n in ctx.proxmox.get("/nodes")}
+    on = {g["vmid"]: g["node"] for g in ctx.proxmox.get("/cluster/resources?type=vm")}
+    moved = {}
+    for c in code.values():
+        host = on.get(c["id"]) or (c["node"] if c["node"] in here else Room(ctx, 0).node)
+        if host != c["node"]:
+            moved[c["id"]] = host
+    if moved:
+        ctx.code.move(moved)
+        ctx.code.write(
+            FILE, {k: {**c, "node": moved.get(c["id"], c["node"])} for k, c in code.items()}
+        )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------------------- ###
@@ -180,8 +183,8 @@ def same_host(ctx):
 def create_container(ctx, v):
     name, docker = v["name"], v["install"] == "docker"
     memory, cores, disk = int(v["memory"]), int(v["cores"]), int(v["disk"])
-    room = Room(ctx, memory)
-    same_host(ctx)
+    follow(ctx)
+    room = Room(ctx, memory, v.get("host"))
     if any(g.get("name") == name for g in room.guests):
         raise Stop(f"Proxmox already has a guest named {name}")
     number, where = room.number(), room.address(v["address"])
@@ -197,7 +200,7 @@ def create_container(ctx, v):
                 if docker
                 else ""
             ),
-            f"The host goes to about {room.after:.0f}% of its memory",
+            f"{room.node} goes to about {room.after:.0f}% of its memory",
         ],
         [
             Step("Create it", tf.apply, tf.undo),
@@ -238,7 +241,7 @@ def built(ctx):
 def delete_container(ctx, v):
     if v["confirm"] != v["container"]:
         raise Stop("Type the container's name exactly to confirm")
-    same_host(ctx)
+    follow(ctx)
     tf = ctx.code.plan(
         "proxmox",
         {FILE: {k: c for k, c in ctx.code.read(FILE).items() if k != v["container"]}},
@@ -251,6 +254,18 @@ def delete_container(ctx, v):
         discard=tf.discard,
         warning="This can't be undone. Make a Proxmox backup first if anything on it matters.",
     )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | host_choices | ###
+### ---------------- ###
+# The hosts a new container can go on. Nothing to choose with only one.
+def host_choices(ctx):
+    names = [(h, h) for h in hosts(ctx)]
+    if len(names) < 2:
+        return []
+    own = ctx.settings["proxmox"]["node"]
+    return names if own else [("", "The one with the most free memory"), *names]
 
 JOBS = [
     Job(
@@ -273,6 +288,15 @@ JOBS = [
                 r"((25[0-5]|2[0-4]\d|1?\d?\d)(\.(?!$)|$)){4}",
                 optional=True,
                 hint="blank picks the next free one on the main network",
+            ),
+            Field(
+                "host",
+                "Proxmox host",
+                kind="select",
+                choices=host_choices,
+                default=lambda c: c.settings["proxmox"]["node"],
+                optional=True,
+                skip_one=True,
             ),
             Field("cores", "Cores", r"[1-4]", default="1", hint="1 to 4"),
             Field("memory", "Memory (MB)", r"(?!0)\d{3,5}", default="512", hint="like 512"),

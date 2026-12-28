@@ -39,6 +39,7 @@ set -euo pipefail
 CTID="${CTID:-106}"
 SYNCTHING_CTID="${SYNCTHING_CTID:-204}"
 DEST="${DEST:-/srv/syncthing/InfraBackup}"
+PATH="/usr/local/lib/lab/bin:$PATH" # pct also reaches containers on another host
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

@@ -608,10 +608,44 @@ class Containers(unittest.TestCase):
             plans[0].args[2], {containers.address(n): "create" for n in ("dns", "photos")}
         )
 
+    def test_two_hosts(self):
+        guests = [{"vmid": 209, "name": "app", "type": "lxc", "node": "two"}]
+        memory = {"one": 6, "two": 20}
+        nodes = [{"node": n, "status": "online"} for n in ("one", "two")] + [
+            {"node": "off", "status": "offline"}
+        ]
+
+        def get(path):
+            if path == "/nodes":
+                return nodes
+            if "resources" in path:
+                return guests
+            return {"memory": {"used": 0, "total": memory[path.split("/")[2]] * 2**30}}
+
+        row = lambda i, node: {"id": i, "node": node}
+        code = {"app": row(209, "one"), "lost": row(210, "gone"), "kept": row(211, "one")}
+        ctx = mock.Mock(settings=SETTINGS, facts={"proxmox": {"hosts": ["one", "two"]}})
+        ctx.proxmox.get, ctx.code.read = get, lambda f: copy.deepcopy(code)
+        self.assertEqual(containers.Room(ctx, 512).node, "two")  # the most free memory
+        self.assertEqual(containers.Room(ctx, 512, "one").node, "one")
+        self.assertRaisesRegex(jobs.Stop, "take one to", containers.Room, ctx, 9000, "one")
+        containers.follow(ctx)
+        ctx.code.move.assert_called_once_with({209: "two", 210: "two"})  # moved, and lost
+        hosts = {k: c["node"] for k, c in ctx.code.write.call_args[0][1].items()}
+        self.assertEqual(hosts, {"app": "two", "lost": "two", "kept": "one"})
+        field = next(f for f in containers.JOBS[0].fields if f.name == "host")
+        self.assertEqual([v for v, _ in field.choices(ctx)], ["", "one", "two"])
+        ctx.settings = {**SETTINGS, "proxmox": {**SETTINGS["proxmox"], "node": "one"}}
+        self.assertEqual([v for v, _ in field.choices(ctx)], ["one", "two"])
+        self.assertEqual((field.default(ctx), containers.Room(ctx, 512).node), ("one", "one"))
+        ctx.facts = {"proxmox": {"hosts": ["one"]}}
+        self.assertEqual(field.choices(ctx), [])
+
     def test_the_firewall_is_rebuilt_on_the_host(self):
         kept = TMP / "state/data/opnsense.tgz.enc"
         kept.parent.mkdir(exist_ok=True)
         ctx, asked = mock.Mock(settings=SETTINGS, state=TMP / "state", root=TMP / "repo"), []
+        ctx.facts = good()
         ctx.remote.run = lambda where, command, **k: asked.append(command) or "ok"
         vm = json.loads((TMP / "repo/rebuild/opnsense.json").read_text())
 
@@ -777,6 +811,35 @@ class Helper(unittest.TestCase):
             self.assertEqual(self.ask("proxmox ended backup"), "ran backup\nexit 1\n")
             (TMP / "ct/busy").touch()
             self.ask("proxmox start update", fails=True)
+
+    def test_runs_where_the_guest_is(self):
+        d = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for folder in ("bin", "real", "pve"):
+            (d / folder).mkdir()
+        for name in ("pct", "on-host"):
+            (d / "bin" / name).symlink_to(TMP / "repo/remote/any-host")
+        for name in ("pct", "ssh"):  # both only say how they were called
+            (d / "real" / name).write_text(f'#!/bin/sh\necho "{name} $*"\nexit 3\n')
+            (d / "real" / name).chmod(0o755)
+        here = socket.gethostname().split(".")[0]
+        ids = {"104": {"node": here}, "106": {"node": "two"}}
+        (d / "pve/.vmlist").write_text(json.dumps({"ids": ids}))
+        (d / "pve/.members").write_text(json.dumps({"nodelist": {"two": {"ip": "10.0.10.6"}}}))
+
+        def ask(name, *args):
+            env = {**os.environ, "LAB_PVE": str(d / "pve")}
+            env["PATH"] = f"{d}/bin:{d}/real:{os.environ['PATH']}"
+            r = subprocess.run([d / "bin" / name, *args], env=env, text=True, capture_output=True)
+            return r.returncode, r.stdout.strip() or r.stderr.strip()
+
+        self.assertEqual(ask("pct", "exec", "104", "--", "a b"), (3, "pct exec 104 -- a b"))
+        self.assertEqual(ask("pct", "status", "999"), (3, "pct status 999"))
+        code, said = ask("pct", "exec", "106", "--", "sh", "-c", "a; b 'c'")
+        self.assertEqual((code, said.startswith("ssh -T")), (3, True))
+        end = """root@10.0.10.6 pct exec 106 -- sh -c 'a; b '"'"'c'"'"''"""
+        self.assertTrue(said.endswith(end), said)
+        self.assertTrue(ask("on-host", "two", "uname", "-r")[1].endswith("root@10.0.10.6 uname -r"))
+        self.assertEqual(ask("on-host", "three", "uname"), (1, "Proxmox has no host named three"))
 
     def test_asks_every_place_restic_backs_up_to(self):
         d = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1533,6 +1596,22 @@ class Watch(unittest.TestCase):
         self.assertEqual(unread[0]["outcome"], "unknown")  # not "no backup found"
         self.boot = {}  # it was never meant to start by itself
         self.assertNotIn("started", self.problems())
+
+    def test_the_second_host_is_watched_too(self):
+        two = {"name": "two", "up": True, "disks": [{"name": "local", "used": 95, "of": 100}]}
+        self.parts["server"]["others"] = [two]
+        self.disk["health"] = "FAILED!"
+        self.assertEqual(
+            self.problems(),
+            {
+                "disks": "look at these: SSD on pve reports FAILED!, local on two is 95% full, "
+                "SSD on two reports FAILED!"
+            },
+        )
+        self.disk["health"] = "PASSED"
+        two["up"] = False
+        self.guests.append({**self.late, "node": "two", "status": "unknown"})
+        self.assertEqual(self.problems(), {"started": "stopped: the whole host two"})
 
     def test_one_alert_when_it_breaks_and_one_when_it_works(self):
         self.lab.look_again()
@@ -2327,6 +2406,16 @@ class Updates(unittest.TestCase):
                 "page": ("2026-01-01", "", 0, ""),
             },
         )
+
+    def test_a_second_host_has_its_own_updates(self):
+        ctx = self.ctx({}, {"host-pending two": "a\n", "host-upgrade two": "Installed"})
+        ctx.facts["proxmox"]["hosts"] = ["one", "two"]
+        plan = updates.update_proxmox(ctx, {"host": "two"})
+        self.assertEqual(plan.steps[0].do(), "Installed")
+        self.assertRaisesRegex(
+            jobs.Stop, "no updates", updates.update_proxmox, ctx, {"host": "one"}
+        )
+        self.assertEqual(self.asked, ["host-pending two", "host-upgrade two", "host-pending"])
 
     def test_an_app_and_its_packages(self):
         page = (
@@ -3317,6 +3406,23 @@ class Numbers(unittest.TestCase):
                 ("Third", False, "the folder No is not there"),
             ],
         )
+
+    def test_every_host_has_its_own_numbers(self):
+        node = lambda n, **more: {"type": "node", "node": n, "status": "online", **more}
+        disk = lambda n, used: {"type": "storage", "storage": "local", "node": n} | {
+            "disk": used,
+            "maxdisk": 9,
+        }
+        rows = [node("a", mem=1), node("main", mem=2), disk("a", 3), disk("main", 4)]
+        get = lambda api, path: rows if "resources" in path else []
+        with mock.patch.object(clients.Proxmox, "get", get):
+            got = live.server(
+                SETTINGS, {"proxmox_view_token": "x"}, {"proxmox": {"hosts": ["main", "a"]}}
+            )
+        numbers = [
+            (h["name"], h["memory"]["used"], h["disks"][0]["used"]) for h in (got, *got["others"])
+        ]
+        self.assertEqual(numbers, [("main", 2, 4), ("a", 1, 3)])
 
     def test_offsite_backups(self):
         path, now = live.STATE / "offsite.json", int(time.time())

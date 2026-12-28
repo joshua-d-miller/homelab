@@ -1115,33 +1115,33 @@ function showPrinter(p) {
 // Memory, disks and processor of the Proxmox host.
 function showServer(p) {
   const s = p.server.data;
+  if (!s) return $('server').replaceChildren(down(p.server, 'Proxmox'));
+  const numbers = h =>
+    el(
+      'ul',
+      { className: 'facts' },
+      meter('Processor', h.cpu, 100, 'right now', 'cpu'),
+      meter('Memory', h.memory.used, h.memory.of, `${size(h.memory.used)} of ${size(h.memory.of)}`, 'memory-stick'),
+      h.disks.map(d =>
+        meter(
+          d.name === 'local' ? 'Disk for backups' : d.name === 'local-lvm' ? 'Disk for guests' : d.name,
+          d.used,
+          d.of,
+          `${size(d.used)} of ${size(d.of)}`,
+          'hard-drive'
+        )
+      )
+    );
   $('server').replaceChildren(
-    ...(!s
-      ? [down(p.server, 'Proxmox')]
-      : [
-          el(
-            'ul',
-            { className: 'facts' },
-            meter('Processor', s.cpu, 100, 'right now', 'cpu'),
-            meter(
-              'Memory',
-              s.memory.used,
-              s.memory.of,
-              `${size(s.memory.used)} of ${size(s.memory.of)}`,
-              'memory-stick'
-            ),
-            s.disks.map(d =>
-              meter(
-                d.name === 'local' ? 'Disk for backups' : d.name === 'local-lvm' ? 'Disk for guests' : d.name,
-                d.used,
-                d.of,
-                `${size(d.used)} of ${size(d.of)}`,
-                'hard-drive'
-              )
-            )
-          ),
-          trend(s.trend, `Processor over the last day. Highest ${Math.round(Math.max(...s.trend))}%.`)
-        ].filter(Boolean))
+    ...[
+      s.others.length ? el('h3', {}, s.name) : null,
+      numbers(s),
+      trend(s.trend, `Processor over the last day. Highest ${Math.round(Math.max(...s.trend))}%.`),
+      ...s.others.flatMap(h => [
+        el('h3', {}, h.name),
+        h.up ? numbers(h) : el('p', { className: 'down' }, "This host is off or can't be reached.")
+      ])
+    ].filter(Boolean)
   );
 }
 

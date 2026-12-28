@@ -105,16 +105,18 @@ def build(settings, facts, wifi, server):
 
     box = next((c for c in clients if c["ip"] == settings["proxmox_host"]), None)
     if server:
-        host = node(server["name"], "server", "Proxmox")
-        host["clients"] = [
-            {"name": g["name"] or str(g["id"]), "ip": "", "net": None}
-            for g in (facts["proxmox"] or {}).get("guests", [])
-            if g["running"]
-        ]
-        (
-            by_mac.get(box and box["at"])
-            or (by_mac[switches[0]["mac"]] if len(switches) == 1 else router)
-        )["children"].append(host)
+        others = server.get("others", [])
+        for h in (server, *others):
+            host = node(h["name"], "server", "Proxmox", h.get("up", True))
+            host["clients"] = [
+                {"name": g["name"] or str(g["id"]), "ip": "", "net": None}
+                for g in (facts["proxmox"] or {}).get("guests", [])
+                if g["running"] and (not others or g["node"] == h["name"])
+            ]
+            (
+                by_mac.get(box and box["at"])
+                or (by_mac[switches[0]["mac"]] if len(switches) == 1 else router)
+            )["children"].append(host)
     for c in clients:
         i = net(c["ip"])
         if i is not None:

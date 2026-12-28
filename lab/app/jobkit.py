@@ -73,6 +73,15 @@ class Field:
     hint: str = ""
     optional: bool = False
     default: object = ""  # text, or a function that looks it up
+    skip_one: bool = False  # not asked when there is nothing to choose
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | hosts | ###
+### --------- ###
+# The names of the Proxmox hosts, the main one first.
+def hosts(ctx):
+    return (ctx.facts.get("proxmox") or {}).get("hosts", [])
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------- ###

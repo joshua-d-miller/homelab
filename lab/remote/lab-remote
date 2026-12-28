@@ -38,6 +38,8 @@ DNS, HOMEKIT, HOMEPAGE, SYNC, FIREWALL, OWN = (
     os.environ.get("LAB_CTID", "106"),
 )
 CODE = "/srv/syncthing/InfraBackup"  # where infra-backup puts the page's code
+# pct and qm that also reach guests on the cluster's other hosts
+os.environ["PATH"] = "/usr/local/lib/lab/bin:" + os.environ.get("PATH", "/usr/sbin:/usr/bin")
 LOGS = os.environ.get("LAB_LOGS", "/var/log")
 POOL = "terraform"  # only containers built from the page are in it
 NAMES, SERVICES = "/etc/dns-sync/names.ini", "/opt/homepage/config/services.yaml"
@@ -515,10 +517,11 @@ def app_update(ct):
 ### ---------------- ###
 ### | host_pending | ###
 ### ---------------- ###
-# Prints the updates that wait on this host.
-def host_pending():
-    run("apt-get", "update", "-qq")
-    plan = run("apt-get", "-s", "dist-upgrade")
+# Prints the updates that wait on this host, or on another one of the cluster.
+def host_pending(host=None):
+    there = ("on-host", host) if host else ()
+    run(*there, "apt-get", "update", "-qq")
+    plan = run(*there, "apt-get", "-s", "dist-upgrade")
     if re.search(r"^Remv (proxmox-ve|pve-manager|qemu-server) ", plan, re.M):
         sys.exit(
             "this update would remove Proxmox itself, so its package sources are wrong. Check "
@@ -530,10 +533,12 @@ def host_pending():
 ### ---------------- ###
 ### | host_upgrade | ###
 ### ---------------- ###
-# Installs the updates on this host. Restarts nothing.
-def host_upgrade():
+# Installs the updates on this host, or on another one. Restarts nothing.
+def host_upgrade(host=None):
+    there = ("on-host", host) if host else ()
     # In its own unit, so it finishes even when the network or this login drops halfway.
     run(
+        *there,
         "systemd-run",
         "--unit=lab-host-upgrade",
         "--collect",
@@ -548,7 +553,7 @@ def host_upgrade():
         "dist-upgrade",
     )
     newest = (
-        run("sh", "-c", "ls /boot/vmlinuz-* | sort -V | tail -1")
+        run(*there, "sh", "-c", "ls /boot/vmlinuz-* | sort -V | tail -1")
         .strip()
         .removeprefix("/boot/vmlinuz-")
     )
@@ -556,7 +561,7 @@ def host_upgrade():
         "Installed"
         + (
             ""
-            if os.uname().release == newest
+            if run(*there, "uname", "-r").strip() == newest
             else ". There is a new kernel: restart Proxmox when nobody minds, because "
             "everything goes down with it"
         )
@@ -742,8 +747,8 @@ COMMANDS = {
     rf"proxmox status {CT}": lambda c: print(run("pct", "status", container(c))),
     rf"proxmox app {CT} ([a-z0-9-]+)": app,
     rf"proxmox app-update {CT}": app_update,
-    r"proxmox host-pending": host_pending,
-    r"proxmox host-upgrade": host_upgrade,
+    r"proxmox host-pending(?: ([A-Za-z0-9][A-Za-z0-9-]*))?": host_pending,
+    r"proxmox host-upgrade(?: ([A-Za-z0-9][A-Za-z0-9-]*))?": host_upgrade,
     r"proxmox opnsense (new|check|delete) (real|test)": opnsense,
     r"proxmox start (update|backup)": behind,
     r"proxmox ended (update|backup)": ended,

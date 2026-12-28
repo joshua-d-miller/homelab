@@ -21,7 +21,7 @@ import json, os, re, threading, time
 
 import addons, live, modules, upgrade
 from clients import ApiError, request
-from jobkit import Job, Plan, Step, Stop, snapshot
+from jobkit import Field, Job, Plan, Step, Stop, hosts, snapshot
 
 FILE = "updates.json"
 # Apps from community-scripts.org, by the name of their container: where their releases are listed.
@@ -139,12 +139,14 @@ def opnsense_row(ctx):
 ### --------------- ###
 ### | proxmox_row | ###
 ### --------------- ###
-# Proxmox's version and updates.
-def proxmox_row(ctx):
-    node = ctx.settings["proxmox"]["node"] or ctx.proxmox.get("/nodes")[0]["node"]
+# Proxmox's version and updates, on the main host or another one.
+def proxmox_row(ctx, host=""):
+    node = host or next(iter(hosts(ctx)), "") or ctx.proxmox.get("/nodes")[0]["node"]
     return {
         "version": ctx.proxmox.get(f"/nodes/{node}/status")["pveversion"].split("/")[1],
-        "waiting": len(ctx.remote.run("proxmox", "host-pending", timeout=600).splitlines()),
+        "waiting": len(
+            ctx.remote.run("proxmox", f"host-pending {host}".strip(), timeout=600).splitlines()
+        ),
     }
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -209,6 +211,16 @@ def look(ctx):
         every = [
             ("opnsense", "OPNsense", "update-opnsense", {}, lambda: opnsense_row(ctx)),
             ("proxmox", "Proxmox", "update-proxmox", {}, lambda: proxmox_row(ctx)),
+            *(
+                (
+                    f"proxmox-{h}",
+                    f"Proxmox on {h}",
+                    "update-proxmox",
+                    {"host": h},
+                    lambda h=h: proxmox_row(ctx, h),
+                )
+                for h in hosts(ctx)[1:]
+            ),
         ]
         every += (
             [("home_assistant", "Home Assistant", "update-ha", {}, lambda: home_assistant_row(ctx))]
@@ -360,21 +372,26 @@ def update_opnsense(ctx, v):
 ### ------------------ ###
 ### | update_proxmox | ###
 ### ------------------ ###
-# Job: installs the updates on the Proxmox host.
+# Job: installs the updates on a Proxmox host. The main one needs no name.
 def update_proxmox(ctx, v):
-    pending = ctx.remote.run("proxmox", "host-pending", timeout=600).strip()
+    host = v.get("host", "")
+    if host in hosts(ctx)[:1]:
+        host = ""
+    pending = ctx.remote.run("proxmox", f"host-pending {host}".strip(), timeout=600).strip()
     if not pending:
         raise Stop("Proxmox has no updates waiting")
     n = len(pending.splitlines())
     return Plan(
         [
-            f"Install {n} update{'s' * (n > 1)} on the Proxmox host",
+            f"Install {n} update{'s' * (n > 1)} on the Proxmox host {host}".strip(),
             "Nothing is restarted. The last step says whether a restart is needed",
         ],
         [
             Step(
                 "Install the updates",
-                lambda: ctx.remote.run("proxmox", "host-upgrade", timeout=3600).strip(),
+                lambda: ctx.remote.run(
+                    "proxmox", f"host-upgrade {host}".strip(), timeout=3600
+                ).strip(),
             )
         ],
         detail=pending,
@@ -396,5 +413,15 @@ JOBS = [
         "Updates",
         "The host's own updates, without a restart.",
         update_proxmox,
+        (
+            Field(
+                "host",
+                "Proxmox host",
+                kind="select",
+                choices=lambda c: [(h, h) for h in hosts(c)],
+                optional=True,
+                skip_one=True,
+            ),
+        ),
     ),
 ]

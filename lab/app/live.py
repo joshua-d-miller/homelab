@@ -192,32 +192,44 @@ def wifi(s, k, facts):
 ### ---------- ###
 ### | server | ###
 ### ---------- ###
-# Processor, memory, disks and guests of the Proxmox host.
+# Processor, memory, disks and guests of the Proxmox host. "others" has the
+# same numbers for the other hosts of its cluster.
 def server(s, k, facts):
     p = Proxmox(s, k)
     rows = p.get("/cluster/resources")
-    node = next(r for r in rows if r["type"] == "node")
+    main = next(iter((facts.get("proxmox") or {}).get("hosts", [])), "")
+    nodes = sorted(
+        (r for r in rows if r["type"] == "node"), key=lambda r: (r["node"] != main, r["node"])
+    )
     guests = [r for r in rows if r["type"] in ("lxc", "qemu") and not r.get("template")]
+
+    def numbers(node):
+        return {
+            "name": node["node"],
+            "up": node.get("status") != "offline",
+            "cpu": 100 * node.get("cpu", 0),
+            "days": node.get("uptime", 0) // 86400,
+            "memory": {"used": node.get("mem", 0), "of": node.get("maxmem", 0)},
+            "disks": [
+                {"name": r["storage"], "used": r["disk"], "of": r["maxdisk"]}
+                for r in sorted(rows, key=lambda r: r.get("storage", ""))
+                if r["type"] == "storage" and r.get("maxdisk") and r.get("node") == node["node"]
+            ],
+        }
+
     if time.time() - _trend["at"] > 300:
         _trend.update(
             at=time.time(),
             rows=[
                 round(100 * r["cpu"], 1)
-                for r in p.get(f"/nodes/{node['node']}/rrddata?timeframe=day")
+                for r in p.get(f"/nodes/{nodes[0]['node']}/rrddata?timeframe=day")
                 if r.get("cpu") is not None
             ],
         )
     return {
-        "name": node["node"],
-        "cpu": 100 * node["cpu"],
-        "days": node.get("uptime", 0) // 86400,
+        **numbers(nodes[0]),
         "trend": _trend["rows"],
-        "memory": {"used": node["mem"], "of": node["maxmem"]},
-        "disks": [
-            {"name": r["storage"], "used": r["disk"], "of": r["maxdisk"]}
-            for r in sorted(rows, key=lambda r: r.get("storage", ""))
-            if r["type"] == "storage" and r.get("maxdisk")
-        ],
+        "others": [numbers(n) for n in nodes[1:]],
         "running": sum(g["status"] == "running" for g in guests),
         "guests": len(guests),
         "stopped": sorted(
@@ -609,27 +621,27 @@ def backups(s, k, facts):
         return _saved["rows"]
 
     def proxmox():
-        p, tasks = Proxmox(s, k), []
-        for node in {g["node"] for g in (facts.get("proxmox") or {}).get("guests", [])}:
-            tasks += [
-                t
-                for t in p.get(f"/nodes/{node}/tasks?typefilter=vzdump&limit=20")
-                if t.get("endtime")
-            ]
-        last = max(tasks, key=lambda t: t["endtime"], default=None)
-        good = last and (
-            last.get("status") == "OK" or str(last.get("status")).startswith("WARNINGS")
-        )
-        return [
-            {
-                "name": "Containers and VMs",
-                "at": last["endtime"] if last else 0,
-                "ok": bool(good),
-                "note": (
-                    "" if good else str(last.get("status"))[:120] if last else "no backup found"
-                ),
-            }
-        ]
+        p, rows = Proxmox(s, k), []
+        nodes = {g["node"] for g in (facts.get("proxmox") or {}).get("guests", [])}
+        for node in sorted(nodes) or [""]:
+            tasks = p.get(f"/nodes/{node}/tasks?typefilter=vzdump&limit=20") if node else []
+            last = max(
+                (t for t in tasks if t.get("endtime")), key=lambda t: t["endtime"], default=None
+            )
+            good = last and (
+                last.get("status") == "OK" or str(last.get("status")).startswith("WARNINGS")
+            )
+            rows.append(
+                {
+                    "name": "Containers and VMs" + (f" on {node}" if len(nodes) > 1 else ""),
+                    "at": last["endtime"] if last else 0,
+                    "ok": bool(good),
+                    "note": (
+                        "" if good else str(last.get("status"))[:120] if last else "no backup found"
+                    ),
+                }
+            )
+        return rows
 
     def home_assistant():
         r = HomeAssistant(s, k).ws({"type": "backup/info"})[0]

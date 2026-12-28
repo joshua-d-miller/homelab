@@ -43,6 +43,7 @@ VM = json.loads((HERE / "opnsense.json").read_text())
 MIRROR = "https://pkg.opnsense.org/releases/"
 CACHE = pathlib.Path("/var/lib/lab-opnsense")
 OWN = os.environ.get("CTID", "106")
+os.environ["PATH"] = f"{HERE / 'bin'}:{os.environ['PATH']}"  # reaches the page on another host
 UNFINISHED = "lab-unfinished"  # a VM without this tag is never deleted
 NETNS, LAN, WAN = "labtest", "labtest0", "labtest1"  # bridges that lead nowhere
 KEPT = "data/opnsense.tgz.enc"

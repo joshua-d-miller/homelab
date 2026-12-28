@@ -127,6 +127,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             )
         if p == "/cluster/backup-info/not-backed-up":
             return self.reply([{"vmid": i, "name": NAMES[i], "type": "lxc"} for i in S["unsaved"]])
+        if p == "/cluster/status":
+            return self.reply([{"type": "node", "name": "pve", "local": 1, "online": 1}])
         if p == "/nodes":
             return self.reply([{"node": "pve", "status": "online"}])
         if p == "/nodes/pve/status":

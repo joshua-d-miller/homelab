@@ -30,6 +30,14 @@
 set -euo pipefail
 
 CTID="${CTID:-106}"
+HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+# From here on, pct also reaches containers on another host of the cluster.
+mkdir "$TMP/bin"
+install -m 755 "$HERE/remote/any-host" "$TMP/bin/any-host"
+for name in pct qm on-host; do ln -s any-host "$TMP/bin/$name"; done
+PATH="$TMP/bin:$PATH"
 # One that exists keeps its address.
 [ -n "${ADDRESS:-}" ] ||
     ADDRESS="$(pct config "$CTID" 2>/dev/null | sed -nE 's/^net0:.*[ ,]ip=([0-9.]+\/[0-9]+).*/\1/p')"
@@ -37,10 +45,7 @@ ADDRESS="${ADDRESS:-10.0.10.21/24}"
 GATEWAY="${GATEWAY:-10.0.10.1}"
 RESTORE="${RESTORE:-}"
 IP="${ADDRESS%/*}"
-HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 REPO=/opt/homelab-private
-TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP"' EXIT
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 # MESSAGES
@@ -194,7 +199,8 @@ step "Installing the helper on this host"
 command -v python3 >/dev/null || apt-get install -y -qq python3 >/dev/null
 sed "s/\"LAB_CTID\", \"106\"/\"LAB_CTID\", \"$CTID\"/" "$HERE/remote/lab-remote" > "$TMP/lab-remote"
 install -m 755 "$TMP/lab-remote" /usr/local/sbin/lab-remote
-install -d /usr/local/lib/lab
+install -d /usr/local/lib/lab/bin
+cp -dpf "$TMP/bin/"* /usr/local/lib/lab/bin/
 install -m 755 "$HERE/rebuild/opnsense.py" /usr/local/lib/lab/opnsense.py
 [ ! -d "$HERE/local" ] && [ -e /usr/local/lib/lab/opnsense.json ] ||
     install -m 600 "$HERE/rebuild/opnsense.json" /usr/local/lib/lab/opnsense.json

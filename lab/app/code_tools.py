@@ -147,14 +147,15 @@ class Code:
             )
         return plan
 
-    # Tells the state that Proxmox's host has another name now. It only passes
-    # through memory, and is encrypted again when it is saved.
-    def rename_host(self, old, new):
+    # Tells the state which Proxmox host each container is on, by number. It
+    # only passes through memory, and is encrypted again when it is saved.
+    def move(self, hosts):
         state = json.loads(self.tofu("proxmox", "state", "pull").stdout or "{}")
         for r in state.get("resources", []):
             for i in r["instances"]:
-                if i["attributes"].get("node_name") in old:
-                    i["attributes"]["node_name"] = new
+                a = i["attributes"]
+                if "node_name" in a:
+                    a["node_name"] = hosts.get(int(a["id"]), a["node_name"])
         if state:
             state["serial"] += 1
             self.tofu("proxmox", "state", "push", "-", stdin=json.dumps(state))
