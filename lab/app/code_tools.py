@@ -17,7 +17,7 @@
 #   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-import json, os, pathlib, subprocess, tempfile
+import json, os, pathlib, re, subprocess, tempfile
 
 from clients import ApiError, proxmox_way
 from jobkit import Stop
@@ -68,9 +68,9 @@ class Code:
             **({"SSL_CERT_FILE": ca} if ca else {}),
         }
 
-    def tofu(self, part, *args, ok=(0,), timeout=900, stdin=None):
+    def tofu(self, part, *args, ok=(0,), timeout=900, stdin=None, folder=None):
         r = subprocess.run(
-            ["tofu", f"-chdir={self.root / part}", *args],
+            ["tofu", f"-chdir={folder or self.root / part}", *args],
             env=self.env(part),
             input=stdin,
             text=True,
@@ -81,9 +81,9 @@ class Code:
             if part == "opnsense" and "status code 403" in r.stderr:
                 raise ApiError(
                     "OPNsense refused access. Give the lab-jobs user these privileges: "
-                    "'Firewall: Rules [new]' "
-                    "(just 'Firewall: Rules' from 26.7 on), 'Firewall: Alias: Edit', and the "
-                    "others listed in the README"
+                    "'Firewall: Rules' ('Firewall: Rules [new]' before 26.7), 'Firewall: Alias: Edit', "
+                    "'Interfaces: VLAN', 'Firewall: NAT: Source NAT' and 'Destination NAT', and "
+                    "the others listed in the README"
                 )
             lines = [l.strip("│╷╵ ") for l in r.stderr.splitlines()]
             raise ApiError("OpenTofu stopped: " + " ".join(l for l in lines if l)[:900])
@@ -93,8 +93,15 @@ class Code:
         text = (self.root / file).read_text()
         return json.loads(text) if file.endswith(".json") else text
 
+    # A file that may not be there yet. None then.
+    def maybe(self, file):
+        return self.read(file) if (self.root / file).exists() else None
+
+    # None deletes the file.
     def write(self, file, data):
         path = self.root / file
+        if data is None:
+            return path.unlink(missing_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
             f.write(
                 json.dumps(data, indent=2, sort_keys=True) + "\n"
@@ -108,7 +115,7 @@ class Code:
     # action}; None accepts anything.
     def plan(self, part, edits=None, expect=None):
         edits = edits or {}
-        before = {f: self.read(f) for f in edits}
+        before = {f: self.maybe(f) for f in edits}
         (self.state / "plans").mkdir(mode=0o700, exist_ok=True)
         fd, file = tempfile.mkstemp(dir=self.state / "plans", suffix=".tfplan")
         os.close(fd)
@@ -134,6 +141,15 @@ class Code:
         plan.found = {
             c["address"]: c["change"]["before"] for c in shown.get("resource_changes", [])
         }
+        # What is in settings.tf has no key in brackets. prevent_destroy there
+        # does nothing once the whole block is gone from the file.
+        gone = [a for a, x in changes.items() if "delete" in x and "[" not in a]
+        if gone:
+            plan.discard()
+            raise ApiError(
+                f"this would delete {', '.join(gone)}, which was made by hand. Put it back in "
+                f"{part}/settings.tf, or delete it in the system itself and copy the settings again"
+            )
         if expect is not None and changes != expect:
             plan.discard()
             extra = [f"{v} {k}" for k, v in changes.items() if expect.get(k) != v]
@@ -165,6 +181,43 @@ class Code:
         shown = json.loads(self.tofu(part, "show", "-json").stdout)
         rows = shown.get("values", {}).get("root_module", {}).get("resources", [])
         return {r["values"]["id"]: r["index"] for r in rows if r["type"] == kind}
+
+    # {kind: {the other system's ID: its name in settings.tf}}.
+    def named(self, part):
+        shown, out = json.loads(self.tofu(part, "show", "-json").stdout), {}
+        for r in shown.get("values", {}).get("root_module", {}).get("resources", []):
+            if "index" not in r:
+                out.setdefault(r["type"], {})[r["values"]["id"]] = r["name"]
+        return out
+
+    # The code OpenTofu writes for things that exist. It works in an empty
+    # folder, so it also writes what the state already has.
+    def written(self, part, imports):
+        with tempfile.TemporaryDirectory(dir=self.state) as d:
+            folder, real = pathlib.Path(d), self.root / part
+            versions = (real / "versions.tf").read_text()
+            (folder / "versions.tf").write_text(
+                re.sub(r'(?ms)^  backend "local" \{.*?^  \}\n', "", versions)
+            )
+            (folder / "imports.tf").write_text(imports)
+            (folder / ".terraform").mkdir()
+            (folder / ".terraform/providers").symlink_to(real / ".terraform/providers")
+            (folder / ".terraform.lock.hcl").write_bytes(
+                (real / ".terraform.lock.hcl").read_bytes()
+            )
+            made = folder / "made.tf"
+            self.tofu(
+                part,
+                "plan",
+                "-input=false",
+                "-no-color",
+                f"-generate-config-out={made}",
+                folder=folder,
+            )
+            return made.read_text()
+
+    def neat(self, part, text):
+        return self.tofu(part, "fmt", "-", stdin=text).stdout
 
     def differs(self, part):
         return (
@@ -199,7 +252,7 @@ class Plan:
         )
 
     def apply(self):
-        if any(self.code.read(f) != data for f, data in self.before.items()):
+        if any(self.code.maybe(f) != data for f, data in self.before.items()):
             raise ApiError("the code was edited after the preview. Preview it again")
         # a saved plan still reads these files when it is applied
         for f, data in self.edits.items():

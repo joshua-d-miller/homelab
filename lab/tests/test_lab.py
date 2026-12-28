@@ -43,7 +43,7 @@ sys.path[:0] = [str(TMP / "repo/app"), str(HERE)]
 from unittest import mock
 
 # noqa: E402
-import addons, boards, clients, collect, containers, firewall, icon, jobs, lab as labs
+import addons, adopt, boards, clients, collect, containers, firewall, icon, jobs, lab as labs
 import lists, live, modules, netmap, page, push, rebuild, roadmap, rules, server, source
 import speed, tailnet, updates, upgrade, watch, wifi
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
@@ -698,6 +698,130 @@ class Containers(unittest.TestCase):
             page.shell(g, SETTINGS),
         )
         self.assertEqual(page.shell({**g, "running": False}, SETTINGS), "—")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | Adopt | ###
+### --------- ###
+# Copying settings into the code, and putting everything back.
+class Adopt(unittest.TestCase):
+    MADE = (
+        '# __generated__ by OpenTofu\nresource "x" "b" {\n  a = null # sensitive\n  tag = 2\n}\n\n'
+        '# __generated__ by OpenTofu\nresource "x" "a" {\n  tag = 1\n}\n'
+    )
+
+    def test_names_stay_and_are_never_the_same(self):
+        there = {"1": "Guest", "2": "Guest", "3": "10.0.10.0/24", "4": "", "5": "Renamed"}
+        self.assertEqual(
+            adopt.names(there, {"5": "old", "9": "gone"}),
+            {"5": "old", "4": "unnamed", "3": "_10_0_10_0_24", "1": "guest", "2": "guest_2"},
+        )
+        text = adopt.tidy(self.MADE)
+        self.assertLess(text.index('"a"'), text.index('"b"'))
+        self.assertNotIn("null", text)
+        self.assertNotIn("#", text)
+        self.assertEqual(text.count("prevent_destroy = true"), 2)
+
+    def copy(self, changes, known={}, fails=()):
+        code, calls = mock.Mock(), []
+
+        def written(part, imports):
+            if any(f in imports for f in fails):
+                raise clients.ApiError("not allowed")
+            return self.MADE
+
+        def plan(part, edits):
+            calls.append(edits)
+            return mock.Mock(changes=changes.pop(0), edits=edits)
+
+        code.named.return_value, code.maybe.return_value = known, None
+        code.written, code.plan, code.neat = written, plan, lambda part, text: text
+        get = lambda p: ([{"id": "job"}] if "backup" in p else [{"storage": "s" + p[-3:]}])
+        ctx = mock.Mock(code=code, proxmox=mock.Mock(get=get))
+        return adopt.copy_settings(ctx, {"system": "proxmox"}), calls
+
+    def test_only_a_perfect_copy_goes_in(self):
+        plan, calls = self.copy([{}], fails=("lvmthin",))
+        self.assertEqual(len(calls), 1)
+        self.assertIn("Not copied: disk storage. not allowed", plan.lines)
+        self.assertIn("proxmox_backup_job.job", calls[0]["proxmox/adopt-settings.tf"])
+        plan, calls = self.copy([{"proxmox_backup_job.job": "update"}, {}])
+        self.assertNotIn("proxmox_backup_job", calls[1]["proxmox/adopt-settings.tf"])
+        self.assertRaisesRegex(
+            jobs.Stop,
+            "not the same as the code yet",
+            self.copy,
+            [{'module.container["a"].x': "update"}],
+        )
+        # what is in the code already must not drop out of it because of an error
+        known = {"proxmox_storage_lvmthin": {"sthin": "a"}}
+        self.assertRaisesRegex(
+            jobs.Stop, "nothing was changed", self.copy, [{}], known, ("lvmthin",)
+        )
+
+    def test_nothing_made_by_hand_is_deleted(self):
+        code = jobs.Code(TMP / "repo", TMP / "state", SETTINGS, {})
+        for address, stops in (("opnsense_interfaces_vlan.iot", True), ('m.c["a"].this', False)):
+            row = {"address": address, "change": {"actions": ["delete"], "before": {}}}
+            out = mock.Mock(stdout=json.dumps({"resource_changes": [row]}))
+            with self.subTest(address), mock.patch.object(code, "tofu", return_value=out):
+                if stops:
+                    self.assertRaisesRegex(clients.ApiError, "made by hand", code.plan, "opnsense")
+                else:
+                    plan = code.plan("opnsense")
+                    self.assertEqual(plan.changes, {address: "delete"})
+                    plan.discard()
+        self.assertEqual([*(TMP / "state/plans").iterdir()], [])
+
+    def match(self, plans, lost=(), wifi_says="Omada already matches the code"):
+        ctx = mock.Mock(settings=SETTINGS)
+        ctx.code.read.return_value = {}
+
+        def plan(part):
+            changes = plans[part].pop(0)
+            if isinstance(changes, Exception):
+                raise changes
+            return mock.Mock(changes=changes, text=part, apply=lambda: f"applied {part}")
+
+        ctx.code.plan = plan
+        same = lambda c, v: (_ for _ in ()).throw(jobs.Stop("Tailscale already matches the code"))
+        air = lambda c, v: (_ for _ in ()).throw(jobs.Stop(wifi_says))
+        with (
+            mock.patch.object(adopt, "lost", lambda c: list(lost)),
+            mock.patch.object(tailnet, "match_policy", same),
+            mock.patch.object(wifi, "match_wifi", air),
+        ):
+            return adopt.match_all(ctx, {})
+
+    def test_everything_is_checked_and_put_back(self):
+        self.assertRaisesRegex(
+            jobs.Stop, "Everything matches", self.match, {"opnsense": [{}], "proxmox": [{}]}
+        )
+        vlan = {"opnsense_interfaces_vlan.iot": "create"}
+        plan = self.match({"opnsense": [vlan, vlan], "proxmox": [clients.ApiError("off")]})
+        self.assertEqual(plan.lines, ["OPNsense: create VLAN iot", "Proxmox was not checked: off"])
+        self.assertEqual(plan.steps[0].do(), "applied opnsense")
+        more = {**vlan, "opnsense_kea_subnet.x": "update"}
+        plan = self.match({"opnsense": [vlan, more], "proxmox": [{}]})
+        self.assertRaisesRegex(jobs.Stop, "after the preview", plan.steps[0].do)
+        # a lost container is rebuilt with its data, not only created
+        gone = {containers.address("dns"): "create"}
+        plan = self.match({"opnsense": [{}], "proxmox": [gone]}, ["dns"])
+        self.assertEqual([s.label for s in plan.steps], ["Rebuild dns"])
+
+    def test_a_rebuild_that_fails_cleans_up(self):
+        did = []
+
+        def fail():
+            raise clients.ApiError("no internet")
+
+        steps = [
+            jobs.Step("Create it", lambda: did.append("made"), lambda: did.append("removed")),
+            jobs.Step("Follow the recipe", fail),
+        ]
+        with mock.patch.object(rebuild, "rebuild", lambda c, v: jobs.Plan([], steps)):
+            self.assertRaisesRegex(clients.ApiError, "no internet", adopt.whole, None, "dns")
+        self.assertEqual(did, ["made", "removed"])
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------- ###

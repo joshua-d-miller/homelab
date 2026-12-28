@@ -264,6 +264,11 @@ for user in labview labbuild; do
         pveum user add "$user@pve" --comment "Lab page"
 done
 pveum acl modify / --users labview@pve,labbuild@pve --roles PVEAuditor
+# To change backup jobs and storage from the code. Only on / itself, not on the hosts below it.
+pveum role add LabConfig --privs Sys.Modify,Datastore.Allocate >/dev/null 2>&1 ||
+    pveum role modify LabConfig --privs Sys.Modify,Datastore.Allocate
+pveum acl modify / --users labbuild@pve --roles LabConfig --propagate 0
+pveum acl modify /storage --users labbuild@pve --roles LabConfig --propagate 1
 pveum acl modify /pool/terraform --users labbuild@pve --roles PVEVMAdmin,PVEPoolUser
 pveum acl modify /storage/local-lvm --users labbuild@pve --roles PVEDatastoreUser
 pveum acl modify /storage/local --users labbuild@pve --roles PVEDatastoreUser

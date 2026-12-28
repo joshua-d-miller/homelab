@@ -20,8 +20,8 @@
 import upgrade
 
 FOLDERS = {
-    "opnsense": "OPNsense: names, addresses, blocklists and the firewall",
-    "proxmox": "Proxmox: containers",
+    "opnsense": "OPNsense: names, addresses, networks, blocklists and the firewall",
+    "proxmox": "Proxmox: containers, backup jobs and storage",
     "tailscale": "Tailscale: who can reach what",
 }
 ABOUT = {
@@ -34,6 +34,8 @@ ABOUT = {
     "rules.json": "The firewall rules",
     "lists.json": "The named lists that rules use",
     "containers.json": "The containers built from code",
+    "settings.tf": "Settings that were made by hand, written down by OpenTofu",
+    "adopt-settings.tf": "The same as adopt.json, for settings.tf",
     "adopt.json": "What OpenTofu is taking over right now. Empty the rest of the time",
     "adopt-lists.json": "The same, for the named lists",
     "policy.hujson": "Tailscale's whole policy",

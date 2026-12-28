@@ -19,7 +19,7 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import datetime, ipaddress, json, re, socket, ssl, time
 
-import addons, boards, collect, containers, firewall, lists, modules, netmap, rebuild
+import addons, adopt, boards, collect, containers, firewall, lists, modules, netmap, rebuild
 import tailnet, updates, upgrade, wifi
 from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox, Remote, Tailscale, tls
 from code_tools import Code, reservation
@@ -1163,15 +1163,7 @@ def match_code(ctx, v):
     if not tf.changes:
         tf.discard()
         raise Stop("OPNsense already matches the code")
-    code = ctx.code.read(firewall.FILE)
-    known = {
-        f'{firewall.KIND}.rule["{n}"]': f"firewall rule '{r.get('description') or n}'"
-        for n, r in code.items()
-    }
-    known.update(
-        (lists.address(n), f"firewall list {r['name']}")
-        for n, r in ctx.code.read(lists.FILE).items()
-    )
+    known = lists.titles(ctx)
     title = lambda k: known.get(k, k)
     return Plan(
         ["Make OPNsense match what is in git:"]
@@ -1543,6 +1535,7 @@ JOBS = {
         *updates.JOBS,
         *containers.JOBS,
         *rebuild.JOBS,
+        *adopt.JOBS,
         *upgrade.JOBS,
         *addons.every("JOBS"),
         *firewall.JOBS,

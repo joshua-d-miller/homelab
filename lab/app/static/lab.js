@@ -143,7 +143,7 @@ function showView() {
   arriving = true;
 }
 
-const FIX = { code: 'match-code', certificates: 'use-wildcard' }; // checks that one job can put right
+const FIX = { code: 'match-all', certificates: 'use-wildcard' }; // checks that one job can put right
 
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
 // ----------- //
@@ -253,6 +253,8 @@ const JOB_ICONS = {
   'update-opnsense': 'shield',
   'update-proxmox': 'server',
   'match-code': 'git-compare',
+  'match-all': 'git-compare',
+  'copy-settings': 'file-text',
   describe: 'network',
   'set-up-page': 'layout-dashboard',
   'phone-alerts': 'triangle-alert',

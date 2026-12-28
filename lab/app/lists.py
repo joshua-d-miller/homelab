@@ -46,6 +46,17 @@ HELD = {
 }
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | titles | ###
+### ---------- ###
+# {OpenTofu's address: words} for the rules and lists of the firewall.
+def titles(ctx):
+    return {
+        f'{firewall.KIND}.rule["{n}"]': f"firewall rule '{r.get('description') or n}'"
+        for n, r in ctx.code.read(firewall.FILE).items()
+    } | {address(n): f"firewall list {r['name']}" for n, r in ctx.code.read(FILE).items()}
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###
 ### | address | ###
 ### ----------- ###

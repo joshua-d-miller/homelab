@@ -4,6 +4,8 @@
 ./tailscale/*.json
 ./tailscale/policy.hujson
 ./proxmox/containers.json
+./opnsense/settings.tf
+./proxmox/settings.tf
 ./*/.terraform.lock.hcl
 ./dashboards
 ./facts

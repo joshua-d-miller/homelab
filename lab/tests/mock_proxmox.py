@@ -50,6 +50,36 @@ S = {
         for i, n in NAMES.items()
     },
     "made": {},
+    "backup": {
+        "backup-1": {
+            "id": "backup-1",
+            "type": "vzdump",
+            "schedule": "sun 03:00",
+            "storage": "local",
+            "enabled": 1,
+            "all": 1,
+            "mode": "snapshot",
+            "compress": "zstd",
+            "prune-backups": {"keep-last": "1"},
+        }
+    },
+    "storage": {
+        "local": {
+            "storage": "local",
+            "type": "dir",
+            "path": "/var/lib/vz",
+            "content": "iso,vztmpl,backup",
+            "digest": "x",
+        },
+        "local-lvm": {
+            "storage": "local-lvm",
+            "type": "lvmthin",
+            "vgname": "pve",
+            "thinpool": "data",
+            "content": "rootdir,images",
+            "digest": "x",
+        },
+    },
     "used": 11 * G,
     "unsaved": [],
     "calls": [],
@@ -113,18 +143,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     )
                 ] + rows
             return self.reply(rows)
-        if p == "/cluster/backup":
-            return self.reply(
-                [
-                    {
-                        "id": "backup-1",
-                        "schedule": "sun 03:00",
-                        "storage": "local",
-                        "enabled": 1,
-                        "all": 1,
-                    }
-                ]
-            )
+        kind, _, one = p.removeprefix("/cluster").strip("/").partition("/")
+        if kind in ("backup", "storage") and p != "/cluster/storage":
+            rows = S[kind]
+            if self.command == "PUT":
+                form.update({k: int(form[k]) for k in ("enabled", "all") if k in form})
+                if "prune-backups" in form:
+                    pairs = form["prune-backups"].split(",")
+                    form["prune-backups"] = dict(x.split("=") for x in pairs)
+                gone = [k for k in form.pop("delete", "").split(",") if k]
+                rows[one] = {k: v for k, v in {**rows[one], **form}.items() if k not in gone}
+                return self.reply(None)
+            if one:
+                return self.reply(rows.get(one), 200 if one in rows else 500)
+            return self.reply([r for r in rows.values() if q.get("type") in (None, r.get("type"))])
         if p == "/cluster/backup-info/not-backed-up":
             return self.reply([{"vmid": i, "name": NAMES[i], "type": "lxc"} for i in S["unsaved"]])
         if p == "/cluster/status":

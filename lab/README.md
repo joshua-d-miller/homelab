@@ -48,7 +48,7 @@ Save each in your password manager. Press Enter at a prompt to skip one for now.
 | Login | Where | What it needs |
 |---|---|---|
 | OPNsense, view | System → Access → Users: `lab-view` | Only *Diagnostics: Configuration History* and *Deny config write*. Create an API key |
-| OPNsense, jobs | The same: `lab-jobs` | Only *Services: Unbound*, *Services: FreeRADIUS*, *Services: DHCP: Kea(v4)*, *Firewall: Rules [new]* (just *Firewall: Rules* from 26.7 on), *Firewall: Alias: Edit*, *Diagnostics: PF Table IP addresses* and *System: Firmware* (only for updating OPNsense from the page; OPNsense counts it as close to full control, so leave it out if you would rather not). Create an API key |
+| OPNsense, jobs | The same: `lab-jobs` | Only *Services: Unbound*, *Services: FreeRADIUS*, *Services: DHCP: Kea(v4)*, *Firewall: Rules [new]* (just *Firewall: Rules* from 26.7 on), *Firewall: Alias: Edit*, *Firewall: NAT: Destination NAT*, *Firewall: NAT: Source NAT*, *Interfaces: VLAN*, *Diagnostics: PF Table IP addresses* and *System: Firmware* (only for updating OPNsense from the page; OPNsense counts it as close to full control, so leave it out if you would rather not). Create an API key |
 | Omada | Global view → Settings → Platform Integration → Open API | A new app in client mode with the **Viewer** role |
 | Omada, jobs, optional | The same place | A second app in client mode with the **Admin** role, for this site only. Without it the page can look but not change |
 | Nginx Proxy Manager | Users → Add User: `lab` | Not an administrator. Item visibility *All*, Proxy Hosts *Manage*, Access Lists *View*, SSL Certificates *View*, the rest *Hidden* |
@@ -122,13 +122,14 @@ Terraform and OpenTofu work the same way at home as they do at work, whether the
 | **Desired state.** The code says how things should be, not the steps to get there | Read `opnsense/main.tf` beside `opnsense/sites.json`. One block covers every site in the list |
 | **Plan, then apply.** See the change before it happens | `lab opnsense plan`. It should say "No changes" |
 | **Import.** Take over something that already exists | Read the `import` block in `opnsense/main.tf`, then run `lab import-blocklists` and plan again. Your settings came in, and nothing changed |
+| **Generated code.** OpenTofu can write the code for what exists | Run **Copy settings into the code** and read `opnsense/settings.tf`. Change a description there, plan, then run **Check everything against the code** |
 | **State.** What the tool believes it made | `lab opnsense state list`. The file is encrypted, and never in git |
-| **Drift.** Someone changed it by hand | Edit the description of a published site's DNS override in OPNsense. Run `lab check` and see it fail, then `lab job match-code` to put it back |
+| **Drift.** Someone changed it by hand | Edit the description of a published site's DNS override in OPNsense. Run `lab check` and see it fail, then `lab job match-all` to put it back |
 | **Guard rails.** Some things should never be deleted by accident | Find `prevent_destroy`. Remove a policy from `blocklists.json`, plan, read the refusal, then put it back |
 | **Modules.** One recipe, many copies | Read `proxmox/container/`, then build a container with **Create a container**. It picks a free address, installs updates and, if you like, Docker |
 | **Least access.** A login that can't do more than its job | The build login can only touch the Proxmox pool `terraform`. See `bootstrap/install.sh` |
 
-Not everything belongs in Terraform. Restarting Home Assistant is an action, not a state, so it's a job in `app/jobs.py`. VLANs, Wi-Fi and rules on the internet side stay in their own consoles, because one mistake there can lock you out of the page that would fix it. The nightly checks watch them instead.
+Not everything belongs in Terraform. Restarting Home Assistant is an action, not a state, so it's a job in `app/jobs.py`. Which cable or VLAN each network of OPNsense uses stays in its console, because one mistake there can lock you out of the page that would fix it.
 
 ## Modules
 
@@ -173,8 +174,8 @@ The page runs from a git repository on your own server, in `/opt/homelab-private
 
 | | Public | Local |
 |---|---|---|
-| What | The code: `app/`, `bootstrap/`, `remote/`, `rebuild/`, `tests/`, and every `.tf` file | What describes your home, and your own additions |
-| Which files | Everything that isn't local | The folder `local/`, and what `bootstrap/local.txt` lists: your settings, the `.json` lists OpenTofu reads, the Tailscale policy, dashboards, the roadmap, guides and recorded facts |
+| What | The code: `app/`, `bootstrap/`, `remote/`, `rebuild/`, `tests/`, and every `.tf` file except `settings.tf` | What describes your home, and your own additions |
+| Which files | Everything that isn't local | The folder `local/`, and what `bootstrap/local.txt` lists: your settings, the `.json` lists OpenTofu reads, `settings.tf`, the Tailscale policy, dashboards, the roadmap, guides and recorded facts |
 | Comes from | This repository on GitHub | You, and the jobs on the page |
 | An update | Replaces it | Never touches it |
 
@@ -233,16 +234,24 @@ git clone homelab-private.bundle homelab-private
 cd homelab-private && RESTORE=../infra-backup.tgz bootstrap/install.sh
 ```
 
-Both ask for the state passphrase. If Proxmox lacks one of the two networks, the first command says what to make. Then the proxy, then DNS, on the host:
+Both ask for the state passphrase. If Proxmox lacks one of the two networks, the first command says what to make. Restore the containers without a recipe from their Proxmox backups. Then let the page do the rest, on the host:
 
 ```sh
-pct exec <infra ID> -- lab job rebuild-container container=nginxproxymanager
-pct exec <infra ID> -- lab job rebuild-container container=dns
+pct exec <infra ID> -- lab job match-all
 ```
 
-Restore the containers without a recipe from their Proxmox backups.
+It builds every container that has a recipe and is missing, puts its last saved data back, and then changes whatever differs from the code. It shows all of it first and asks.
 
 The page has no name until Nginx Proxy Manager is back, so use that command until then. `infra` needs neither: while Proxmox doesn't answer by its name, `infra` goes straight to `proxmox_host` in `config/settings.json`, port 8006, and checks its certificate. The installer picks the address that certificate is good for: the IP, or another name in it, tied to the IP in infra's `/etc/hosts`. After you change Proxmox's certificate, run the installer again. Once the name works again, it uses that. The new host can have any name: the containers built from code follow it. If the new host has another IP, change `proxmox_host` and the name first.
+
+## Settings as code
+
+The code holds what you want, the backups hold what can't be written down. Two jobs keep them together:
+
+- **Copy settings into the code** lets OpenTofu write `settings.tf` from what a system has now. From OPNsense: VLANs, DHCP ranges, DNS settings and forwards, outbound NAT and port forwards. From Proxmox: backup jobs and storage. It only goes in if OpenTofu then sees nothing to change. What it can't write down exactly is left out, and the job says why.
+- **Check everything against the code** finds what is missing or different in OPNsense, Proxmox, Tailscale and Omada, shows it, and puts it back. Run it after a restore, or when the nightly check says something differs.
+
+To change one of these settings, change it in its own console and copy again, or edit `settings.tf` and run the check. The page never deletes anything that is in `settings.tf`. Delete it in its console, then copy again.
 
 ## A second Proxmox host
 

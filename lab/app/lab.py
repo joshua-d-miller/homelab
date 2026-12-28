@@ -149,7 +149,7 @@ class Lab:
             facts,
             self.settings,
             [
-                ("code", "OPNsense matches the code", self.check_code),
+                ("code", "OPNsense and Proxmox match the code", self.check_code),
                 *mine,
                 ("hours", "Hour-long unblocks end on time", self.check_hours),
                 *watch.checks(self.secrets),
@@ -188,16 +188,26 @@ class Lab:
         code = jobs.Code(ROOT, STATE, self.settings, self.secrets)
         try:
             differs = code.differs("opnsense")
+            if self.code("proxmox/settings.tf") and code.differs("proxmox"):
+                raise rules.Broken(
+                    "a setting of Proxmox was changed outside the code. 'Check everything against "
+                    "the code' shows what"
+                )
         except ApiError as e:
             raise rules.Unknown(str(e)) from None
         if differs:
             raise rules.Broken(
-                "a setting managed here was changed somewhere else. 'Match OPNsense to the "
-                "code' shows what"
+                "a setting managed here was changed somewhere else. 'Check everything "
+                "against the code' shows what"
             )
         more = [
             n
-            for n, f in (("firewall rules", firewall.FILE), ("firewall lists", lists.FILE))
+            for n, f in (
+                ("firewall rules", firewall.FILE),
+                ("firewall lists", lists.FILE),
+                ("OPNsense's settings", "opnsense/settings.tf"),
+                ("Proxmox's settings", "proxmox/settings.tf"),
+            )
             if self.code(f)
         ]
         return ", ".join(["names", "reservations", "blocklists", *more]) + " match git"
