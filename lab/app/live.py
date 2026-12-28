@@ -673,11 +673,22 @@ def backups(s, k, facts):
             for f, label in want.items()
         ]
 
+    # What infra-backup could not save last night.
+    def parts():
+        told = STATE / "backup.txt"
+        note = " ".join(told.read_text().split()) if told.exists() else ""
+        return (
+            [{"name": "Nightly backup", "at": told.stat().st_mtime, "ok": False, "note": note}]
+            if note
+            else []
+        )
+
     rows, problem = [], False
     for label, read_one in (
         ("Containers and VMs", proxmox),
         *([("Home Assistant", home_assistant)] if modules.on(s, "home_assistant") else []),
         ("Copies for offsite", folders),
+        ("Nightly backup", parts),
         ("Restic", offsite),
     ):
         try:

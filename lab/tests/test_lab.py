@@ -3424,6 +3424,20 @@ class Numbers(unittest.TestCase):
         ]
         self.assertEqual(numbers, [("main", 2, 4), ("a", 1, 3)])
 
+    def test_a_part_that_was_not_backed_up_is_shown(self):
+        told = live.STATE / "backup.txt"
+        self.addCleanup(told.unlink)
+        settings = {**SETTINGS, "backup_folders": {}, "modules": {"home_assistant": False}}
+        for text, want in (
+            ("", []),
+            ("Omada (101)\nmade none\n", [(False, "Omada (101) made none")]),
+        ):
+            told.write_text(text)
+            with mock.patch.object(live, "Proxmox"), mock.patch.dict(live._saved, until=0):
+                rows = live.backups(settings, {}, {})
+            shown = [(r["ok"], r["note"]) for r in rows if r["name"] == "Nightly backup"]
+            self.assertEqual(shown, want)
+
     def test_offsite_backups(self):
         path, now = live.STATE / "offsite.json", int(time.time())
         self.addCleanup(path.unlink, missing_ok=True)

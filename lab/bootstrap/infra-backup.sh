@@ -13,7 +13,8 @@
 #              Restic backs up. It also keeps what git can't hold for the
 #              containers in rebuild/: their keys, zones and lists. That part
 #              is encrypted with the state passphrase before it is written
-#              anywhere.
+#              anywhere. The same goes for the settings of the Proxmox hosts,
+#              Omada, Tailscale and Syncthing.
 #
 #   Runs as:   root, on the Proxmox host, nightly before Restic's 2:00 AM job.
 #              install.sh puts it in /usr/local/sbin/infra-backup.
@@ -44,6 +45,7 @@ PATH="/usr/local/lib/lab/bin:$PATH" # pct also reaches containers on another hos
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAILED=0
+: > "$TMP/failed"
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 # SMALL HELPERS
@@ -52,9 +54,10 @@ FAILED=0
 ### ---------- ###
 ### | failed | ###
 ### ---------- ###
-# Notes that a part was not backed up. The rest goes on.
+# Notes that a part was not backed up. The rest goes on, and the page shows
+# what is in this file.
 failed() {
-    echo "$1" >&2
+    echo "$1" | tee -a "$TMP/failed" >&2
     FAILED=1
 }
 
@@ -73,6 +76,17 @@ data() {
             tar -C / --exclude=data/logs --exclude=data/database.sqlite* \
                 -X <(printf %s "${SKIP:-}") -czf - -T - || [ $? = 1 ]' data "$@" |
         keep "$name"
+}
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | also | ###
+### -------- ###
+# Like data, for a container that not everyone has: name, container ID,
+# folders. Does nothing without that container.
+also() {
+    pct config "$2" >/dev/null 2>&1 || return 0
+    data "$@" || failed "The settings of $1 ($2) were not backed up. Yesterday's copy stays."
 }
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -118,7 +132,44 @@ new.close()' &&
     failed "The data of nginxproxymanager (201) was not backed up. Yesterday's copy stays."
 pct exec 201 -- rm -f /data/database.copy || true
 
-# Your own additions, from local/. They can use data and set FAILED.
+# Omada backs itself up. Its live database can't be copied while it runs.
+OMADA="$(pct exec 101 -- find /opt/tplink/EAPController/data/autobackup -type f -mtime -8 \
+    -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2- || true)"
+if [ -n "$OMADA" ]; then
+    also omada 101 "$OMADA"
+elif pct config 101 >/dev/null 2>&1; then
+    failed "Omada (101) made no backup of itself this week. Turn on Auto Backup in its settings, daily or weekly."
+fi
+
+also tailscale 103 /var/lib/tailscale /etc/default/tailscaled /etc/sysctl.conf /etc/sysctl.d
+
+# Syncthing with its folders' settings, Backrest and Restic, with their logins and schedule.
+# Programs stay out: they are big, and encrypted they would be new to Restic every night.
+SKIP="index-v*
+$(pct exec "$SYNCTHING_CTID" -- find /usr/local -type f -size +1024k 2>/dev/null | cut -c2-)" \
+    also syncthing "$SYNCTHING_CTID" /root/.config /root/.local/state/syncthing \
+    /var/lib/syncthing /etc/samba /etc/exports /etc/systemd/system /etc/cron.d /etc/crontab \
+    /var/spool/cron /usr/local/bin /usr/local/sbin
+
+# The Proxmox hosts: guests, network, storage, backup jobs, schedules. The keys in /etc/pve/priv
+# stay out. A new host makes its own.
+for host in $(python3 -c 'import json, socket
+try:
+    print(*json.load(open("/etc/pve/.members"))["nodelist"])
+except (OSError, KeyError):
+    print(socket.gethostname().split(".")[0])'); do
+    on-host "$host" bash -c '
+        for p; do [ ! -e "$p" ] || echo "${p#/}"; done |
+            tar -C / --exclude=etc/pve/priv --exclude=*.key \
+                -X <(find /usr/local -type f -size +1024k | cut -c2-) -czf - -T - || [ $? = 1 ]' host \
+        /etc/pve /etc/network /etc/hosts /etc/hostname /etc/resolv.conf /etc/fstab /etc/cron.d \
+        /etc/crontab /var/spool/cron /etc/apt /etc/modules /etc/modules-load.d /etc/modprobe.d \
+        /etc/sysctl.conf /etc/sysctl.d /etc/udev/rules.d /etc/default/grub /etc/kernel/cmdline \
+        /etc/systemd/system /usr/local/bin /usr/local/sbin | keep "proxmox-$host" ||
+        failed "The settings of the Proxmox host $host were not backed up. Yesterday's copy stays."
+done
+
+# Your own additions, from local/. They can use data, also and failed.
 [ ! -e /usr/local/lib/lab/infra-backup-local.sh ] ||
     . /usr/local/lib/lab/infra-backup-local.sh
 
@@ -164,4 +215,6 @@ if IMAGE="$(CTID="$CTID" /usr/local/lib/lab/opnsense.py image)"; then
 else
     failed "OPNsense's image was not added to the backup."
 fi
+
+pct exec "$CTID" -- runuser -u lab -- tee /var/lib/lab/backup.txt < "$TMP/failed" >/dev/null
 exit "$FAILED"

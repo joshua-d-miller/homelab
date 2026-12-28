@@ -210,6 +210,16 @@ Keep three things outside your home, in a password manager for example: Restic's
 
 The same script keeps the data of each container that has a recipe in `rebuild/`, encrypted with the state passphrase. **Rebuild from git** follows the recipe and puts the data back. While the real container exists it works on a copy, checks it, lists what the copy lacks, and deletes it. When the real one is gone, it builds that. The example rebuilds [dns-sync](../dns) with BIND. If you don't run that, remove it from `rebuild/recipes.json` and `bootstrap/infra-backup.sh`.
 
+**What else is in it.** The whole settings of OPNsense, the network, storage, backup jobs and guests of each Proxmox host, Omada's own backup, Tailscale, and Syncthing with Backrest. A container you don't have is left out. Omada only makes a backup if **Auto Backup** is on in its settings, daily or weekly. If a part fails, Home shows it under **Backups** and you get an alert.
+
+To open one of them, unpack `infra-backup.tgz` and use the state passphrase:
+
+```sh
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in data/omada.tgz.enc | tar -xz -C somewhere-empty
+```
+
+Put back from the hosts' part only what you need: names, disks and network cards differ on a new machine.
+
 The proxy's recipe runs the installer from community-scripts.org, so it needs the internet and takes the newest version. Its logs are not backed up. The copy has the real sites and certificates, but no certbot, so it can't renew or revoke anything.
 
 To rebuild on a new Proxmox host, get the whole `InfraBackup` folder from Restic, copy it to the host and open a shell in it. OPNsense comes first, because without it there is no internet. Its image is in the same folder.
