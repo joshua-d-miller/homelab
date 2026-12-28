@@ -41,7 +41,7 @@ def title(settings):
 ### --------- ###
 # The sign-in page.
 def login(settings):
-    return LOGIN.replace("TITLE", e(title(settings)))
+    return LOGIN.replace("PHONE", PHONE).replace("TITLE", e(title(settings)))
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------- ###
@@ -392,6 +392,7 @@ def build(template, lab, csrf):
     return (
         '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta '
         'name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
+        f"{PHONE}"
         f'<meta name="csrf" content="{e(csrf)}">\n<script src="/static/theme.js"></script>\n'
         '<script src="/static/lab.js" defer></script>\n<script src="/static/more.js" defer>'
         '</script>\n' + page + "\n</html>\n"
@@ -474,9 +475,16 @@ HOME = """
 <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
 """
 
+# For a phone's Home Screen. There is only room for a short name there.
+PHONE = (
+    '<link rel="icon" href="/static/icon.png">'
+    '<link rel="apple-touch-icon" href="/static/icon.png">'
+    '<meta name="apple-mobile-web-app-title" content="Homelab">'
+    '<meta name="apple-mobile-web-app-capable" content="yes">\n'
+)
 LOGIN = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>TITLE</title><script src="/static/theme.js"></script><link rel="stylesheet" href="/static/lab.css"><script src="/static/login.js" defer></script></head>
+PHONE<title>TITLE</title><script src="/static/theme.js"></script><link rel="stylesheet" href="/static/lab.css"><script src="/static/login.js" defer></script></head>
 <body class="login"><form id="login"><h1>TITLE</h1>
 <input type="text" name="username" autocomplete="username" value="lab" hidden>
 <label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required autofocus>

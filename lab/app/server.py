@@ -33,6 +33,7 @@ STATIC = {
     "more.js": "text/javascript",
     "theme.js": "text/javascript",
     "icons.svg": "image/svg+xml",
+    "icon.png": "image/png",
     "login.js": "text/javascript",
 }
 CSP = (
