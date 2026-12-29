@@ -149,13 +149,20 @@ fi
 step "Everything else, from the code"
 # Twice: the first brings the containers back, the proxy too. Only then can the page reach the rest.
 # With the passphrase from the USB stick's script, nobody has to answer.
+MATCH=(pct exec "$CTID" -- env PYTHONUNBUFFERED=1 lab job match-all)
+SAID="$(mktemp)"
 for _ in 1 2; do
+    OK=1
     if [ -n "${STATE_PASSPHRASE:-}" ]; then
-        { yes yes || true; } | pct exec "$CTID" -- lab job match-all || true
+        { yes yes || true; } | "${MATCH[@]}" 2>&1 | tee "$SAID" || OK=
     else
-        pct exec "$CTID" -- lab job match-all || true
+        "${MATCH[@]}" 2>&1 | tee "$SAID" || OK=
     fi
 done
+if [ -z "$OK" ] && ! grep -x "Everything matches the code" "$SAID" >/dev/null; then
+    LEFT+=("The page could not put everything back: see above. Run this again")
+fi
+rm "$SAID"
 
 if pct status "$SYNCTHING_CTID" 2>/dev/null | grep running >/dev/null; then
     step "Syncthing's folders, from the offsite backup. This can take long"

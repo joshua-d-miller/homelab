@@ -838,7 +838,23 @@ class Adopt(unittest.TestCase):
         # a lost container is rebuilt with its data, not only created
         gone = {containers.address("dns"): "create"}
         plan = self.match({"opnsense": [{}], "proxmox": [gone]}, ["dns"])
-        self.assertEqual([s.label for s in plan.steps], ["Rebuild dns"])
+        self.assertEqual(
+            [s.label for s in plan.steps], ["Rebuild dns", "Check that every container is back"]
+        )
+
+    def test_one_failed_rebuild_does_not_stop_the_rest(self):
+        plan, did = self.match({"opnsense": [{}], "proxmox": [{}]}, ["dns", "omada"]), []
+
+        def whole(ctx, name):
+            if name == "dns":
+                raise clients.ApiError("no internet")
+            did.append(name)
+
+        with mock.patch.object(adopt, "whole", whole):
+            for step in plan.steps[:-1]:
+                step.do()
+        self.assertEqual(did, ["omada"])
+        self.assertRaisesRegex(jobs.Stop, "dns is not back: no internet", plan.steps[-1].do)
 
     def test_a_rebuild_that_fails_cleans_up(self):
         did = []

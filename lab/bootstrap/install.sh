@@ -331,7 +331,7 @@ else
     echo "Skipped (no terminal). Run: pct exec $CTID -- lab setup"
 fi
 
-cat <<TXT
+[ -n "$RESTORE" ] || cat <<TXT
 
 infra is running at $IP. Next, in this window:
   pct enter $CTID

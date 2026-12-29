@@ -239,13 +239,26 @@ def lost(ctx):
 # Job: finds what is missing or different and puts it back.
 def match_all(ctx, v):
     lines, steps, details, notes, confirm, back = [], [], [], [], "", []
+    failed = []
     try:
         back = lost(ctx)
     except ApiError as e:
         notes.append(f"Containers were not checked: {e}")
     for name in back:
         lines.append(f"{name} is gone. Build it again and put its last saved data back")
-        steps.append(Step(f"Rebuild {name}", lambda name=name: whole(ctx, name)))
+        steps.append(Step(f"Rebuild {name}", lambda name=name: attempt(name)))
+
+    # One that fails does not keep the rest from coming back.
+    def attempt(name):
+        try:
+            return whole(ctx, name)
+        except Exception as e:
+            failed.append(f"{name} is not back: {e}")
+            return failed[-1]
+
+    def verdict():
+        if failed:
+            raise Stop(". ".join(failed))
 
     def again(part, shown):
         tf = ctx.code.plan(part)
@@ -296,6 +309,8 @@ def match_all(ctx, v):
         confirm = confirm or p.confirm
     if not steps:
         raise Stop(". ".join(notes) or "Everything matches the code")
+    if back:
+        steps.append(Step("Check that every container is back", verdict))
     return Plan(
         lines + notes,
         steps,
