@@ -210,13 +210,17 @@ The page asks each of those places for its newest backup every six hours, shows 
 
 Keep three things outside your home, in a password manager for example: Restic's password, the login of your cloud, and the state passphrase. Without the first, nobody can open the backup, including you.
 
-The same script keeps the data of each container that has a recipe in `rebuild/`, encrypted with the state passphrase. **Rebuild from git** follows the recipe and puts the data back. While the real container exists it works on a copy, checks it, lists what the copy lacks, and deletes it. When the real one is gone, it builds that. There are recipes for [dns-sync](../dns) with BIND, Nginx Proxy Manager, Omada and [Family Chalk Planner](https://github.com/joshua-d-miller/family-chalk-planner), the wall calendar. The proxy and Omada use the installers of community-scripts.org, the calendar its own.
+The same script keeps the data of each container that has a recipe in `rebuild/`, encrypted with the state passphrase. **Rebuild from git** follows the recipe and puts the data back. While the real container exists it works on a copy, checks it, lists what the copy lacks, and deletes it. When the real one is gone, it builds that. There are recipes for [dns-sync](../dns) with BIND, Nginx Proxy Manager, Omada, Tailscale, Syncthing with Backrest and Samba, and [Family Chalk Planner](https://github.com/joshua-d-miller/family-chalk-planner), the wall calendar. The proxy and Omada use the installers of community-scripts.org, the calendar its own.
 
-`rebuild/recipes.json` holds the number, address and size of your own containers. The nightly backup fills it by itself: it adds every container that has a recipe and the same name, and never changes one that is in there. The names are `dns`, `nginxproxymanager`, `omada` and `chalkboard`. A container that gets its address from the router needs a reservation in OPNsense, or it is left out. A rebuilt one has that address as its own.
+`rebuild/recipes.json` holds the number, address and size of your own containers. The nightly backup fills it by itself: it adds every container that has a recipe and the same name, and never changes one that is in there. The names are `dns`, `nginxproxymanager`, `omada`, `chalkboard`, `syncthing` and `tailscale`. A container that gets its address from the router needs a reservation in OPNsense, or it is left out. A rebuilt one has that address as its own.
 
 **Omada comes back as the same controller.** Its live database is saved every night from a snapshot. A rebuilt one has the same identity and the same address, and never runs without its data. The test copy gets no network, so your switches never see two.
 
 **The wall calendar comes back in the version it ran**, with its people and paired screens. Its test copy gets no network either, so it can't write in the family's calendar. Code you changed and did not push to GitHub is not in the backup.
+
+**Tailscale comes back as the same device**, with its routes, so nobody has to sign in or approve anything. If its key ran out in the meantime, the job says so.
+
+**Syncthing comes back as the same device** too, with the settings, schedules and logins of Backrest, Restic and Samba. Its folders are too big for this backup, so they come from the offsite one. A full restore does that by itself. After **Rebuild from git** the page shows the command.
 
 **What else is in it.** The whole settings of OPNsense, the network, storage, backup jobs and guests of each Proxmox host, Tailscale, and Syncthing with Backrest. A container you don't have is left out. If a part fails, Home shows it under **Backups** and you get an alert.
 
@@ -266,7 +270,7 @@ Both ways bring back, in this order:
 1. OPNsense from its last settings, with the image in the same folder, because without it there is no internet.
 2. The containers and VMs that were copied whole.
 3. The page, at the address it had, with its logins.
-4. Everything in the code, with `lab job match-all`: it builds the containers with a recipe, puts last night's data back and repairs what differs. It runs twice, because only then does the proxy work again and can it reach every system.
+4. Syncthing, and then everything else in the code, with `lab job match-all`: it builds the containers with a recipe, puts last night's data back and repairs what differs. It runs twice, because only then does the proxy work again and can it reach every system.
 5. Syncthing's own folders, straight from the offsite backup.
 
 If something fails, fix that and run it again: what is there already is left alone. It ends with `lab check`, or with a list of what did not come back. What was copied whole is up to a week old; Home Assistant's own backup in Syncthing may be newer.

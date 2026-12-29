@@ -596,6 +596,9 @@ class Containers(unittest.TestCase):
         )
         self.assertIn("Only the real one has: files: /b", notes[5])
         self.assertIn("more than two days", self.rebuild(age=3 * 86400)[0].warning)
+        with mock.patch.object(rebuild, "TUN", ("dns",)):  # a VPN, before its recipe needs it
+            asked = [a for a in self.rebuild()[2] if "in-use" not in a]
+        self.assertEqual(asked[:3], ["setup-debian 208", "tun 208", "recipe 208 install"])
 
     def test_a_missing_container_is_built_for_real(self):
         plan, _, asked, left, plans = self.rebuild(
