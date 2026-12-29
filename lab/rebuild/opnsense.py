@@ -309,7 +309,7 @@ def ready_for_real():
         )
     if (
         subprocess.run(
-            ["ping", "-c", "2", "-W", "1", VM["address"]], stdout=subprocess.DEVNULL
+            ["ping", "-c", "2", "-W", "1", "-w", "5", VM["address"]], stdout=subprocess.DEVNULL
         ).returncode
         == 0
     ):

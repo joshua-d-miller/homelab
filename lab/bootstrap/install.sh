@@ -98,7 +98,7 @@ else
     if qm status "$CTID" >/dev/null 2>&1; then
         die "ID $CTID is a VM. Pick another with CTID=..."
     fi
-    if ping -c 2 -W 1 "$IP" >/dev/null 2>&1; then
+    if ping -c 2 -W 1 -w 5 "$IP" >/dev/null 2>&1; then
         die "$IP already answers. Pick another with ADDRESS=..."
     fi
     step "Creating the infra container ($CTID, $ADDRESS)"
