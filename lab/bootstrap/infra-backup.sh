@@ -7,7 +7,7 @@
 #   Version:   1.0.0
 #   Author:    Joshua Miller
 #   Created:   2026-12-26
-#   Updated:   2026-12-27
+#   Updated:   2026-12-29
 #
 #   Purpose:   Copies the infra repo and its encrypted state to the folder
 #              Restic backs up. It also keeps what git can't hold for the
@@ -32,6 +32,8 @@
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 set -euo pipefail
+# The containers don't have every language, and would complain at every step.
+export LC_ALL=C.UTF-8
 
 CTID="${CTID:-106}"
 SYNCTHING_CTID="${SYNCTHING_CTID:-204}"
@@ -279,7 +281,8 @@ image() {
                 esac && mv "$1.new" "$1"' image "$file" </dev/null; then
             return 0
         fi
-        used="$(pct exec "$SYNCTHING_CTID" -- stat -c %s "$file.new" </dev/null || echo 0)"
+        used="$(pct exec "$SYNCTHING_CTID" -- stat -c %s "$file.new" </dev/null || true)"
+        used="${used:-0}"
         pct exec "$SYNCTHING_CTID" -- rm -f "$file.new" </dev/null
     fi
     if [ "$used" -ge "$room" ]; then

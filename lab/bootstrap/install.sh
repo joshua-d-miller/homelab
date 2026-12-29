@@ -7,7 +7,7 @@
 #   Version:   1.0.0
 #   Author:    Joshua Miller
 #   Created:   2026-12-26
-#   Updated:   2026-12-27
+#   Updated:   2026-12-29
 #
 #   Purpose:   Builds the infra container and everything in it, or updates the
 #              one that is there. Your settings, lists and logins stay.
@@ -28,6 +28,8 @@
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 set -euo pipefail
+# The containers don't have every language, and would complain at every step.
+export LC_ALL=C.UTF-8
 # So it never stops without a word.
 trap 'echo "Stopped at line $LINENO of $0" >&2' ERR
 
