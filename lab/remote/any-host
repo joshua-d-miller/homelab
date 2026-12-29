@@ -64,7 +64,7 @@ if name == "on-host":
     cmd = on(args[0], args[1:])
 else:
     guests = PVE / ".vmlist"
-    ids = json.loads(guests.read_text())["ids"] if guests.exists() else {}
+    ids = json.loads(guests.read_text()).get("ids", {}) if guests.exists() else {}
     host = ids.get(args[1] if len(args) > 1 else "", {}).get("node", "")
     cmd = on(host, [name, *args])
     # These two read or write a file on this host.

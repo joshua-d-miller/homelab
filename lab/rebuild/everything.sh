@@ -32,6 +32,8 @@
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 set -euo pipefail
+# So it never stops without a word.
+trap 'echo "Stopped at line $LINENO of $0" >&2' ERR
 
 CTID="${CTID:-106}"
 SYNCTHING_CTID="${SYNCTHING_CTID:-204}"
@@ -133,7 +135,7 @@ else
     step "The page"
     command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq git >/dev/null; }
     rm -rf homelab-private
-    git clone -q homelab-private.bundle homelab-private
+    git -c init.defaultBranch=main clone -q homelab-private.bundle homelab-private
     CTID="$CTID" RESTORE="$PWD/infra-backup.tgz" homelab-private/bootstrap/install.sh
 fi
 step "Everything else, from the code"

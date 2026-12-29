@@ -30,6 +30,8 @@
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 set -euo pipefail
+# So it never stops without a word.
+trap 'echo "Stopped at line $LINENO of $0" >&2' ERR
 umask 077
 
 STICK="$(dirname "$(readlink -f "$0")")/InfraBackup"
@@ -231,4 +233,6 @@ chmod 644 /etc/apt/sources.list.d/proxmox.sources
 # EVERYTHING ELSE
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 
+# A container's own root must be able to open the folders Proxmox makes for it.
+umask 022
 rebuild/everything.sh

@@ -28,6 +28,8 @@
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 set -euo pipefail
+# So it never stops without a word.
+trap 'echo "Stopped at line $LINENO of $0" >&2' ERR
 
 CTID="${CTID:-106}"
 HERE="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
@@ -40,7 +42,8 @@ for name in pct qm on-host; do ln -s any-host "$TMP/bin/$name"; done
 PATH="$TMP/bin:$PATH"
 # One that exists keeps its address.
 [ -n "${ADDRESS:-}" ] ||
-    ADDRESS="$(pct config "$CTID" 2>/dev/null | sed -nE 's/^net0:.*[ ,]ip=([0-9.]+\/[0-9]+).*/\1/p')"
+    ADDRESS="$({ pct config "$CTID" 2>/dev/null || true; } |
+        sed -nE 's/^net0:.*[ ,]ip=([0-9.]+\/[0-9]+).*/\1/p')"
 RESTORE="${RESTORE:-}"
 # What it had when the backup was made.
 had() { [ -z "$RESTORE" ] || tar -xzOf "$RESTORE" address 2>/dev/null | sed -nE "s/^$1=([0-9.\/]+)$/\1/p"; }
