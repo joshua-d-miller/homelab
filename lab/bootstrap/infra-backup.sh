@@ -167,6 +167,22 @@ pct exec 201 -- rm -f /data/database.copy || true
 
 live omada 101 /opt/tplink/EAPController/data
 
+# The wall calendar: whole copies of its databases, and which version it runs. Its caches fill
+# themselves again, and it keeps two weeks of its own copies that would only make this bigger.
+if pct exec 206 -- test -e /opt/family-chalk-planner/data/chalkboard.db 2>/dev/null; then
+    { pct exec 206 -- sh -c 'cd /opt/family-chalk-planner/data && umask 077 && rm -f ./*.db.copy &&
+        git -c safe.directory="*" -C .. rev-parse HEAD > running-commit &&
+        for file in *.db; do node --disable-warning=ExperimentalWarning -e "
+            const { DatabaseSync } = require(\"node:sqlite\");
+            new DatabaseSync(process.argv[1], { readOnly: true })
+              .exec(\"VACUUM INTO \x27\" + process.argv[1] + \".copy\x27\");" "$file" || exit 1
+        done' &&
+        SKIP=$'data/*-cache\ndata/*.db\ndata/*.db-*\ndata/backup/*.db' \
+            data chalkboard 206 /opt/family-chalk-planner/data; } ||
+        failed "The data of chalkboard (206) was not backed up. Yesterday's copy stays."
+    pct exec 206 -- sh -c 'cd /opt/family-chalk-planner/data && rm -f ./*.db.copy running-commit' || true
+fi
+
 also tailscale 103 /var/lib/tailscale /etc/default/tailscaled /etc/sysctl.conf /etc/sysctl.d
 
 # Syncthing with its folders' settings, Backrest and Restic, with their logins and schedule.

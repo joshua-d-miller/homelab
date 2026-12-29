@@ -26,6 +26,7 @@ from jobkit import Field, Job, Plan, Step, Stop, hosts
 RECIPES = "rebuild/recipes.json"
 # What a recipe in rebuild/ builds. Its number, address and size are your own.
 ABOUT = {
+    "chalkboard": "Family Chalk Planner, the calendar on the wall",
     "dns": "BIND and dns-sync, the names of the smart home devices",
     "nginxproxymanager": "Nginx Proxy Manager, which every page in the house goes through",
     "omada": "Omada, which runs the Wi-Fi and the switches",
@@ -38,6 +39,22 @@ ABOUT = {
 # Every recipe: the public ones and your own.
 def recipes(ctx):
     return {**ctx.code.read(RECIPES), **addons.recipes(ctx.root)}
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | given | ###
+### --------- ###
+# The address a running container got from the router, if it always gets that
+# one. A rebuilt container has it as its own.
+def given(ctx, guest):
+    path = f"/nodes/{guest['node']}/lxc/{guest['vmid']}/interfaces"
+    now = [
+        i["inet"].partition("/")[0]
+        for i in (guest["status"] == "running" and ctx.proxmox.get(path)) or []
+        if i["name"] == "eth0" and i.get("inet")
+    ]
+    kept = {r["address"] for r in ctx.fresh("opnsense")["reservations"]} if now else set()
+    return next((a for a in now if a in kept), None)
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------ ###
@@ -53,13 +70,17 @@ def describe(ctx, v):
             continue
         c = ctx.proxmox.get(f"/nodes/{g['node']}/lxc/{g['vmid']}/config")
         ip = re.search(r"\bip=([\d.]+)/", c.get("net0", ""))
+        ip = ip[1] if ip else given(ctx, g)
         if not ip:
-            notes.append(f"Not copied: {name}. It has no fixed address in Proxmox")
+            notes.append(
+                f"Not copied: {name}. Its address can change. Reserve it in OPNsense first, and "
+                "start it"
+            )
             continue
         new[name] = {
             "about": ABOUT[name],
             "id": g["vmid"],
-            "address": ip[1],
+            "address": ip,
             "cores": c.get("cores", 1),
             "memory_mb": int(c.get("memory", 512)),
             "disk_gb": math.ceil(g["maxdisk"] / 2**30),

@@ -22,5 +22,13 @@
     "cores": 2,
     "memory_mb": 3072,
     "disk_gb": 8
+  },
+  "chalkboard": {
+    "about": "Family Chalk Planner, the calendar on the wall",
+    "id": 206,
+    "address": "10.0.10.17",
+    "cores": 2,
+    "memory_mb": 1024,
+    "disk_gb": 6
   }
 }

@@ -764,14 +764,23 @@ class Adopt(unittest.TestCase):
 
     def test_containers_are_written_down_as_they_are(self):
         guests = [
-            {"vmid": i, "name": n, "type": t, "node": "pve", "maxdisk": 8 * 2**30}
+            {
+                "vmid": i,
+                "name": n,
+                "type": t,
+                "node": "pve",
+                "maxdisk": 8 * 2**30,
+                "status": "running",
+            }
             for i, n, t in ((7, "dns", "lxc"), (301, "omada", "lxc"), (9, "mine", "lxc"))
         ]
-        net = ["name=eth0,bridge=vmbr0,ip=10.0.10.33/24,gw=10.0.10.1"]
+        net = ["name=eth0,bridge=vmbr0,ip=10.0.10.33/24,gw=10.0.10.1", "10.0.10.44/24"]
 
         def get(path):
             if "resources" in path:
                 return guests
+            if "interfaces" in path:
+                return [{"name": "lo", "inet": "127.0.0.1/8"}, {"name": "eth0", "inet": net[1]}]
             return {"net0": net[0], "memory": "3072", "cores": 2}
 
         ctx = mock.Mock(root=TMP / "repo")
@@ -782,9 +791,14 @@ class Adopt(unittest.TestCase):
         self.assertEqual(saved["dns"], {"id": 7})  # your own numbers stay
         row = {"id": 301, "address": "10.0.10.33", "cores": 2, "memory_mb": 3072, "disk_gb": 8}
         self.assertEqual(saved["omada"], {"about": rebuild.ABOUT["omada"], **row})
+        # from the router: only an address it always gets
         net[0] = "name=eth0,ip=dhcp"
+        ctx.fresh = lambda part: {"reservations": [{"address": "10.0.10.44"}]}
+        adopt.copy_settings(ctx, {"system": "containers"}).steps[0].do()
+        self.assertEqual(ctx.code.write.call_args[0][1]["omada"]["address"], "10.0.10.44")
+        net[1] = "10.0.10.45/24"
         self.assertRaisesRegex(
-            jobs.Stop, "no fixed address", adopt.copy_settings, ctx, {"system": "containers"}
+            jobs.Stop, "address can change", adopt.copy_settings, ctx, {"system": "containers"}
         )
 
     def test_nothing_made_by_hand_is_deleted(self):
@@ -1067,7 +1081,13 @@ esac
         loader = importlib.machinery.SourceFileLoader("remote", str(TMP / "repo/remote/lab-remote"))
         remote = importlib.util.module_from_spec(importlib.util.spec_from_loader("remote", loader))
         loader.exec_module(remote)
-        disk = {"type": "disk", "size": " 8G", "model": "Stick ", "label": "PVE", "mountpoint": None}
+        disk = {
+            "type": "disk",
+            "size": " 8G",
+            "model": "Stick ",
+            "label": "PVE",
+            "mountpoint": None,
+        }
         part = {"type": "part", "size": "6G", "model": None, "label": "LAB", "mountpoint": None}
         # As lsblk prints it without names: the partitions are beside the disk, not in it.
         found = {
@@ -1079,7 +1099,9 @@ esac
         with (
             mock.patch.object(remote, "run", run),
             mock.patch.object(remote.os.path, "isdir", return_value=True),
-            mock.patch.object(remote.os, "listdir", return_value=[*found, "usb-Done-part1", "ata-x"]),
+            mock.patch.object(
+                remote.os, "listdir", return_value=[*found, "usb-Done-part1", "ata-x"]
+            ),
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             remote.sticks()
