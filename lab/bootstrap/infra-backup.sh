@@ -141,6 +141,11 @@ print(json.load(open(\"/etc/lab/secrets.json\"))[\"state_passphrase\"])"
 # THE DATA OF THE CONTAINERS
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 
+# A container that a recipe can build goes into the code by itself, so it can come back. One that
+# is in there keeps what it says.
+{ yes yes || true; } |
+    timeout 300 pct exec "$CTID" -- lab job copy-settings system=containers >/dev/null 2>&1 || true
+
 # rndc sync writes changes BIND still holds in memory to the zone files.
 pct exec 104 -- rndc sync -clean >/dev/null 2>&1 || true
 data dns 104 /etc/bind /etc/default/named /etc/dns-sync /var/lib/bind /var/cache/bind \

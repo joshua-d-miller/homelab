@@ -212,7 +212,7 @@ Keep three things outside your home, in a password manager for example: Restic's
 
 The same script keeps the data of each container that has a recipe in `rebuild/`, encrypted with the state passphrase. **Rebuild from git** follows the recipe and puts the data back. While the real container exists it works on a copy, checks it, lists what the copy lacks, and deletes it. When the real one is gone, it builds that. There are recipes for [dns-sync](../dns) with BIND, Nginx Proxy Manager and Omada. The last two use the installers of community-scripts.org.
 
-`rebuild/recipes.json` holds the number, address and size of your own containers. To fill it, run **Copy settings into the code** and choose **Containers**. It takes every container that has a recipe and the same name.
+`rebuild/recipes.json` holds the number, address and size of your own containers. The nightly backup fills it by itself: it adds every container that has a recipe and the same name, and never changes one that is in there.
 
 **Omada comes back as the same controller.** Its live database is saved every night from a snapshot. A rebuilt one has the same identity and the same address, and never runs without its data. The test copy gets no network, so your switches never see two.
 
@@ -281,7 +281,7 @@ The page has no name until Nginx Proxy Manager is back, so use `pct exec <infra 
 The code holds what you want, the backups hold what can't be written down. These jobs keep them together:
 
 - **Copy settings into the code** lets OpenTofu write `settings.tf` from what a system has now. From OPNsense: VLANs, DHCP ranges, DNS settings and forwards, outbound NAT and port forwards. From Proxmox: backup jobs and storage. It only goes in if OpenTofu then sees nothing to change. From Home Assistant it copies the automations, scripts and scenes made in its editor, what each HomeKit bridge shows in Apple Home, and the names of the Meross devices, into `homeassistant/`. What it can't write down exactly is left out, and the job says why.
-- **Copy settings into the code** with **Containers** writes down the number, address and size of each container that a recipe can build.
+- **Copy settings into the code** with **Containers** writes down the number, address and size of each container that a recipe can build. The nightly backup does this by itself too.
 - **Copy Omada into the code** does the same for the Wi-Fi networks, the access points and switches, and what each switch port does.
 - **Check everything against the code** finds what is missing or different in OPNsense, Proxmox, Tailscale, Home Assistant and Omada, shows it, and puts it back. Run it after a restore, or when the nightly check says something differs.
 
