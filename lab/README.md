@@ -248,7 +248,7 @@ Set the server's own disk as the first one to start from in its firmware. If it 
    restore
    ```
 
-It asks for the state passphrase, and it asks you to pull out the modem's cable once, so it knows which port is which. Then it puts back root's own password, the host's address and its networks, and the rest goes by itself. If a part fails, it says why. Fix that and type `restore` again. After a graphical install, type `mount LABEL=LAB /mnt && /mnt/go` instead.
+It asks for the state passphrase, and then to pull out the modem's cable once and put it back, so it knows which port is which. It notices that by itself. It also puts back root's own password, the host's address and its networks, and the rest goes by itself. If a part fails, it says why. Fix that and type `restore` again. After a graphical install, type `mount LABEL=LAB /mnt && /mnt/go` instead.
 
 Without the stick, get `InfraBackup` out of the offsite backup, make both networks in Proxmox by hand, and run this in that folder:
 

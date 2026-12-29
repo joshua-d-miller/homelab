@@ -63,14 +63,27 @@ open() {
 }
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-### --------- ###
-### | ports | ###
-### --------- ###
-# The network ports that have a cable in, one on each line.
-ports() {
-    local p
-    for p in "${PORTS[@]}"; do
-        [ "$(cat "/sys/class/net/$p/carrier" 2>/dev/null)" != 1 ] || echo "$p"
+### ---------- ###
+### | cables | ###
+### ---------- ###
+# Waits until that many network ports have a cable in for five seconds, and
+# puts their names in CABLES, one on each line.
+cables() {
+    local p now steady=0
+    CABLES=""
+    while [ "$steady" -lt 5 ]; do
+        sleep 1
+        now=""
+        for p in "${PORTS[@]}"; do
+            [ "$(cat "/sys/class/net/$p/carrier" 2>/dev/null)" != 1 ] || now+="$p"$'\n'
+        done
+        now="${now%$'\n'}"
+        if [ "$(grep -c . <<< "$now")" = "$1" ] && [ "$now" = "$CABLES" ]; then
+            steady=$((steady + 1))
+        else
+            steady=0
+        fi
+        CABLES="$now"
     done
 }
 
@@ -81,13 +94,17 @@ ports() {
 command -v pct >/dev/null || die "Run this on the Proxmox host."
 [ -e "$STICK/infra-backup.tgz.enc" ] || die "There is no backup on this stick."
 export STATE_PASSPHRASE
+# Not shown while it is checked either, for someone who types on.
+stty -echo
+trap 'stty echo' EXIT
 for try in 1 2 3; do
     read -rsp "State passphrase (from your password manager): " STATE_PASSPHRASE
-    echo
+    printf '\nChecking it\n'
     ! open "$STICK/infra-backup.tgz.enc" | tar -tz >/dev/null 2>&1 || break
     [ "$try" -lt 3 ] || die "None of these opens the backup."
     echo "That does not open the backup. Try again."
 done
+stty echo
 echo "This is the backup of $(date -r "$STICK/infra-backup.tgz.enc" '+%A %-d %B %Y, %H:%M')."
 
 step "Copying the backup to this server"
@@ -124,7 +141,10 @@ if os.environ["WAN"] in parts:
     [ -n "$ADDRESS" ] || continue
     # The stick's installer sets a password that everyone can read. This is the real one.
     ROOT="$(open "$file" | tar -xzO etc/shadow 2>/dev/null | sed -n 's/^root:\([^:]*\):.*/\1/p' || true)"
-    [ -z "$ROOT" ] || usermod -p "$ROOT" root
+    if [ -n "$ROOT" ]; then
+        usermod -p "$ROOT" root
+        echo "root has the password of your old server again, not restore-me."
+    fi
     break
 done
 [ -n "$ADDRESS" ] || die "The backup does not say which address this host had."
@@ -141,23 +161,16 @@ else
         ip link set "$(basename "$p")" up
     done
     [ "${#PORTS[@]}" -ge 2 ] || die "This server needs two network ports: the switch and the modem."
-    MODEM=""
-    while [ -z "$MODEM" ]; do
-        read -rp "Plug in the switch and the modem, both switched on. Then press Enter. "
-        sleep 5
-        ports > /run/lab-ports
-        read -rp "Now pull the MODEM's cable out of this server. Then press Enter. "
-        sleep 3
-        MODEM="$(ports | grep -vxFf - /run/lab-ports || true)"
-        [ "$(wc -w <<< "$MODEM")" = 1 ] || MODEM=""
-        SWITCH="$(ports | head -n 1)"
-        if [ -z "$MODEM" ] || [ -z "$SWITCH" ] || [ "$(ports | wc -l)" != 1 ]; then
-            echo "Which port is which is not clear. Only the two cables may be in. Once more:"
-            MODEM=""
-        fi
-    done
+    echo "Plug in the switch and the modem, both switched on. No other cables."
+    cables 2
+    both="$CABLES"
+    echo "Now pull the MODEM's cable out of this server."
+    cables 1
+    SWITCH="$CABLES"
+    MODEM="$(grep -vxF "$SWITCH" <<< "$both")"
     echo "The switch is on $SWITCH, the modem on $MODEM."
-    read -rp "Put the modem's cable back in the same port. Then press Enter. "
+    echo "Put the modem's cable back in the same port."
+    cables 2
     [ -e "$NET.before-lab" ] || cp "$NET" "$NET.before-lab"
     cat > "$NET" <<TXT
 auto lo
@@ -182,6 +195,8 @@ iface $WAN inet manual
 	bridge-ports $MODEM
 	bridge-stp off
 	bridge-fd 0
+	# The host itself stays off the modem's side, or the internet could reach it.
+	post-up echo 1 > /proc/sys/net/ipv6/conf/$WAN/disable_ipv6
 
 source /etc/network/interfaces.d/*
 TXT
