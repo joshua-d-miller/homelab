@@ -129,14 +129,22 @@ fi
 # THE PAGE, AND WHAT IT BUILDS
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 
+# One that an earlier try left half done is made again.
+if [ -e .infra-unfinished ] && pct status "$CTID" >/dev/null 2>&1; then
+    step "Removing the half-made page"
+    pct stop "$CTID" 2>/dev/null || true
+    pct destroy "$CTID" --purge 1
+fi
 if pct status "$CTID" >/dev/null 2>&1; then
     step "The page is there already"
 else
     step "The page"
+    : > .infra-unfinished
     command -v git >/dev/null || { apt-get update -qq && apt-get install -y -qq git >/dev/null; }
     rm -rf homelab-private
     git -c init.defaultBranch=main clone -q homelab-private.bundle homelab-private
     CTID="$CTID" RESTORE="$PWD/infra-backup.tgz" homelab-private/bootstrap/install.sh
+    rm .infra-unfinished
 fi
 step "Everything else, from the code"
 # Twice: the first brings the containers back, the proxy too. Only then can the page reach the rest.
