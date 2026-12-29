@@ -409,7 +409,7 @@ def sticks(ctx):
         return []
     return [
         *[("refresh", f"Update {r['title']}") for r in rows if r["ready"]],
-        *[(r["id"], f"Erase {r['title']} and build it") for r in rows],
+        *[(r["id"], f"Erase {r['title']} and build it{' again' * r['ready']}") for r in rows],
     ]
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #

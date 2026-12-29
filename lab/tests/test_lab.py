@@ -1063,6 +1063,31 @@ esac
         self.assertIn(f"cat {d}/.config/backrest/config.json", asked)
         self.assertNotIn("it's", "".join(asked))  # no password on a command line
 
+    def test_the_usb_sticks_of_a_host(self):
+        loader = importlib.machinery.SourceFileLoader("remote", str(TMP / "repo/remote/lab-remote"))
+        remote = importlib.util.module_from_spec(importlib.util.spec_from_loader("remote", loader))
+        loader.exec_module(remote)
+        disk = {"type": "disk", "size": " 8G", "model": "Stick ", "label": "PVE", "mountpoint": None}
+        part = {"type": "part", "size": "6G", "model": None, "label": "LAB", "mountpoint": None}
+        # As lsblk prints it without names: the partitions are beside the disk, not in it.
+        found = {
+            "usb-Done": [disk, part],
+            "usb-Empty": [disk],
+            "usb-In_use": [disk, part | {"mountpoint": "/mnt"}],
+        }
+        run = lambda *cmd: json.dumps({"blockdevices": found[cmd[-1].rsplit("/", 1)[1]]})
+        with (
+            mock.patch.object(remote, "run", run),
+            mock.patch.object(remote.os.path, "isdir", return_value=True),
+            mock.patch.object(remote.os, "listdir", return_value=[*found, "usb-Done-part1", "ata-x"]),
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            remote.sticks()
+        self.assertEqual(
+            [(r["id"], r["title"], r["ready"]) for r in json.loads(out.getvalue())],
+            [("usb-Done", "Stick, 8G", True), ("usb-Empty", "Stick, 8G", False)],
+        )
+
     def test_syncthings_folders_come_back_once(self):
         loader = importlib.machinery.SourceFileLoader("remote", str(TMP / "repo/remote/lab-remote"))
         remote = importlib.util.module_from_spec(importlib.util.spec_from_loader("remote", loader))

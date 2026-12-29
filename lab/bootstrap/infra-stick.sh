@@ -73,16 +73,17 @@ print(json.load(open("/etc/lab/secrets.json"))["state_passphrase"])' </dev/null
 ### | refresh | ###
 ### ----------- ###
 # Makes the stick hold what the InfraBackup folder holds. A file that did not
-# change since the last time is left alone.
+# change since the last time is left alone. After make it is told which stick,
+# as there can be two.
 refresh() {
-    local at name when size word new=0
-    [ -e /dev/disk/by-label/LAB ] || return 0
+    local at name when size word new=0 part="${1:-/dev/disk/by-label/LAB}"
+    [ -e "$part" ] || return 0
     word="$(pass)"
     [ -n "$word" ] || die "The page has no state passphrase"
     at="$(mktemp -d)"
     # shellcheck disable=SC2064
     trap "umount '$at' 2>/dev/null; rmdir '$at'" EXIT
-    mount -o noatime /dev/disk/by-label/LAB "$at"
+    mount -o noatime "$part" "$at"
     install -m 755 "$HERE/go.sh" "$at/go"
     mkdir -p "$at/InfraBackup"
     find "$at/InfraBackup" -name '*.new' -delete
@@ -176,7 +177,8 @@ TXT
 installer() {
     local line sum iso
     { command -v proxmox-auto-install-assistant && command -v xorriso; } >/dev/null ||
-        { apt-get update -qq && apt-get install -y -qq proxmox-auto-install-assistant xorriso; } >&2 ||
+        { apt-get update -qq && DEBIAN_FRONTEND=noninteractive \
+            apt-get install -y -qq proxmox-auto-install-assistant xorriso; } >/dev/null ||
         die "Proxmox's install assistant can't be added. See the message above."
     line="$(curl -fsS "$ISOS/SHA256SUMS" | grep -E ' proxmox-ve_[0-9.]+-[0-9]+\.iso$' | sort -V -k 2 | tail -n 1)"
     read -r sum iso <<< "$line"
@@ -256,7 +258,7 @@ $(lsblk -dno PATH,SIZE,MODEL,TRAN | grep 'usb$' || echo "  none")"
     mount -t iso9660 -o ro "$disk" "$at" 2>/dev/null || die "The installer on the stick is damaged"
     umount "$at"
     rmdir "$at"
-    refresh
+    refresh "$part"
     echo "The stick is ready. Start a new server from it, press Enter, and wait until it restarts.
 Then log in as root with the password restore-me and type: restore"
 }

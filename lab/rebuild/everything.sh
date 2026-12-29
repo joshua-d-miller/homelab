@@ -175,4 +175,5 @@ if [ "${#LEFT[@]}" -gt 0 ]; then
     exit 1
 fi
 step "Everything is back. A last look"
-pct exec "$CTID" -- lab check
+pct exec "$CTID" -- lab check ||
+    echo "Everything is back, but look at the FAIL and ???? lines above. A new server has no backups yet."

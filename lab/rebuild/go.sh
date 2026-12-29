@@ -217,6 +217,12 @@ TXT
     systemctl restart pvedaemon pveproxy
 fi
 
+# The schedule of Proxmox's own backups.
+if [ ! -s /etc/pve/jobs.cfg ]; then
+    JOBS="$(open "$file" | tar -xzO etc/pve/jobs.cfg 2>/dev/null || true)"
+    [ -z "$JOBS" ] || printf '%s\n\n' "$JOBS" > /etc/pve/jobs.cfg
+fi
+
 # Without a subscription, Proxmox's updates come from here.
 for file in /etc/apt/sources.list.d/*.sources; do
     grep -q enterprise.proxmox.com "$file" 2>/dev/null || continue
