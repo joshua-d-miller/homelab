@@ -186,7 +186,7 @@ except (OSError, KeyError):
         for p; do [ ! -e "$p" ] || echo "${p#/}"; done |
             tar -C / --exclude=etc/pve/priv --exclude=*.key \
                 -X <(find /usr/local -type f -size +1024k | cut -c2-) -czf - -T - || [ $? = 1 ]' host \
-        /etc/pve /etc/network /etc/hosts /etc/hostname /etc/resolv.conf /etc/fstab /etc/cron.d \
+        /etc/pve /etc/shadow /etc/network /etc/hosts /etc/hostname /etc/resolv.conf /etc/fstab /etc/cron.d \
         /etc/crontab /var/spool/cron /etc/apt /etc/modules /etc/modules-load.d /etc/modprobe.d \
         /etc/sysctl.conf /etc/sysctl.d /etc/udev/rules.d /etc/default/grub /etc/kernel/cmdline \
         /etc/systemd/system /usr/local/bin /usr/local/sbin | keep "proxmox-$host" ||

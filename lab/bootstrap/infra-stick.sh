@@ -10,20 +10,25 @@
 #   Updated:   2026-12-29
 #
 #   Purpose:   Makes a USB stick that brings everything back on an empty
-#              server without a network: Proxmox's own installer, and next to
-#              it the InfraBackup folder, encrypted with the state passphrase.
+#              server without a network: Proxmox's own installer, which needs
+#              one key press, and next to it the InfraBackup folder, encrypted
+#              with the state passphrase.
 #
 #   Runs as:   root, on a Proxmox host, as infra-stick. infra-backup runs the
 #              refresh every night when the stick is plugged in.
 #
 #   Usage:     infra-stick make /dev/sdX   Erases the stick and fills it.
+#              With yes behind it, it does not ask.
 #              infra-stick refresh         Copies what is new onto it.
 #
 #   Returns:   0 on success, or when no stick is plugged in for a refresh.
 #
 #   Known limitations
 #     - The server must start from its own disk first. Set that in its
-#       firmware before the stick stays in it.
+#       firmware before the stick stays in it. If it does start from the
+#       stick, it waits in the menu and erases nothing.
+#     - It installs on an NVMe or SATA disk. For another one, pick the
+#       graphical installer in the menu.
 #
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
@@ -114,32 +119,127 @@ refresh() {
 # MAKE
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 
+### ---------- ###
+### | answer | ###
+### ---------- ###
+# What the installer would ask: this host's name, address and time zone. The
+# password is only for the first login. The restore puts the real one back.
+answer() {
+    local name zone country keys address gateway
+    name="$(hostname -f)"
+    [[ "$name" = *.* ]] || name="$(hostname -s).home.arpa"
+    zone="$(timedatectl show -p Timezone --value)"
+    country="$(awk -v z="$zone" '$3 == z {print tolower($1); exit}' /usr/share/zoneinfo/zone.tab)"
+    keys="$(sed -n 's/^XKBLAYOUT="\?\([a-z]*\).*/\1/p' /etc/default/keyboard)"
+    case "$keys" in
+    us) keys=en-us ;;
+    gb) keys=en-gb ;;
+    de | dk | es | fi | fr | hu | is | it | jp | lt | mk | nl | no | pl | pt | se | si | tr) ;;
+    *) keys=en-us ;;
+    esac
+    address="$(ip -4 -o addr show dev vmbr0 | awk '{print $4; exit}')"
+    gateway="$(ip -4 route show default | awk '{print $3; exit}')"
+    cat <<TXT
+[global]
+keyboard = "$keys"
+country = "${country:-us}"
+fqdn = "$name"
+mailto = "root@$name"
+timezone = "$zone"
+root-password = "restore-me"
+
+[network]
+source = "from-answer"
+cidr = "$address"
+gateway = "$gateway"
+dns = "$gateway"
+filter.ID_NET_NAME = "*"
+
+[disk-setup]
+filesystem = "ext4"
+filter-match = "any"
+filter.DEVNAME = "/dev/nvme*"
+filter.ID_BUS = "ata"
+
+[first-boot]
+source = "from-iso"
+ordering = "before-network"
+TXT
+}
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | installer | ###
+### ------------- ###
+# Prints the name of a file with Proxmox's newest installer, set to install by
+# itself after one key press.
+installer() {
+    local line sum iso
+    { command -v proxmox-auto-install-assistant && command -v xorriso; } >/dev/null ||
+        { apt-get update -qq && apt-get install -y -qq proxmox-auto-install-assistant xorriso; } >&2 ||
+        die "Proxmox's install assistant can't be added. See the message above."
+    line="$(curl -fsS "$ISOS/SHA256SUMS" | grep -E ' proxmox-ve_[0-9.]+-[0-9]+\.iso$' | sort -V -k 2 | tail -n 1)"
+    read -r sum iso <<< "$line"
+    [ -n "$iso" ] || die "Proxmox's list of installers can't be read"
+    [ "$(df --output=avail -B1 "$WORK" | tail -n 1)" -gt 5000000000 ] ||
+        die "This host needs 5 GB free in $WORK for a moment"
+    echo "Downloading $iso (almost 2 GB)" >&2
+    curl -fsS -o "$WORK/$iso" "$ISOS/$iso"
+    echo "$sum  $WORK/$iso" | sha256sum -c --quiet >&2 || die "The download was damaged. Run this again."
+    answer > "$WORK/answer.toml"
+    cat > "$WORK/first-boot" <<'TXT'
+#!/bin/sh
+cat > /usr/local/sbin/restore <<'GO'
+#!/bin/sh
+mountpoint -q /mnt || mount LABEL=LAB /mnt || { echo "Plug in the USB stick first."; exit 1; }
+exec /mnt/go
+GO
+chmod 755 /usr/local/sbin/restore
+printf '\nTo bring everything back, plug in the USB stick and type: restore\n\n' > /etc/motd
+TXT
+    proxmox-auto-install-assistant prepare-iso "$WORK/$iso" --fetch-from iso \
+        --answer-file "$WORK/answer.toml" --on-first-boot "$WORK/first-boot" \
+        --tmp "$WORK" --output "$WORK/ready.iso" >&2
+    rm "$WORK/$iso"
+    # Two changes in Proxmox's menu, each as long as what was there. It would start the installer
+    # after 10 seconds, and that erases the disk: this one waits. And it would only offer that if it
+    # sees a file that, on a USB stick in a UEFI machine, it can't see.
+    python3 -Ic 'import mmap, sys
+with open(sys.argv[1], "r+b") as f, mmap.mmap(f.fileno(), 0) as m:
+    for old, new in (
+        (b"    set timeout=10\n", b"    set timeout=-1\n"),
+        (b"if [ -f auto-installer-mode.toml ]", b"if [ -f auto-installer-capable ]  "),
+    ):
+        at = m.find(old)
+        if at < 0 or m.find(old, at + 1) >= 0 or len(old) != len(new):
+            sys.exit("The installer has another menu than expected, so the stick was not made")
+        m[at : at + len(old)] = new' "$WORK/ready.iso"
+    echo "$WORK/ready.iso"
+}
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------- ###
 ### | make | ###
 ### -------- ###
 # Erases a USB stick and puts the installer and the backup on it.
 make() {
-    local disk part line sum iso got answer
+    local disk part iso yes="${2:-}"
     disk="$(readlink -f "${1:-}")"
     [ "$(lsblk -dno TYPE,TRAN "$disk" 2>/dev/null | xargs)" = "disk usb" ] ||
         die "Name a whole USB stick, such as /dev/sdb. These are plugged in:
 $(lsblk -dno PATH,SIZE,MODEL,TRAN | grep 'usb$' || echo "  none")"
     ! lsblk -no MOUNTPOINT "$disk" | grep . >/dev/null || die "$disk is in use"
     lsblk -o PATH,SIZE,MODEL,FSTYPE,LABEL "$disk"
-    read -rp "Everything on this stick is erased. Type yes: " answer
-    [ "$answer" = yes ] || die "Nothing was changed."
+    [ -n "$yes" ] || read -rp "Everything on this stick is erased. Type yes: " yes
+    [ "$yes" = yes ] || die "Nothing was changed."
 
-    line="$(curl -fsS "$ISOS/SHA256SUMS" | grep -E ' proxmox-ve_[0-9.]+-[0-9]+\.iso$' | sort -V -k 2 | tail -n 1)"
-    read -r sum iso <<< "$line"
-    [ -n "$iso" ] || die "Proxmox's list of installers can't be read"
-    echo "Writing $iso (almost 2 GB)"
-    wipefs -aq "$disk"
-    got="$(curl -fS# "$ISOS/$iso" | tee "$disk" | sha256sum | cut -d ' ' -f 1)"
-    if [ "$got" != "$sum" ]; then
-        wipefs -aqf "$disk"
-        die "The download was damaged. Run this again."
-    fi
-    sync "$disk"
+    WORK="$(mktemp -d /var/tmp/infra-stick.XXXXXX)"
+    trap 'rm -rf "$WORK"' EXIT
+    iso="$(installer)"
+    echo "Writing the stick"
+    wipefs -aqf "$disk"
+    dd if="$iso" of="$disk" bs=4M conv=fsync status=none
+    rm -rf "$WORK"
     # The installer keeps its own partitions. The rest of the stick becomes one for the backup.
     sgdisk -e "$disk" >/dev/null
     sgdisk -n 0:0:0 -t 0:8300 -c 0:LAB "$disk" >/dev/null
@@ -150,16 +250,15 @@ $(lsblk -dno PATH,SIZE,MODEL,TRAN | grep 'usb$' || echo "  none")"
     mkfs.ext4 -qF -L LAB "$part"
     udevadm trigger --settle "$part"
     refresh
-    echo "Done. Start a new server from it, install Proxmox, log in and type:
-  mount LABEL=LAB /mnt
-  /mnt/go"
+    echo "The stick is ready. Start a new server from it, press Enter, and wait until it restarts.
+Then log in as root with the password restore-me and type: restore"
 }
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 
 command -v pct >/dev/null || die "Run this on the Proxmox host."
 case "${1:-}" in
-make) make "${2:-}" ;;
+make) make "${2:-}" "${3:-}" ;;
 refresh) refresh ;;
 *) die "Usage: infra-stick make /dev/sdX, or infra-stick refresh" ;;
 esac

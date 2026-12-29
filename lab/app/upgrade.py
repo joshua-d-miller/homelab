@@ -18,11 +18,11 @@
 #   | 1.0.0   | 2026-12-27 | Joshua Miller | First version.                  |
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-import fnmatch, hashlib, http.client, os, pathlib, shutil, socket, subprocess, sys
+import fnmatch, hashlib, http.client, json, os, pathlib, shutil, socket, subprocess, sys
 import tempfile, threading, time
 
 from clients import ApiError
-from jobkit import Job, Plan, Step, Stop
+from jobkit import Field, Job, Plan, Step, Stop
 
 SOURCE = {"repo": "https://github.com/joshua-d-miller/homelab", "branch": "main", "folder": "lab"}
 TITLE, BY_HOST = "Update this page", "Let Proxmox install it"
@@ -397,6 +397,56 @@ def back_up(ctx, v):
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | sticks | ###
+### ---------- ###
+# What the emergency stick job can do with the USB sticks in the Proxmox host.
+# Every visit to the jobs asks this, so a host that is away means no sticks.
+def sticks(ctx):
+    try:
+        rows = json.loads(ctx.remote.run("proxmox", "sticks", timeout=15))
+    except (ApiError, ValueError):
+        return []
+    return [
+        *[("refresh", f"Update {r['title']}") for r in rows if r["ready"]],
+        *[(r["id"], f"Erase {r['title']} and build it") for r in rows],
+    ]
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------------- ###
+### | emergency_stick | ###
+### ------------------- ###
+# Job: makes the USB stick that rebuilds everything on a new server.
+def emergency_stick(ctx, v):
+    title = dict(sticks(ctx)).get(v["stick"])
+    if not title:
+        raise Stop("That USB stick is not in the server any more")
+    fresh = v["stick"] == "refresh"
+    return Plan(
+        [
+            title,
+            (
+                "Copy what is new in the backup onto it"
+                if fresh
+                else "Put Proxmox's newest installer on it, and the whole backup, encrypted with the "
+                "state passphrase"
+            ),
+        ],
+        [
+            Step(
+                "Start it",
+                lambda: ctx.remote.run(
+                    "proxmox", f"start stick {'' if fresh else 'make '}{v['stick']}"
+                )
+                and None,
+            )
+        ],
+        warning=trouble(ctx, "stick") or ("" if fresh else "Everything on this stick is erased."),
+        after="It takes 10 minutes or more, depending on the stick. Leave it in until then. Open "
+        "this job again to see if it finished: if not, it says what it is doing.",
+    )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### --------- ###
 ### | sides | ###
 ### --------- ###
@@ -492,5 +542,14 @@ JOBS = [
         "This page",
         "Runs the nightly backup right away.",
         back_up,
+    ),
+    Job(
+        "emergency-stick",
+        "Build the emergency stick",
+        "This page",
+        "Installs Proxmox and brings everything back on a new server. Plug a USB stick into the "
+        "Proxmox host first.",
+        emergency_stick,
+        (Field("stick", "USB stick", kind="select", choices=sticks),),
     ),
 ]

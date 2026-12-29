@@ -16,8 +16,9 @@
 #   Runs as:   root, on the new Proxmox host, from the USB stick that
 #              infra-stick made.
 #
-#   Usage:     mount LABEL=LAB /mnt
-#              /mnt/go
+#   Usage:     restore
+#              Or, on a Proxmox that was not installed by the stick:
+#              mount LABEL=LAB /mnt && /mnt/go
 #
 #   Returns:   0 on success. Non-zero with the reason if a part fails. Run it
 #              again after you fixed that: what is there already is left alone.
@@ -120,7 +121,11 @@ parts = dict(re.findall(r"(?ms)^iface (\S+) inet \w+\n(.*?)(?=^\S|\Z)", sys.stdi
 lan = parts.get(os.environ["LAN"], "")
 if os.environ["WAN"] in parts:
     print(*(re.search(rf"(?m)^\s+{k} ([\d./]+)", lan)[1] for k in ("address", "gateway")))') || true
-    [ -z "$ADDRESS" ] || break
+    [ -n "$ADDRESS" ] || continue
+    # The stick's installer sets a password that everyone can read. This is the real one.
+    ROOT="$(open "$file" | tar -xzO etc/shadow 2>/dev/null | sed -n 's/^root:\([^:]*\):.*/\1/p' || true)"
+    [ -z "$ROOT" ] || usermod -p "$ROOT" root
+    break
 done
 [ -n "$ADDRESS" ] || die "The backup does not say which address this host had."
 

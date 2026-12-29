@@ -756,10 +756,10 @@ def in_use(ip):
 ### ---------- ###
 ### | behind | ###
 ### ---------- ###
-# Starts infra-update or infra-backup on its own, because both wait for the
+# Starts infra-update, infra-backup or infra-stick on its own. The first two wait for the
 # page's job to end, and an update restarts the page. The page has no say in
 # what is installed: always the newest public code.
-def behind(what):
+def behind(what, *args):
     # It says so by itself when one is still busy.
     run(
         "systemd-run",
@@ -770,10 +770,11 @@ def behind(what):
         "--setenv=HOME=/root",
         "sh",
         "-c",
-        '{ "infra-$1"; echo "exit $?"; } > "$2" 2>&1',
+        'log="$1"; shift; { "infra-$@"; echo "exit $?"; } > "$log" 2>&1',
         "sh",
-        what,
         f"{LOGS}/lab-{what}.log",
+        what,
+        *args,
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -788,7 +789,30 @@ def ended(what):
         with open(path, errors="replace") as f:
             print("".join(f.readlines()[-12:]), end="")
 
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | sticks | ###
+### ---------- ###
+# The USB sticks in this host: ID, what it is, and whether it is an emergency
+# stick already.
+def sticks():
+    rows, by_id = [], "/dev/disk/by-id"
+    for name in sorted(os.listdir(by_id)) if os.path.isdir(by_id) else []:
+        if not re.fullmatch(STICK, name) or "-part" in name:
+            continue
+        disk = json.loads(
+            run("lsblk", "-Jo", "TYPE,SIZE,MODEL,LABEL,MOUNTPOINT", f"{by_id}/{name}")
+        )
+        d = disk["blockdevices"][0]
+        inside = d.get("children") or []
+        if d["type"] == "disk" and not any(x["mountpoint"] for x in (d, *inside)):
+            title = f"{(d['model'] or 'USB stick').strip()}, {d['size'].strip()}"
+            ready = any(x["label"] == "LAB" for x in inside)
+            rows.append({"id": name, "title": title, "ready": ready})
+    print(json.dumps(rows))
+
 CT = r"(\d{3,6})"
+STICK = r"usb-[A-Za-z0-9][A-Za-z0-9._:+=@-]*"
 COMMANDS = {
     rf"dns name-get ({MAC})": name_get,
     r"dns name-set": name_set,
@@ -821,7 +845,12 @@ COMMANDS = {
     r"proxmox host-upgrade(?: ([A-Za-z0-9][A-Za-z0-9-]*))?": host_upgrade,
     r"proxmox opnsense (new|check|delete) (real|test)": opnsense,
     r"proxmox start (update|backup)": behind,
-    r"proxmox ended (update|backup)": ended,
+    r"proxmox sticks": sticks,
+    r"proxmox start (stick) (refresh)": behind,
+    rf"proxmox start stick make ({STICK})": lambda s: behind(
+        "stick", "make", f"/dev/disk/by-id/{s}", "yes"
+    ),
+    r"proxmox ended (update|backup|stick)": ended,
     rf"proxmox in-use ({IP})": in_use,
     r"sync ages": backup_ages,
     r"sync offsite": offsite,

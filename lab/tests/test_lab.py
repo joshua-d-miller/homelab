@@ -964,6 +964,12 @@ class Helper(unittest.TestCase):
             with mock.patch.dict(os.environ, FAKE_EXIT="1"):
                 self.ask("proxmox start backup")
             self.assertEqual(self.ask("proxmox ended backup"), "ran backup\nexit 1\n")
+            self.ask("proxmox start stick make usb-Stick_1-0:0")
+            args = ["make", "/dev/disk/by-id/usb-Stick_1-0:0", "yes"]
+            self.assertEqual((TMP / "ct/unit").read_text().splitlines()[-4:], ["stick", *args])
+            self.ask("proxmox start stick refresh")
+            for c in ("make /dev/sda", "make ata-Disk_1", "make usb-../../sda", "make usb-a yes"):
+                self.ask(f"proxmox start stick {c}", fails=True)
             (TMP / "ct/busy").touch()
             self.ask("proxmox start update", fails=True)
 
@@ -1549,6 +1555,27 @@ class Upgrade(unittest.TestCase):
         self.assertIn(f"'{upgrade.BY_HOST}'", (HERE.parent / "app/static/lab.js").read_text())
         run.return_value = "fine\nexit 0\n"
         self.assertEqual(upgrade.back_up(self.ctx, {}).warning, "")
+
+    def test_the_emergency_stick(self):
+        run = self.ctx.remote.run
+        row = {"id": "usb-Stick_1-0:0", "title": "Stick, 32G", "ready": True}
+        run.side_effect = clients.ApiError("that command is not allowed")  # an older host
+        self.assertEqual(upgrade.sticks(self.ctx), [])
+        run.side_effect = lambda _, c, **kw: json.dumps([row]) if c == "sticks" else ""
+        choices = dict(upgrade.sticks(self.ctx))
+        self.assertEqual(list(choices), ["refresh", row["id"]])
+        plan = upgrade.emergency_stick(self.ctx, {"stick": row["id"]})
+        self.assertIn("erased", plan.warning)
+        plan.steps[0].do()
+        run.assert_called_with("proxmox", f"start stick make {row['id']}")
+        plan = upgrade.emergency_stick(self.ctx, {"stick": "refresh"})
+        self.assertEqual(plan.warning, "")
+        plan.steps[0].do()
+        run.assert_called_with("proxmox", "start stick refresh")
+        row["ready"] = False
+        self.assertRaisesRegex(
+            jobs.Stop, "not in the server", upgrade.emergency_stick, self.ctx, {"stick": "refresh"}
+        )
 
     def test_a_version_that_does_not_start_changes_nothing(self):
         upgrade.try_out(self.root)

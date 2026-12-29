@@ -234,26 +234,21 @@ The proxy's recipe runs the installer from community-scripts.org, so it needs th
 
 The server is dead, so there is no network and no internet. You need the new server with two network ports, a monitor, a keyboard, your USB stick and the state passphrase.
 
-**Before that day, make the stick.** Use one of 32 GB or more; its content is erased. Plug it into the Proxmox host and run:
+**Before that day, make the stick.** Use one of 32 GB or more; its content is erased. Plug it into the Proxmox host and run the job **Build the emergency stick**, or `infra-stick make /dev/sdX` in Proxmox's shell. It gets Proxmox's newest installer and, next to it, the whole backup folder, encrypted with the state passphrase. A stick that stays plugged in is refreshed every night.
 
-```sh
-infra-stick make /dev/sdX
-```
-
-It writes Proxmox's own installer and, next to it, the whole backup folder, encrypted with the state passphrase. A stick that stays plugged in is refreshed every night. First set the server's own disk as the first one to start from in its firmware. Otherwise it starts the installer after a power cut.
+Set the server's own disk as the first one to start from in its firmware. If it starts from the stick after a power cut instead, it waits in a menu and erases nothing, but your house has no network until you take the stick out.
 
 **On that day:**
 
-1. Start the new server from the stick and install Proxmox. The answers don't matter much. Any name will do, and the script sets the address later.
-2. Take the stick out when it restarts, so it starts from its own disk. Then plug it in again.
-3. Log in as `root` on the server itself and type:
+1. Leave only the disk in the new server that Proxmox may erase. Plug in the switch and the modem.
+2. Start it from the stick and press Enter at **Install Proxmox VE (Automated)**. It installs by itself and restarts. For a disk that is not NVMe or SATA, pick **Graphical** and answer the questions.
+3. Log in on the server itself as `root` with the password `restore-me`, and type:
 
    ```sh
-   mount LABEL=LAB /mnt
-   /mnt/go
+   restore
    ```
 
-It asks for the state passphrase, and it asks you to pull out the modem's cable once, so it knows which port is which. Then it gives the host its old address and networks, and the rest goes by itself. If a part fails, it says why. Fix that and type `/mnt/go` again.
+It asks for the state passphrase, and it asks you to pull out the modem's cable once, so it knows which port is which. Then it puts back root's own password, the host's address and its networks, and the rest goes by itself. If a part fails, it says why. Fix that and type `restore` again. After a graphical install, type `mount LABEL=LAB /mnt && /mnt/go` instead.
 
 Without the stick, get `InfraBackup` out of the offsite backup, make both networks in Proxmox by hand, and run this in that folder:
 
