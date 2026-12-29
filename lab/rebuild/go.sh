@@ -33,6 +33,8 @@ set -euo pipefail
 # So it never stops without a word.
 trap 'echo "Stopped at line $LINENO of $0" >&2' ERR
 umask 077
+# A new container has no other languages, and would complain at every step.
+export LC_ALL=C.UTF-8
 
 STICK="$(dirname "$(readlink -f "$0")")/InfraBackup"
 HOME_DIR="${HOME_DIR:-/root/InfraBackup}"

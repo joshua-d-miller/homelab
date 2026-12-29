@@ -134,7 +134,7 @@ if ! pct exec "$CTID" -- test -d "$REPO/.git"; then
             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git >/dev/null
             cd /root
             tar -xzf restore.tgz
-            git clone -q homelab-private.bundle /opt/homelab-private
+            git -c init.defaultBranch=main clone -q homelab-private.bundle /opt/homelab-private
             git -C /opt/homelab-private remote remove origin
             mkdir -p /var/lib/lab
             cp -r state runs /var/lib/lab/
