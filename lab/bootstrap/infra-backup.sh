@@ -25,10 +25,6 @@
 #   Returns:   0 on success. 1 when a part was not backed up; the rest still
 #              is.
 #
-#   Known limitations
-#     - The logins in /etc/lab are left out on purpose; they live in your
-#       password manager.
-#
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
 #   |---------|------------|---------------|---------------------------------|
@@ -196,6 +192,10 @@ done
 [ ! -e /usr/local/lib/lab/infra-backup-local.sh ] ||
     . /usr/local/lib/lab/infra-backup-local.sh
 
+# The page's own logins, so a rebuilt page asks for nothing but the state passphrase.
+pct exec "$CTID" -- tar -C / -czf - etc/lab/secrets.json | keep logins ||
+    failed "The page's logins were not backed up. Yesterday's copy stays."
+
 pct exec "$CTID" -- runuser -u lab -- lab firewall-copy | keep opnsense ||
     failed "OPNsense's settings were not backed up. Yesterday's copy stays."
 
@@ -307,6 +307,14 @@ for g in json.load(open(sys.argv[1])):
 while read -r host id name kind used; do
     image "$host" "$id" "$name" "$kind" "$used"
 done < "$TMP/whole"
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+# THE USB STICK
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+
+if [ -e /dev/disk/by-label/LAB ]; then
+    infra-stick refresh 2>"$TMP/stick" || failed "The USB stick was not updated. $(tail -n 1 "$TMP/stick")"
+fi
 
 pct exec "$CTID" -- runuser -u lab -- tee /var/lib/lab/backup.txt < "$TMP/failed" >/dev/null
 exit "$FAILED"

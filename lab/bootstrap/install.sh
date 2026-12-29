@@ -279,6 +279,15 @@ pveum acl modify /pool/terraform --users labbuild@pve --roles PVEVMAdmin,PVEPool
 pveum acl modify /storage/local-lvm --users labbuild@pve --roles PVEDatastoreUser
 pveum acl modify /storage/local --users labbuild@pve --roles PVEDatastoreUser
 pveum acl modify /sdn/zones/localnetwork/vmbr0 --users labbuild@pve --roles PVESDNUser
+# The ones from the backup, if the passphrase is here. A new host makes its own tokens.
+if [ -n "$RESTORE" ] && [ -n "${STATE_PASSPHRASE:-}" ] &&
+    tar -xzOf "$RESTORE" data/logins.tgz.enc > "$TMP/logins" 2>/dev/null; then
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:STATE_PASSPHRASE -in "$TMP/logins" |
+        tar -xzO etc/lab/secrets.json |
+        python3 -Ic 'import json, sys
+print(json.dumps({k: v for k, v in json.load(sys.stdin).items() if not k.startswith("proxmox_")}))' |
+        pct exec "$CTID" -- lab setup --stdin
+fi
 if ! pct exec "$CTID" -- grep -qs proxmox_build_token /etc/lab/secrets.json; then
     # Makes a new token for a user and prints it.
     token() {
@@ -299,6 +308,9 @@ fi
 step "Setting up the backup (every night at 1:30, before Restic)"
 install -m 755 "$HERE/bootstrap/infra-backup.sh" /usr/local/sbin/infra-backup
 install -m 755 "$HERE/bootstrap/infra-update.sh" /usr/local/sbin/infra-update
+install -m 755 "$HERE/bootstrap/infra-stick.sh" /usr/local/lib/lab/infra-stick
+install -m 755 "$HERE/rebuild/go.sh" /usr/local/lib/lab/go.sh
+ln -sf /usr/local/lib/lab/infra-stick /usr/local/sbin/infra-stick
 echo "30 1 * * * root CTID=$CTID /usr/local/sbin/infra-backup" > /etc/cron.d/infra-backup
 
 if [ -e "$HERE/local/install.sh" ]; then

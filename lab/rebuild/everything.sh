@@ -138,7 +138,14 @@ else
 fi
 step "Everything else, from the code"
 # Twice: the first brings the containers back, the proxy too. Only then can the page reach the rest.
-for _ in 1 2; do pct exec "$CTID" -- lab job match-all || true; done
+# With the passphrase from the USB stick's script, nobody has to answer.
+for _ in 1 2; do
+    if [ -n "${STATE_PASSPHRASE:-}" ]; then
+        { yes yes || true; } | pct exec "$CTID" -- lab job match-all || true
+    else
+        pct exec "$CTID" -- lab job match-all || true
+    fi
+done
 
 if pct status "$SYNCTHING_CTID" 2>/dev/null | grep running >/dev/null; then
     step "Syncthing's folders, from the offsite backup. This can take long"

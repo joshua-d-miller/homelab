@@ -202,7 +202,7 @@ If you change a public file by hand, the next update shows your change and repla
 
 ## Backup and restore
 
-Every night at 1:30, or with the job **Back up now**, the Proxmox host copies the private repo, its history and the encrypted state to a folder in your Syncthing container, set in `bootstrap/infra-backup.sh`. Logins are left out.
+Every night at 1:30, or with the job **Back up now**, the Proxmox host copies the private repo, its history and the encrypted state to a folder in your Syncthing container, set in `bootstrap/infra-backup.sh`. The page's logins are in it too, encrypted with the state passphrase, so choose a long one.
 
 **A second copy, somewhere else.** That folder is on the same server, so it is no backup by itself. Install [Backrest](https://github.com/garethgeorge/backrest) in the same container and let it back up `/srv/syncthing` every night after 1:30. It uses Restic, which encrypts everything before it leaves, and can write to OneDrive, Google Drive, Dropbox and dozens of others through rclone, to S3, Backblaze B2 or SFTP, or to a USB disk or NAS at home. Add as many places as you like: one offsite and one at home is a good start.
 
@@ -232,21 +232,44 @@ The proxy's recipe runs the installer from community-scripts.org, so it needs th
 
 ### Rebuild everything on a new server
 
-1. Install Proxmox with the same address.
-2. Make its two networks, with the names from `opnsense.json`: `vmbr0` to the house switch, VLAN aware, and `vmbr1` to the modem.
-3. Get the `InfraBackup` folder from Restic, copy it to the host, open a shell in it and run:
+The server is dead, so there is no network and no internet. You need the new server with two network ports, a monitor, a keyboard, your USB stick and the state passphrase.
+
+**Before that day, make the stick.** Use one of 32 GB or more; its content is erased. Plug it into the Proxmox host and run:
+
+```sh
+infra-stick make /dev/sdX
+```
+
+It writes Proxmox's own installer and, next to it, the whole backup folder, encrypted with the state passphrase. A stick that stays plugged in is refreshed every night. First set the server's own disk as the first one to start from in its firmware. Otherwise it starts the installer after a power cut.
+
+**On that day:**
+
+1. Start the new server from the stick and install Proxmox. The answers don't matter much. Any name will do, and the script sets the address later.
+2. Take the stick out when it restarts, so it starts from its own disk. Then plug it in again.
+3. Log in as `root` on the server itself and type:
+
+   ```sh
+   mount LABEL=LAB /mnt
+   /mnt/go
+   ```
+
+It asks for the state passphrase, and it asks you to pull out the modem's cable once, so it knows which port is which. Then it gives the host its old address and networks, and the rest goes by itself. If a part fails, it says why. Fix that and type `/mnt/go` again.
+
+Without the stick, get `InfraBackup` out of the offsite backup, make both networks in Proxmox by hand, and run this in that folder:
 
 ```sh
 tar -xzf infra-backup.tgz
 rebuild/everything.sh
 ```
 
-It asks for the state passphrase and your logins, and brings back, in this order:
+Without the stick it also asks for your logins where it can't read them, and before it repairs anything.
+
+Both ways bring back, in this order:
 
 1. OPNsense from its last settings, with the image in the same folder, because without it there is no internet.
 2. The containers and VMs that were copied whole.
-3. The page, at the address it had.
-4. Everything in the code, with `lab job match-all`: it builds the containers with a recipe, puts last night's data back and repairs what differs. It shows everything first and asks. It runs twice, because only then does the proxy work again and can it reach every system.
+3. The page, at the address it had, with its logins.
+4. Everything in the code, with `lab job match-all`: it builds the containers with a recipe, puts last night's data back and repairs what differs. It runs twice, because only then does the proxy work again and can it reach every system.
 5. Syncthing's own folders, straight from the offsite backup.
 
 If something fails, fix that and run it again: what is there already is left alone. It ends with `lab check`, or with a list of what did not come back. What was copied whole is up to a week old; Home Assistant's own backup in Syncthing may be newer.
@@ -330,7 +353,7 @@ An app in another container updates in its own way. To add one that brought an `
 - **A job stopped partway:** the page shows it until you undo it or mark it as dealt with. Nothing else runs until then.
 - **A new site has the wrong certificate, or none:** Nginx Proxy Manager may have been updated without a restart, so its web server can't load new settings. `systemctl restart openresty` in its container fixes it. The certificate check looks for this.
 - **The container is gone:** nothing else depends on it. Every system keeps working and has its own console.
-- **Remove it all:** delete the container, the `lab-remote` line in `/root/.ssh/authorized_keys`, `/usr/local/sbin/lab-remote`, `/usr/local/sbin/infra-backup` and `/etc/cron.d/infra-backup`. Then delete the logins from step 1, the Proxmox users `labview` and `labbuild`, and the pool `terraform`.
+- **Remove it all:** delete the container, the `lab-remote` line in `/root/.ssh/authorized_keys`, `/usr/local/sbin/lab-remote`, `/usr/local/sbin/infra-backup`, `/usr/local/sbin/infra-stick` and `/etc/cron.d/infra-backup`. Then delete the logins from step 1, the Proxmox users `labview` and `labbuild`, and the pool `terraform`.
 
 ## Licence
 
