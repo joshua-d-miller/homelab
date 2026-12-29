@@ -687,6 +687,7 @@ class Containers(unittest.TestCase):
 
     def test_every_recipe_has_a_script_and_a_backup(self):
         backup = (TMP / "repo/bootstrap/infra-backup.sh").read_text()
+        backup = backup.replace('"$SYNCTHING_CTID"', "204")
         for name, r in json.loads((TMP / "repo" / rebuild.RECIPES).read_text()).items():
             with self.subTest(name):
                 self.assertEqual(

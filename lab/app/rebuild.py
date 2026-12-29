@@ -337,7 +337,12 @@ def rebuild(ctx, v):
             )
         ),
         after=(
-            ""
+            (
+                "Its folders are still empty. To get them from the offsite backup, run on the "
+                'Proxmox host: SSH_ORIGINAL_COMMAND="sync refill" lab-remote'
+                if name == "syncthing"
+                else ""
+            )
             if real
             else "The recipe works. Before you trust it alone, look at what only the real "
             f"{name} has. If something in that list matters, it belongs in the recipe. Keep "

@@ -43,14 +43,14 @@ install)
     apt-get update -qq
     apt-get install -y -qq tailscale >/dev/null
     # The new, empty identity must not get in the way.
-    systemctl stop tailscaled
+    systemctl disable -q --now tailscaled
     rm -rf /var/lib/tailscale
     ;;
 start)
     [ -s /var/lib/tailscale/tailscaled.state ] || { echo "the backup has no identity" >&2; exit 1; }
     [ -e /dev/net/tun ] || { echo "the container has no /dev/net/tun" >&2; exit 1; }
     # A copy is the same device to Tailscale. There must never be two, so it gets no network.
-    [ "$2" = real ] || ip link set eth0 down
+    if [ "$2" = real ]; then systemctl enable -q tailscaled; else ip link set eth0 down; fi
     sysctl -q --system 2>/dev/null || true # passes traffic on, for the routes it offers
     systemctl start tailscaled
     ;;
