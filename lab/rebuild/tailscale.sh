@@ -63,8 +63,8 @@ for _ in range(30):
     r = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True)
     said = json.loads(r.stdout) if r.stdout.startswith("{") else {}
     state = said.get("BackendState", state)
-    # A copy has no network, so it only gets as far as trying.
-    if state == "Running" or (alone and state == "Starting"):
+    # A copy has no network, so it can't connect. That it has its key is all there is to see.
+    if state == "Running" or (alone and said.get("HaveNodeKey")):
         break
     time.sleep(2)
 else:
@@ -73,8 +73,7 @@ else:
         if state == "NeedsLogin"
         else f"Tailscale does not connect ({state})"
     )
-name = (said.get("Self") or {}).get("HostName") or "the same device"
-print(f"Version {said['Version'].partition('-')[0]}, signed in as before ({name})")
+print(f"Version {said['Version'].partition('-')[0]}, the same device as before")
 PY
     ;;
 *)
