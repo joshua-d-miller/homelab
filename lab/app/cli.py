@@ -380,6 +380,9 @@ def main(argv):
                 )
             )
         return 0
+    if command == "half-built":  # only for rebuild/everything.sh
+        print(lab.half_built(clear=args == ["clear"]))
+        return 0
     if command == "firewall-copy":
         return firewall_copy(lab)
     if command == "jobs":

@@ -610,6 +610,7 @@ class Containers(unittest.TestCase):
         self.assertEqual({c["node"] for c in left.values()}, {"pve"})  # the host's name now
         self.assertEqual((left["dns"]["id"], left["dns"]["address"]), (104, self.address + "/24"))
         self.assertIn("recipe 104 start real", asked)
+        self.assertFalse((TMP / "state/building").exists())
         # the other one that is gone waits for its own turn, or it would come back empty
         address = containers.address("dns")
         self.assertEqual(plans[0].args[2:], ({address: "create"}, address))
@@ -2304,6 +2305,18 @@ class Runner(unittest.TestCase):
         self.assertEqual(self.wait(r["id"])["state"], "undone")
         self.assertEqual(self.log, ["a", "b", "c", "undo c", "undo a"])
         self.lab.drop(self.lab.preview("test", {})[0])
+
+    def test_a_rebuild_that_was_cut_off(self):
+        r = self.run_steps(self.step("a"))
+        r["state"] = "running"  # the power went here
+        self.lab.save_run(r)
+        (TMP / "state/building").write_text("206 photos\n")
+        self.lab.recover()
+        self.assertRaises(jobs.Stop, self.lab.blocked)
+        self.assertEqual(self.lab.half_built(), "206 photos")
+        self.assertEqual(self.lab.half_built(clear=True), "206 photos")
+        self.lab.blocked()
+        self.assertEqual(self.lab.half_built(), "")
 
     def test_a_plan_can_put_itself_back(self):
         steps = [self.step("a"), self.step("b", fails=True)]

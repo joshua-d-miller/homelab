@@ -138,6 +138,15 @@ else
     CTID="$CTID" RESTORE="$PWD/infra-backup.tgz" homelab-private/bootstrap/install.sh
     rm .infra-unfinished
 fi
+# If the power went during an earlier try, one container is half built and that job waits for an
+# answer. Everything is compared with the code further on, so the job itself can go.
+read -r id name < <(pct exec "$CTID" -- lab half-built) || true
+if [ -n "$id" ] && [ "$(pct config "$id" 2>/dev/null | sed -n 's/^hostname: //p')" = "$name" ]; then
+    step "Removing the half-built $name"
+    pct destroy "$id" --purge 1 --force 1
+fi
+pct exec "$CTID" -- lab half-built clear >/dev/null || true
+
 # Syncthing first: the page reads what is too big for its own backup from there, and so does the
 # next backup.
 if [ -e data/syncthing.tgz.enc ] && grep -q '"syncthing"' rebuild/recipes.json &&

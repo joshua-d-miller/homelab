@@ -257,8 +257,17 @@ def rebuild(ctx, v):
         "proxmox", what, stdin, timeout=timeout
     ).strip()
 
+    # Names what is only half there if the power goes. See half_built in lab.py.
+    note = ctx.state / "building"
+
+    def create():
+        if real:
+            note.write_text(f"{number} {name}\n")
+        return tf.apply()
+
     def check():
         said = ask(f"recipe {number} check", script)
+        note.unlink(missing_ok=True)
         missing = "" if real else extras(ask(f"contents {recipe['id']}"), ask(f"contents {number}"))
         return said + (
             f". Only the real one has: {missing}"
@@ -270,9 +279,10 @@ def rebuild(ctx, v):
     def remove():
         left = {k: c for k, c in ctx.code.read(containers.FILE).items() if k != new}
         ctx.code.plan("proxmox", {containers.FILE: left}, only=containers.address(new)).apply()
+        note.unlink(missing_ok=True)
 
     steps = [
-        Step("Create it", tf.apply, remove),
+        Step("Create it", create, remove),
         Step(
             "Install Debian's updates", lambda: ask(f"setup-debian {number}", timeout=1800) and None
         ),
