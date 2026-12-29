@@ -18,12 +18,18 @@
 #   | 1.0.0   | 2026-12-27 | Joshua Miller | First version.                  |
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-import datetime, json
+import datetime, json, math, re
 
 import addons, containers
 from jobkit import Field, Job, Plan, Step, Stop, hosts
 
 RECIPES = "rebuild/recipes.json"
+# What a recipe in rebuild/ builds. Its number, address and size are your own.
+ABOUT = {
+    "dns": "BIND and dns-sync, the names of the smart home devices",
+    "nginxproxymanager": "Nginx Proxy Manager, which every page in the house goes through",
+    "omada": "Omada, which runs the Wi-Fi and the switches",
+}
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###
@@ -32,6 +38,56 @@ RECIPES = "rebuild/recipes.json"
 # Every recipe: the public ones and your own.
 def recipes(ctx):
     return {**ctx.code.read(RECIPES), **addons.recipes(ctx.root)}
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | describe | ###
+### ------------ ###
+# Job: writes down the containers that a recipe can build, as they are now, so
+# each comes back with the same number, address and size.
+def describe(ctx, v):
+    new, notes = {}, []
+    for g in ctx.proxmox.get("/cluster/resources?type=vm"):
+        name = g.get("name")
+        if g["type"] != "lxc" or name not in ABOUT or name in recipes(ctx):
+            continue
+        c = ctx.proxmox.get(f"/nodes/{g['node']}/lxc/{g['vmid']}/config")
+        ip = re.search(r"\bip=([\d.]+)/", c.get("net0", ""))
+        if not ip:
+            notes.append(f"Not copied: {name}. It has no fixed address in Proxmox")
+            continue
+        new[name] = {
+            "about": ABOUT[name],
+            "id": g["vmid"],
+            "address": ip[1],
+            "cores": c.get("cores", 1),
+            "memory_mb": int(c.get("memory", 512)),
+            "disk_gb": math.ceil(g["maxdisk"] / 2**30),
+        }
+    if not new:
+        raise Stop(
+            ". ".join(notes) or "The code already has every container that a recipe can build"
+        )
+    old = ctx.code.read(RECIPES)
+    return Plan(
+        [
+            "Nothing in Proxmox changes",
+            *(
+                f"From now on {n} can be built from the code: number {r['id']} at {r['address']}"
+                for n, r in new.items()
+            ),
+            *notes,
+        ],
+        [
+            Step(
+                "Write it down",
+                lambda: ctx.code.write(RECIPES, {**old, **new}),
+                lambda: ctx.code.write(RECIPES, old),
+            )
+        ],
+        after="Its data is saved tonight at 1:30, or now with the job Back up now. Then try it "
+        "with the job Rebuild from git.",
+    )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###

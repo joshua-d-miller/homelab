@@ -91,6 +91,36 @@ also() {
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------- ###
+### | live | ###
+### -------- ###
+# Like also, for a database that can't be copied while it runs: takes the
+# folders out of a snapshot, which has every file from the same moment.
+live() {
+    local name="$1" ct="$2" host
+    shift 2
+    pct config "$ct" >/dev/null 2>&1 || return 0
+    host="$(python3 -Ic 'import json, sys
+print(json.load(open("/etc/pve/.vmlist"))["ids"][sys.argv[1]]["node"])' "$ct")"
+    on-host "$host" vzdump "$ct" --stdout 1 --mode snapshot --compress 0 </dev/null 2>"$TMP/vzdump" |
+        python3 -Ic 'import sys, tarfile
+want, n = tuple("." + p for p in sys.argv[1:]), 0
+with (
+    tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as whole,
+    tarfile.open(fileobj=sys.stdout.buffer, mode="w|gz") as part,
+):
+    for m in whole:
+        if m.name in want or m.name.startswith(tuple(w + "/" for w in want)):
+            data = whole.extractfile(m) if m.isreg() or m.issparse() else None
+            if data:  # one with holes comes out filled
+                m.type, m.pax_headers = tarfile.REGTYPE, {}
+            part.addfile(m, data)
+            n += 1
+sys.exit(not n)' "$@" | keep "$name" ||
+        failed "The data of $name ($ct) was not backed up. Yesterday's copy stays. $(grep -m1 -i error "$TMP/vzdump" || true)"
+}
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
 ### | keep | ###
 ### -------- ###
 # Encrypts what comes in and keeps it under a name. The old copy is only
@@ -132,14 +162,7 @@ new.close()' &&
     failed "The data of nginxproxymanager (201) was not backed up. Yesterday's copy stays."
 pct exec 201 -- rm -f /data/database.copy || true
 
-# Omada backs itself up. Its live database can't be copied while it runs.
-OMADA="$(pct exec 101 -- find /opt/tplink/EAPController/data/autobackup -type f -mtime -8 \
-    -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2- || true)"
-if [ -n "$OMADA" ]; then
-    also omada 101 "$OMADA"
-elif pct config 101 >/dev/null 2>&1; then
-    failed "Omada (101) made no backup of itself this week. Turn on Auto Backup in its settings, daily or weekly."
-fi
+live omada 101 /opt/tplink/EAPController/data
 
 also tailscale 103 /var/lib/tailscale /etc/default/tailscaled /etc/sysctl.conf /etc/sysctl.d
 

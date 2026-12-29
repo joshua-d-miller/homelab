@@ -210,14 +210,18 @@ The page asks each of those places for its newest backup every six hours, shows 
 
 Keep three things outside your home, in a password manager for example: Restic's password, the login of your cloud, and the state passphrase. Without the first, nobody can open the backup, including you.
 
-The same script keeps the data of each container that has a recipe in `rebuild/`, encrypted with the state passphrase. **Rebuild from git** follows the recipe and puts the data back. While the real container exists it works on a copy, checks it, lists what the copy lacks, and deletes it. When the real one is gone, it builds that. The example rebuilds [dns-sync](../dns) with BIND. If you don't run that, remove it from `rebuild/recipes.json` and `bootstrap/infra-backup.sh`.
+The same script keeps the data of each container that has a recipe in `rebuild/`, encrypted with the state passphrase. **Rebuild from git** follows the recipe and puts the data back. While the real container exists it works on a copy, checks it, lists what the copy lacks, and deletes it. When the real one is gone, it builds that. There are recipes for [dns-sync](../dns) with BIND, Nginx Proxy Manager and Omada. The last two use the installers of community-scripts.org.
 
-**What else is in it.** The whole settings of OPNsense, the network, storage, backup jobs and guests of each Proxmox host, Omada's own backup, Tailscale, and Syncthing with Backrest. A container you don't have is left out. Omada only makes a backup if **Auto Backup** is on in its settings, daily or weekly. If a part fails, Home shows it under **Backups** and you get an alert.
+`rebuild/recipes.json` holds the number, address and size of your own containers. To fill it, run **Copy settings into the code** and choose **Containers**. It takes every container that has a recipe and the same name.
+
+**Omada comes back as the same controller.** Its live database is saved every night from a snapshot. A rebuilt one has the same identity and the same address, and never runs without its data. The test copy gets no network, so your switches never see two.
+
+**What else is in it.** The whole settings of OPNsense, the network, storage, backup jobs and guests of each Proxmox host, Tailscale, and Syncthing with Backrest. A container you don't have is left out. If a part fails, Home shows it under **Backups** and you get an alert.
 
 To open one of them, unpack `infra-backup.tgz` and use the state passphrase:
 
 ```sh
-openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in data/omada.tgz.enc | tar -xz -C somewhere-empty
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in data/tailscale.tgz.enc | tar -xz -C somewhere-empty
 ```
 
 Put back from the hosts' part only what you need: names, disks and network cards differ on a new machine.
@@ -254,6 +258,7 @@ The page has no name until Nginx Proxy Manager is back, so use `pct exec <infra 
 The code holds what you want, the backups hold what can't be written down. These jobs keep them together:
 
 - **Copy settings into the code** lets OpenTofu write `settings.tf` from what a system has now. From OPNsense: VLANs, DHCP ranges, DNS settings and forwards, outbound NAT and port forwards. From Proxmox: backup jobs and storage. It only goes in if OpenTofu then sees nothing to change. From Home Assistant it copies the automations, scripts and scenes made in its editor, what each HomeKit bridge shows in Apple Home, and the names of the Meross devices, into `homeassistant/`. What it can't write down exactly is left out, and the job says why.
+- **Copy settings into the code** with **Containers** writes down the number, address and size of each container that a recipe can build.
 - **Copy Omada into the code** does the same for the Wi-Fi networks, the access points and switches, and what each switch port does.
 - **Check everything against the code** finds what is missing or different in OPNsense, Proxmox, Tailscale, Home Assistant and Omada, shows it, and puts it back. Run it after a restore, or when the nightly check says something differs.
 

@@ -692,7 +692,7 @@ class Containers(unittest.TestCase):
                 self.assertEqual(
                     subprocess.run(["bash", "-n", TMP / f"repo/rebuild/{name}.sh"]).returncode, 0
                 )
-                self.assertRegex(backup, rf"(?m)^ *data {name} {r['id']} /")
+                self.assertRegex(backup, rf"(?m)^ *(data|live) {name} {r['id']} /")
 
     def test_shell_link(self):
         g = {"id": 104, "name": "a&b", "kind": "LXC", "node": "pve", "running": True}
@@ -760,6 +760,31 @@ class Adopt(unittest.TestCase):
         known = {"proxmox_storage_lvmthin": {"sthin": "a"}}
         self.assertRaisesRegex(
             jobs.Stop, "nothing was changed", self.copy, [{}], known, ("lvmthin",)
+        )
+
+    def test_containers_are_written_down_as_they_are(self):
+        guests = [
+            {"vmid": i, "name": n, "type": t, "node": "pve", "maxdisk": 8 * 2**30}
+            for i, n, t in ((7, "dns", "lxc"), (301, "omada", "lxc"), (9, "mine", "lxc"))
+        ]
+        net = ["name=eth0,bridge=vmbr0,ip=10.0.10.33/24,gw=10.0.10.1"]
+
+        def get(path):
+            if "resources" in path:
+                return guests
+            return {"net0": net[0], "memory": "3072", "cores": 2}
+
+        ctx = mock.Mock(root=TMP / "repo")
+        ctx.proxmox.get, ctx.code.read = get, lambda f: {"dns": {"id": 7}}
+        plan = adopt.copy_settings(ctx, {"system": "containers"})
+        plan.steps[0].do()
+        saved = ctx.code.write.call_args[0][1]
+        self.assertEqual(saved["dns"], {"id": 7})  # your own numbers stay
+        row = {"id": 301, "address": "10.0.10.33", "cores": 2, "memory_mb": 3072, "disk_gb": 8}
+        self.assertEqual(saved["omada"], {"about": rebuild.ABOUT["omada"], **row})
+        net[0] = "name=eth0,ip=dhcp"
+        self.assertRaisesRegex(
+            jobs.Stop, "no fixed address", adopt.copy_settings, ctx, {"system": "containers"}
         )
 
     def test_nothing_made_by_hand_is_deleted(self):

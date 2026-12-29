@@ -14,5 +14,13 @@
     "cores": 2,
     "memory_mb": 2048,
     "disk_gb": 8
+  },
+  "omada": {
+    "about": "Omada, which runs the Wi-Fi and the switches",
+    "id": 101,
+    "address": "10.0.10.3",
+    "cores": 2,
+    "memory_mb": 3072,
+    "disk_gb": 8
   }
 }

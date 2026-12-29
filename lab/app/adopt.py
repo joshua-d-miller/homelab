@@ -121,6 +121,8 @@ def tidy(text):
 def copy_settings(ctx, v):
     if v["system"] == "home_assistant":
         return house.copy_house(ctx, v)
+    if v["system"] == "containers":
+        return rebuild.describe(ctx, v)
     part = v["system"]
     system, file, takes = SYSTEMS[part], f"{part}/settings.tf", f"{part}/adopt-settings.tf"
     known, code, new, notes = ctx.code.named(part), {}, {}, []
@@ -317,6 +319,7 @@ JOBS = [
                 kind="select",
                 choices=lambda c: [
                     *SYSTEMS.items(),
+                    ("containers", "Containers, to rebuild them"),
                     *[("home_assistant", "Home Assistant")]
                     * modules.on(c.settings, "home_assistant"),
                 ],
