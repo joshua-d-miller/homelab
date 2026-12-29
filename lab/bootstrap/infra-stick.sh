@@ -223,7 +223,7 @@ with open(sys.argv[1], "r+b") as f, mmap.mmap(f.fileno(), 0) as m:
 ### -------- ###
 # Erases a USB stick and puts the installer and the backup on it.
 make() {
-    local disk part iso yes="${2:-}"
+    local disk part iso start at yes="${2:-}"
     disk="$(readlink -f "${1:-}")"
     [ "$(lsblk -dno TYPE,TRAN "$disk" 2>/dev/null | xargs)" = "disk usb" ] ||
         die "Name a whole USB stick, such as /dev/sdb. These are plugged in:
@@ -239,16 +239,23 @@ $(lsblk -dno PATH,SIZE,MODEL,TRAN | grep 'usb$' || echo "  none")"
     echo "Writing the stick"
     wipefs -aqf "$disk"
     dd if="$iso" of="$disk" bs=4M conv=fsync status=none
+    # The rest of the stick becomes one partition for the backup. The installer is longer than its
+    # own partitions say, so its size counts.
+    start=$(($(stat -c %s "$iso") / 1048576 + 1))
     rm -rf "$WORK"
-    # The installer keeps its own partitions. The rest of the stick becomes one for the backup.
     sgdisk -e "$disk" >/dev/null
-    sgdisk -n 0:0:0 -t 0:8300 -c 0:LAB "$disk" >/dev/null
+    sgdisk -n "0:${start}M:0" -t 0:8300 -c 0:LAB "$disk" >/dev/null
     blockdev --rereadpt "$disk"
     udevadm settle
     part="$(lsblk -no PATH,PARTLABEL "$disk" | awk '$2 == "LAB" {print $1}')"
     [ -b "$part" ] || die "The partition for the backup was not made"
     mkfs.ext4 -qF -L LAB "$part"
     udevadm trigger --settle "$part"
+    # The installer is still whole, seen as it sees itself.
+    at="$(mktemp -d)"
+    mount -t iso9660 -o ro "$disk" "$at" 2>/dev/null || die "The installer on the stick is damaged"
+    umount "$at"
+    rmdir "$at"
     refresh
     echo "The stick is ready. Start a new server from it, press Enter, and wait until it restarts.
 Then log in as root with the password restore-me and type: restore"
