@@ -56,8 +56,9 @@ start)
     ;;
 check)
     python3 -I - <<'PY'
-import json, pathlib, subprocess, sys, time
-alone = pathlib.Path("/sys/class/net/eth0/operstate").read_text().strip() == "down"
+import json, subprocess, sys, time
+link = subprocess.check_output(["ip", "-j", "link", "show", "eth0"])
+alone = "UP" not in json.loads(link)[0]["flags"]
 state = "no answer"
 for _ in range(30):
     r = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True)

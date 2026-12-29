@@ -44,8 +44,20 @@ install)
     apt-get install -y -qq cron fuse3 jq rclone restic samba sudo syncthing >/dev/null
     curl -fsSL --retry 3 -o /tmp/backrest.tgz \
         https://github.com/garethgeorge/backrest/releases/latest/download/backrest_Linux_x86_64.tar.gz
-    tar -C /usr/local/bin -xzf /tmp/backrest.tgz backrest
+    tar -C /usr/local/bin --no-same-owner -xzf /tmp/backrest.tgz backrest
     rm /tmp/backrest.tgz
+    # Backrest wants a newer Restic than Debian has, and fetches it when it first starts. Here that
+    # happens with settings that are thrown away, because later a copy has no network.
+    empty="$(mktemp -d)"
+    HOME="$empty" timeout 300 backrest >"$empty/log" 2>&1 &
+    for _ in $(seq 60); do
+        [ ! -x "$empty/.local/share/backrest/restic" ] || break
+        sleep 2
+    done
+    kill $! 2>/dev/null || true
+    wait || true
+    mv "$empty/.local/share/backrest/restic" /usr/local/bin/ || { cat "$empty/log" >&2; exit 1; }
+    rm -rf "$empty"
     # Nothing runs before its settings are back.
     systemctl stop smbd nmbd cron
     ;;
@@ -65,7 +77,8 @@ start)
         ip link set eth0 down
     fi
     systemctl daemon-reload
-    systemctl start smbd nmbd
+    systemctl start smbd
+    systemctl start --no-block nmbd # waits for a network, which a copy doesn't have
     [ "$2" != real ] || systemctl start cron # its jobs make backups
     # The backup has the links that say which of these start by themselves.
     for unit in /etc/systemd/system/multi-user.target.wants/{backrest,syncthing@*}.service; do
@@ -103,6 +116,7 @@ for _ in range(60):
     time.sleep(2)
 else:
     sys.exit("Syncthing does not answer")
+time.sleep(5)  # long enough to see one that gives up
 off = [
     u
     for u in ("backrest", "smbd")

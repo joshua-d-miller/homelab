@@ -57,6 +57,7 @@ install)
 start)
     cd "$APP/data"
     [ -e chalkboard.db.copy ] || { echo "the backup has no database" >&2; exit 1; }
+    systemctl stop family-chalk-planner # if the container restarted, it runs already
     # The version it ran, because an older one can't read a newer database.
     was="$(cat running-commit)"
     if [ "$was" != "$(git -C "$APP" rev-parse HEAD)" ]; then
