@@ -117,14 +117,6 @@ for file in images/*.tar images/*.vma; do
         LEFT+=("Syncthing's folders are not back")
 done
 
-# The page reads what is too big for its own backup from there, and so does the next backup.
-if pct status "$SYNCTHING_CTID" 2>/dev/null | grep running >/dev/null; then
-    step "Putting this backup back in $SYNCTHING_CTID"
-    pct exec "$SYNCTHING_CTID" -- mkdir -p "$DEST"
-    tar -cf - --exclude=./homelab-private . |
-        pct exec "$SYNCTHING_CTID" -- tar -C "$DEST" --no-same-owner --skip-old-files -xf -
-fi
-
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 # THE PAGE, AND WHAT IT BUILDS
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -146,6 +138,22 @@ else
     CTID="$CTID" RESTORE="$PWD/infra-backup.tgz" homelab-private/bootstrap/install.sh
     rm .infra-unfinished
 fi
+# Syncthing first: the page reads what is too big for its own backup from there, and so does the
+# next backup.
+if [ -e data/syncthing.tgz.enc ] && grep -q '"syncthing"' rebuild/recipes.json &&
+    ! pct status "$SYNCTHING_CTID" >/dev/null 2>&1; then
+    step "Syncthing"
+    { yes yes || true; } |
+        pct exec "$CTID" -- env PYTHONUNBUFFERED=1 lab job rebuild-container container=syncthing ||
+        LEFT+=("Syncthing is not back. Run this again")
+fi
+if pct status "$SYNCTHING_CTID" 2>/dev/null | grep running >/dev/null; then
+    step "Putting this backup back in $SYNCTHING_CTID"
+    pct exec "$SYNCTHING_CTID" -- mkdir -p "$DEST"
+    tar -cf - --exclude=./homelab-private . |
+        pct exec "$SYNCTHING_CTID" -- tar -C "$DEST" --no-same-owner --skip-old-files -xf -
+fi
+
 step "Everything else, from the code"
 # Twice: the first brings the containers back, the proxy too. Only then can the page reach the rest.
 # With the passphrase from the USB stick's script, nobody has to answer.

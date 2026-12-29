@@ -692,7 +692,7 @@ class Containers(unittest.TestCase):
                 self.assertEqual(
                     subprocess.run(["bash", "-n", TMP / f"repo/rebuild/{name}.sh"]).returncode, 0
                 )
-                self.assertRegex(backup, rf"(?m)^ *(data|live) {name} {r['id']} /")
+                self.assertRegex(backup, rf"(?m)^ *(data|live|also) {name} {r['id']} /")
 
     def test_shell_link(self):
         g = {"id": 104, "name": "a&b", "kind": "LXC", "node": "pve", "running": True}

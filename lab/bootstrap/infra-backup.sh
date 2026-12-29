@@ -187,11 +187,15 @@ also tailscale 103 /var/lib/tailscale /etc/default/tailscaled /etc/sysctl.conf /
 
 # Syncthing with its folders' settings, Backrest and Restic, with their logins and schedule.
 # Programs stay out: they are big, and encrypted they would be new to Restic every night.
+# "accounts" are the people Samba lets in.
+pct exec "$SYNCTHING_CTID" -- sh -c \
+    "umask 077; awk -F: '\$3 >= 1000 && \$3 < 60000' /etc/passwd > /root/accounts" 2>/dev/null || true
 SKIP="index-v*
 $(pct exec "$SYNCTHING_CTID" -- find /usr/local -type f -size +1024k 2>/dev/null | cut -c2-)" \
     also syncthing "$SYNCTHING_CTID" /root/.config /root/.local/state/syncthing \
     /var/lib/syncthing /etc/samba /etc/exports /etc/systemd/system /etc/cron.d /etc/crontab \
-    /var/spool/cron /usr/local/bin /usr/local/sbin
+    /var/spool/cron /usr/local/bin /usr/local/sbin /var/lib/samba/private /root/accounts \
+    /root/restic.env
 
 # The Proxmox hosts: guests, network, storage, backup jobs, schedules. The keys in /etc/pve/priv
 # stay out. A new host makes its own.
@@ -207,7 +211,8 @@ except (OSError, KeyError):
         /etc/pve /etc/shadow /etc/network /etc/hosts /etc/hostname /etc/resolv.conf /etc/fstab /etc/cron.d \
         /etc/crontab /var/spool/cron /etc/apt /etc/modules /etc/modules-load.d /etc/modprobe.d \
         /etc/sysctl.conf /etc/sysctl.d /etc/udev/rules.d /etc/default/grub /etc/kernel/cmdline \
-        /etc/systemd/system /usr/local/bin /usr/local/sbin | keep "proxmox-$host" ||
+        /etc/systemd/system /usr/local/bin /usr/local/sbin /var/lib/vz/snippets |
+        keep "proxmox-$host" ||
         failed "The settings of the Proxmox host $host were not backed up. Yesterday's copy stays."
 done
 

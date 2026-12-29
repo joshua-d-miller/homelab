@@ -323,6 +323,27 @@ def recipe(ct, *step):
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------- ###
+### | tun | ###
+### ------- ###
+# Lets a new container make its own network cards, which a VPN needs. Proxmox
+# only takes this from root.
+def tun(ct):
+    host = inside(built(ct), "hostname").strip()
+    path = f"/etc/pve/lxc/{ct}.conf"
+    if not os.path.exists(path):
+        sys.exit(f"{host} ({ct}) is on another host than this one")
+    with open(path) as f:
+        text = f.read()
+    if "/dev/net/tun" not in text:
+        with open(path, "a") as f:
+            f.write(
+                "lxc.cgroup2.devices.allow: c 10:200 rwm\n"
+                "lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file\n"
+            )
+        run("pct", "reboot", ct)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------- ###
 ### | stream | ###
 ### ---------- ###
@@ -837,6 +858,7 @@ COMMANDS = {
     rf"proxmox rollback {CT}": rollback,
     rf"proxmox recipe {CT} (install|start|check|update|version)(?: (real|test))?": recipe,
     rf"proxmox source {CT} ([a-z0-9-]+)": source,
+    rf"proxmox tun {CT}": tun,
     rf"proxmox restore {CT} ([a-z0-9-]+)": restore,
     rf"proxmox contents {CT}": contents,
     rf"proxmox keep {CT}": lambda c: run(tool(c), "delsnapshot", c, SNAP),

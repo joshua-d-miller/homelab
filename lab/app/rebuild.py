@@ -30,7 +30,10 @@ ABOUT = {
     "dns": "BIND and dns-sync, the names of the smart home devices",
     "nginxproxymanager": "Nginx Proxy Manager, which every page in the house goes through",
     "omada": "Omada, which runs the Wi-Fi and the switches",
+    "syncthing": "Syncthing, with the offsite backup and the shared folders",
+    "tailscale": "Tailscale, the way in from away",
 }
+TUN = ("tailscale",)  # these make a network card of their own
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###
@@ -272,6 +275,11 @@ def rebuild(ctx, v):
         Step("Create it", tf.apply, remove),
         Step(
             "Install Debian's updates", lambda: ask(f"setup-debian {number}", timeout=1800) and None
+        ),
+        *(
+            [Step("Let it make a network card", lambda: ask(f"tun {number}") and None)]
+            if name in TUN
+            else []
         ),
         *(
             [Step("Copy its source code in", lambda: ask(f"source {number} {name}") and None)]
