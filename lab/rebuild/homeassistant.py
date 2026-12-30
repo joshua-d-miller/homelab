@@ -239,7 +239,9 @@ def patiently(minutes, what, do):
 ### ------------- ###
 ### | addresses | ###
 ### ------------- ###
-# The addresses this VM has in the house now.
+# Where this VM can answer in the house now. A new Home Assistant uses port
+# 80, older ones 8123, and a backup brings back what it had.
+# shortcut: not one that has its own certificate. Add https when somebody has that.
 def addresses(number):
     r = subprocess.run(
         ["qm", "guest", "cmd", str(number), "network-get-interfaces"],
@@ -250,7 +252,8 @@ def addresses(number):
     if r.returncode:
         return []
     return [
-        a["ip-address"]
+        f"http://{a['ip-address']}:{port}"
+        for port in (80, 8123)
         for card in json.loads(r.stdout)
         if card["name"].startswith("e")
         for a in card.get("ip-addresses", [])
@@ -264,9 +267,9 @@ def addresses(number):
 # Where a Home Assistant without an owner answers. Its restore page is only
 # there until it has one.
 def new_page(number):
-    for ip in addresses(number):
-        if ask(f"http://{ip}:8123/api/onboarding/backup/info", timeout=5)[0] == 200:
-            return f"http://{ip}:8123/api/onboarding/backup"
+    for at in addresses(number):
+        if ask(f"{at}/api/onboarding/backup/info", timeout=5)[0] == 200:
+            return f"{at}/api/onboarding/backup"
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### --------- ###
@@ -275,9 +278,9 @@ def new_page(number):
 # Whether a Home Assistant that has an owner runs there.
 def owned(number):
     return any(
-        ask(f"http://{ip}:8123/api/", timeout=5)[0] == 401
-        and ask(f"http://{ip}:8123/api/onboarding/backup/info", timeout=5)[0] in (401, 404)
-        for ip in addresses(number)
+        ask(f"{at}/api/", timeout=5)[0] == 401
+        and ask(f"{at}/api/onboarding/backup/info", timeout=5)[0] in (401, 404)
+        for at in addresses(number)
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
