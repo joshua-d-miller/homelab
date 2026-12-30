@@ -27,7 +27,7 @@
 #   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-import datetime, json, os, re, shlex, subprocess, sys
+import datetime, json, os, re, shlex, shutil, subprocess, sys
 
 DNS, HOMEKIT, HOMEPAGE, SYNC, FIREWALL, OWN = (
     "104",
@@ -40,6 +40,7 @@ DNS, HOMEKIT, HOMEPAGE, SYNC, FIREWALL, OWN = (
 CODE = "/srv/syncthing/InfraBackup"  # where infra-backup puts the page's code
 # pct and qm that also reach guests on the cluster's other hosts
 os.environ["PATH"] = "/usr/local/lib/lab/bin:" + os.environ.get("PATH", "/usr/sbin:/usr/bin")
+SNIPPETS = os.environ.get("LAB_SNIPPETS", "/var/lib/vz/snippets")
 LOGS = os.environ.get("LAB_LOGS", "/var/log")
 POOL = "terraform"  # only containers built from the page are in it
 NAMES, SERVICES = "/etc/dns-sync/names.ini", "/opt/homepage/config/services.yaml"
@@ -342,6 +343,57 @@ def tun(ct):
                 "lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file\n"
             )
         run("pct", "reboot", ct)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | radio | ###
+### --------- ###
+# Hands this host's Wi-Fi radio to a container each time that starts. A script
+# that is there already stays.
+RADIO = """\
+#!/bin/bash
+# Proxmox runs this for a container: $1 = its number, $2 = what happens to it.
+# Hands it the host's Wi-Fi radio, under the name hk-provision looks for.
+[ "$2" = post-start ] || exit 0
+say() { logger -t radio-handoff "$*"; }
+# After a restart the radio needs a moment to come back from the old container.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    at="$(ls -d /sys/class/net/*/phy80211 2>/dev/null | head -n 1)"
+    [ -z "$at" ] || break
+    sleep 1
+done
+[ -n "$at" ] || { say "this host has no free Wi-Fi radio"; exit 0; }
+card="$(basename "$(dirname "$at")")" phy="$(cat "$at/name")" pid="$(lxc-info -n "$1" -p -H)"
+ip link set "$card" down
+iw phy "$phy" set netns "$pid" || { say "the radio could not be handed to $1"; exit 0; }
+[ "$card" = wlo1 ] || nsenter -t "$pid" -n ip link set "$card" name wlo1
+say "handed $phy to $1"
+"""
+
+def radio(ct):
+    host = inside(built(ct), "hostname").strip()
+    if not os.path.exists(f"/etc/pve/lxc/{ct}.conf"):
+        sys.exit(f"{host} ({ct}) is on another host than this one")
+    if not shutil.which("iw"):
+        run("apt-get", "install", "-y", "-qq", "iw")
+    path = f"{SNIPPETS}/radio-handoff.sh"
+    if not os.path.exists(path):
+        os.makedirs(SNIPPETS, exist_ok=True)
+        with open(path, "w") as f:
+            f.write(RADIO)
+        os.chmod(path, 0o755)
+    run("pct", "set", ct, "--hookscript", "local:snippets/radio-handoff.sh")
+    run("pct", "reboot", ct)
+    # The recipe comes next, and needs the network.
+    found = inside(
+        ct,
+        "sh",
+        "-c",
+        "for i in $(seq 60); do getent hosts deb.debian.org >/dev/null && break; sleep 1; done; "
+        "ls -d /sys/class/net/*/phy80211 2>/dev/null || true",
+    )
+    if not found.strip():
+        print("This server has no free Wi-Fi radio, so it goes on without")
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------- ###
@@ -859,6 +911,7 @@ COMMANDS = {
     rf"proxmox recipe {CT} (install|start|check|update|version)(?: (real|test))?": recipe,
     rf"proxmox source {CT} ([a-z0-9-]+)": source,
     rf"proxmox tun {CT}": tun,
+    rf"proxmox radio {CT}": radio,
     rf"proxmox restore {CT} ([a-z0-9-]+)": restore,
     rf"proxmox contents {CT}": contents,
     rf"proxmox keep {CT}": lambda c: run(tool(c), "delsnapshot", c, SNAP),

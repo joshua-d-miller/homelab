@@ -599,6 +599,10 @@ class Containers(unittest.TestCase):
         with mock.patch.object(rebuild, "TUN", ("dns",)):  # a VPN, before its recipe needs it
             asked = [a for a in self.rebuild()[2] if "in-use" not in a]
         self.assertEqual(asked[:3], ["setup-debian 208", "tun 208", "recipe 208 install"])
+        with mock.patch.object(rebuild, "RADIO", ("dns",)):  # there is one radio, not for a copy
+            self.assertNotIn("radio 208", self.rebuild()[2])
+            asked = [a for a in self.rebuild(gone=True)[2] if "in-use" not in a]
+        self.assertEqual(asked[:3], ["setup-debian 104", "radio 104", "recipe 104 install"])
 
     def test_a_missing_container_is_built_for_real(self):
         plan, _, asked, left, plans = self.rebuild(

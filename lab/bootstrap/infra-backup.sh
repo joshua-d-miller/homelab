@@ -185,6 +185,15 @@ fi
 
 also tailscale 103 /var/lib/tailscale /etc/default/tailscaled /etc/sysctl.conf /etc/sysctl.d
 
+# hk-provision's vault, what it learned, and your own scripts. Its code comes from GitHub. The
+# marker of the shared folder comes along, or Syncthing would not fill it again.
+if pct exec 105 -- test -e /etc/homekit-provisioner 2>/dev/null; then
+    SKIP=$'index-v*\nroot/.cache\nusr/local/bin/hk-provision' \
+        also homekit-provisioner 105 /etc/homekit-provisioner /var/lib/homekit-provisioner /root \
+        /var/lib/syncthing /usr/local/bin /etc/systemd/system \
+        /var/backups/homekit-provisioner/.stfolder
+fi
+
 # Syncthing with its folders' settings, Backrest and Restic, with their logins and schedule.
 # Programs stay out: they are big, and encrypted they would be new to Restic every night.
 # "accounts" are the people Samba lets in.

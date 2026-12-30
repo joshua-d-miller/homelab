@@ -23,6 +23,14 @@
     "memory_mb": 3072,
     "disk_gb": 8
   },
+  "homekit-provisioner": {
+    "about": "hk-provision, which sets up Meross devices again after a reset",
+    "id": 105,
+    "address": "10.0.10.19",
+    "cores": 1,
+    "memory_mb": 256,
+    "disk_gb": 2
+  },
   "chalkboard": {
     "about": "Family Chalk Planner, the calendar on the wall",
     "id": 206,

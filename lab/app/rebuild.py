@@ -28,12 +28,14 @@ RECIPES = "rebuild/recipes.json"
 ABOUT = {
     "chalkboard": "Family Chalk Planner, the calendar on the wall",
     "dns": "BIND and dns-sync, the names of the smart home devices",
+    "homekit-provisioner": "hk-provision, which sets up Meross devices again after a reset",
     "nginxproxymanager": "Nginx Proxy Manager, which every page in the house goes through",
     "omada": "Omada, which runs the Wi-Fi and the switches",
     "syncthing": "Syncthing, with the offsite backup and the shared folders",
     "tailscale": "Tailscale, the way in from away",
 }
 TUN = ("tailscale",)  # these make a network card of their own
+RADIO = ("homekit-provisioner",)  # these get the server's Wi-Fi radio. A copy never does
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###
@@ -284,6 +286,11 @@ def rebuild(ctx, v):
         *(
             [Step("Let it make a network card", lambda: ask(f"tun {number}") and None)]
             if name in TUN
+            else []
+        ),
+        *(
+            [Step("Give it the Wi-Fi radio", lambda: ask(f"radio {number}"))]
+            if name in RADIO and real
             else []
         ),
         *(
