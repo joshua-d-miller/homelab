@@ -684,7 +684,7 @@ class Lab:
     # With clear, whoever asks has removed it, and nothing waits for an answer.
     def half_built(self, clear=False):
         note = STATE / "building"
-        with self.lock(wait=600):
+        with self.lock(wait=1800):
             left = note.read_text().strip() if note.exists() else ""
             if clear:
                 for r in self.runs():
