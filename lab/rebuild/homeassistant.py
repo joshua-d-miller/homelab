@@ -323,10 +323,14 @@ def upload(url, file):
         *("curl", "-sS", "--fail-with-body", "--noproxy", "*", "--max-time", "1800"),
         *("-F", "file=@-;filename=backup.tar;type=application/x-tar"),
         f"{url}/upload?agent_id=hassio.local",
+        ok=range(256),
         stdin=cat.stdout,
     )
+    cat.stdout.close()
     if cat.wait():
         sys.exit(f"{file} could not be read")
+    if '"backup_id"' not in said:
+        sys.exit(f"Home Assistant did not take {file}: {said.strip()[:300] or 'no answer'}")
     name = json.loads(said)["backup_id"]
     found = [b for b in ask(f"{url}/info", timeout=60)[1]["backups"] if b["backup_id"] == name]
     if not found or not found[0].get("homeassistant_included"):
@@ -338,6 +342,7 @@ def upload(url, file):
 ### | load | ###
 ### -------- ###
 # Loads the backup, with everything that is in it, and waits for the house.
+# Returns what Home Assistant could not bring back, an app for example.
 def load(number, url, b):
     code, said = ask(
         f"{url}/restore",
@@ -360,12 +365,18 @@ def load(number, url, b):
     # It goes away while it loads, so no answer at all is fine.
     patiently(60, "Home Assistant did not come back with its backup", lambda: owned(number))
 
+    wrong = set()
+
     def quiet():
         said = json.loads(inside(number, "ha jobs info --raw-json || echo '{}'") or "{}")
         jobs = (said.get("data") or {}).get("jobs")
+        for j in (todo := list(jobs or [])):
+            todo += j["child_jobs"]
+            wrong.update(e["message"] for e in j["errors"])
         return jobs is not None and all(j["done"] for j in jobs)
 
     patiently(30, "Home Assistant is back, but is not done with its apps", quiet)
+    return wrong
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###
@@ -404,15 +415,17 @@ def new(real):
     url = patiently(45, "Home Assistant did not start", lambda: new_page(number))
     say(f"Giving it {pathlib.Path(file).name}...")
     b = upload(url, file)
+    wrong = set()
     if real:
         say("Loading it. This can take a while...")
-        load(number, url, b)
+        wrong = load(number, url, b)
         network(number)
     print(
         f"Home Assistant OS {version} "
         + (f"with the backup of {b['date'][:16].replace('T', ' ')}" if real else "started")
         + f", {len(b['addons'])} apps"
         + ("" if real else f" in the backup of {b['date'][:16].replace('T', ' ')}")
+        + (f". Not everything came back: {'; '.join(sorted(wrong))[:600]}" if wrong else "")
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -433,9 +446,9 @@ def check(real):
     said = inside(
         number,
         "docker cp \"$(ls -t /mnt/data/supervisor/backup/*.tar | head -n 1)\" "
-        "homeassistant:/tmp/lab.tar >&2 && docker exec -i homeassistant python3 -c '"
+        "homeassistant:/lab.tar >&2 && docker exec -i homeassistant python3 -c '"
         "import pathlib, sys; from homeassistant.components.backup.util import validate_password; "
-        'print("opens", validate_password(pathlib.Path("/tmp/lab.tar"), sys.stdin.read()))\'',
+        'print("opens", validate_password(pathlib.Path("/lab.tar"), sys.stdin.read()))\'',
         key(),
     )
     if "opens True" not in said:
