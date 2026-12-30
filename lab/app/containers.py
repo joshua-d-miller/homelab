@@ -24,6 +24,7 @@ from code_tools import reservation
 from jobkit import Field, Job, Plan, Step, Stop, hosts
 
 FILE = "proxmox/containers.json"
+IP = r"((25[0-5]|2[0-4]\d|1?\d?\d)(\.(?!$)|$)){4}"
 SITE = r"[a-z0-9]([a-z0-9-]{0,40}[a-z0-9])?"
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -83,7 +84,7 @@ class Room:
         self.node = max(room, key=lambda n: room[n]["total"] - room[n]["used"])
         m = room[self.node]
         self.after = 100 * (m["used"] + memory * 2**20) / m["total"]
-        if self.after > self.s["max_memory_percent"]:
+        if memory and self.after > self.s["max_memory_percent"]:
             raise Stop(
                 f"This would take {self.node} to about {self.after:.0f}% of its memory. The limit "
                 f"is {self.s['max_memory_percent']}%"
@@ -273,8 +274,9 @@ def has_now(ctx, guest):
 ### ---------------- ###
 ### | keep_address | ###
 ### ---------------- ###
-# Job: a container that gets its address from the router always gets the one
-# it has now, and a DNS name.
+# Job: a container that gets its address from the router always gets the same
+# one, and a DNS name. It keeps the one it has now, unless the router can hand
+# that to other devices.
 def keep_address(ctx, v):
     net, rows = ctx.fresh("opnsense"), ctx.proxmox.get("/cluster/resources?type=vm")
     guest = next((g for g in rows if str(g["vmid"]) == v["container"]), None)
@@ -288,6 +290,9 @@ def keep_address(ctx, v):
     mac, ip = mac[1].lower(), next(iter(has_now(ctx, guest)), None)
     if not ip:
         raise Stop(f"{name} has no address right now. Start it first")
+    room, now, wanted = Room(ctx, 0), ipaddress.ip_address(ip), v["address"]
+    if wanted != ip and (wanted or (now in room.lan and in_pool(now, net["pools"]))):
+        ip = str(room.address(wanted))
     subnet = next(
         (
             k
@@ -303,7 +308,8 @@ def keep_address(ctx, v):
     tf = reservation(ctx, net, mac, ip, name, subnet, "" if named else name)
     return Plan(
         [
-            f"Always give {name} the address it has now, {ip}",
+            f"Always give {name} the address {ip}"
+            + (", the one it has now" if ip == str(now) else f". Now it has {now}"),
             (
                 f"{full} exists already and stays as it is, at {named}"
                 if named
@@ -313,6 +319,13 @@ def keep_address(ctx, v):
         [Step("Reserve it", tf.apply, tf.undo)],
         detail=tf.text,
         discard=tf.discard,
+        warning=(
+            ""
+            if ip == str(now)
+            else f"{name} moves to {ip} when it restarts. What points at {now} by number, like a "
+            "website in NPM or a firewall rule, needs the new one."
+        ),
+        after="" if ip == str(now) else f"Restart {name} in Proxmox, so it takes {ip}.",
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -345,7 +358,7 @@ JOBS = [
             Field(
                 "address",
                 "Address",
-                r"((25[0-5]|2[0-4]\d|1?\d?\d)(\.(?!$)|$)){4}",
+                IP,
                 optional=True,
                 hint="blank picks the next free one on the main network",
             ),
@@ -376,7 +389,7 @@ JOBS = [
         "keep-address",
         "Keep a container's address",
         "Containers",
-        "Reserves the address it has now and gives it a DNS name.",
+        "Reserves one outside the DHCP range and gives it a DNS name.",
         keep_address,
         (
             Field(
@@ -388,6 +401,13 @@ JOBS = [
                     for g in (c.facts.get("proxmox") or {}).get("guests", [])
                     if g["kind"] == "LXC"
                 ],
+            ),
+            Field(
+                "address",
+                "Address",
+                IP,
+                optional=True,
+                hint="blank keeps the one it has, or picks a free one outside the DHCP range",
             ),
         ),
     ),

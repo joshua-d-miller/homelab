@@ -812,8 +812,12 @@ class Adopt(unittest.TestCase):
         mac, now = "02:00:00:00:00:09", [{"name": "eth0", "inet": "10.0.10.44/24"}]
         ctx = mock.Mock(settings=SETTINGS)
         ctx.proxmox.get = lambda path: (
-            [guest, fixed]
-            if "resources" in path
+            {
+                "/cluster/resources?type=vm": [guest, fixed],
+                "/nodes": [{"node": "pve"}],
+                "/nodes/pve/status": {"memory": {"used": 9, "total": 10}},  # too full for a new one
+            }[path]
+            if "/lxc/" not in path
             else (
                 now
                 if "interfaces" in path
@@ -823,9 +827,9 @@ class Adopt(unittest.TestCase):
             )
         )
         ctx.code.read = lambda f: {}
-        net = {"subnets": {"s1": "10.0.10.0/24"}, "reservations": [], "dns_names": []}
+        net = {"subnets": {"s1": "10.0.10.0/24"}, "reservations": [], "dns_names": [], "pools": []}
         ctx.fresh = lambda part: net
-        containers.keep_address(ctx, {"container": "9"})
+        containers.keep_address(ctx, {"container": "9", "address": ""})
         _, edits, expect = ctx.code.plan.call_args[0]
         row = {"address": "10.0.10.44", "name": "app", "subnet": "s1"}
         self.assertEqual(edits, {"opnsense/reservations.json": {mac: {**row, "host": "app"}}})
@@ -834,15 +838,37 @@ class Adopt(unittest.TestCase):
         # a website already has the name
         full = f"app.{SETTINGS['domain']}"
         net["dns_names"] = [{"name": full, "address": "10.0.10.13"}]
-        plan = containers.keep_address(ctx, {"container": "9"})
+        plan = containers.keep_address(ctx, {"container": "9", "address": ""})
         self.assertIn("stays as it is", plan.lines[1])
         self.assertEqual(ctx.code.plan.call_args[0][1], {"opnsense/reservations.json": {mac: row}})
+        # the router can hand its address to others, so it gets the next free one, or yours
+        net["pools"], ctx.remote.run = ["10.0.10.40-10.0.10.99"], lambda where, command: "no"
+        for wanted, gets in (("", "10.0.10.9"), ("10.0.10.30", "10.0.10.30"), ("10.0.10.44",) * 2):
+            plan = containers.keep_address(ctx, {"container": "9", "address": wanted})
+            edits = ctx.code.plan.call_args[0][1]
+            self.assertEqual(edits["opnsense/reservations.json"][mac]["address"], gets)
+            self.assertEqual("moves to" in plan.warning, gets != "10.0.10.44")
+        self.assertRaisesRegex(
+            jobs.Stop,
+            "hands out",
+            containers.keep_address,
+            ctx,
+            {"container": "9", "address": "10.0.10.50"},
+        )
         now.clear()
         self.assertRaisesRegex(
-            jobs.Stop, "Start it first", containers.keep_address, ctx, {"container": "9"}
+            jobs.Stop,
+            "Start it first",
+            containers.keep_address,
+            ctx,
+            {"container": "9", "address": ""},
         )
         self.assertRaisesRegex(
-            jobs.Stop, "keeps the one it has", containers.keep_address, ctx, {"container": "8"}
+            jobs.Stop,
+            "keeps the one it has",
+            containers.keep_address,
+            ctx,
+            {"container": "8", "address": ""},
         )
 
     def test_nothing_made_by_hand_is_deleted(self):
