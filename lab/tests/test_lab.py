@@ -863,13 +863,73 @@ class Adopt(unittest.TestCase):
             ctx,
             {"container": "9", "address": ""},
         )
+        # one that is set in Proxmox: the same address, and it stays there
+        net["dns_names"], net["pools"] = [], ["10.0.10.1-10.0.10.99"]
+        containers.keep_address(ctx, {"container": "8", "address": ""})
+        row = ctx.code.plan.call_args[0][1]["opnsense/reservations.json"][mac]
+        self.assertEqual((row["address"], row["host"]), ("10.0.10.8", "fixed"))
         self.assertRaisesRegex(
             jobs.Stop,
-            "keeps the one it has",
+            "set in Proxmox",
             containers.keep_address,
             ctx,
-            {"container": "8", "address": ""},
+            {"container": "8", "address": "10.0.10.30"},
         )
+
+    def test_the_address_list_says_what_keeps_each_one(self):
+        cards = {
+            1: "name=eth0,hwaddr=02:00:00:00:00:01,ip=10.0.10.9/24",
+            2: "name=eth0,hwaddr=02:00:00:00:00:02,ip=dhcp",
+            3: "name=eth0,hwaddr=02:00:00:00:00:03,ip=dhcp",
+            4: "virtio=02:00:00:00:00:04,bridge=vmbr0",
+        }
+        kinds = ((1, "set", "lxc"), (2, "loose", "lxc"), (3, "kept", "lxc"), (4, "vm", "qemu"))
+
+        def get(path):
+            i = int(path.split("/")[4])
+            if path.endswith("config"):
+                return {"net0": cards[i]}
+            return [{"name": "eth0", "inet": f"10.0.10.{100 + i}/24"}]
+
+        api = mock.Mock(get=get)
+        about = {"node": "pve", "status": "running"}
+        held = (("10.0.10.22", 3, "kept"), ("10.0.10.20", 4, "vm"), ("10.0.20.5", 5, "Lamp"))
+        facts = {
+            "opnsense": {
+                "reservations": [
+                    {"address": a, "mac": f"02:00:00:00:00:0{i}", "name": n} for a, i, n in held
+                ],
+                "dns_names": [{"name": "set.example.net", "address": "10.0.10.9"}],
+            },
+            "proxmox": {
+                "guests": [
+                    {
+                        "id": i,
+                        "name": n,
+                        "kind": "VM" if t == "qemu" else "LXC",
+                        **collect.card(api, {"vmid": i, "type": t, **about}),
+                    }
+                    for i, n, t in kinds
+                ]
+            },
+        }
+        rows = page.reservations(facts, SETTINGS).split("<tr>")[2:]
+        expected = (
+            ("10.0.10.9<", "set.example.net", "Set in Proxmox", 'data-keep="1"'),
+            ("10.0.10.20<", "vm", "Reserved"),
+            ("10.0.10.22<", "Now 10.0.10.103, until it restarts"),
+            ("10.0.10.102<", "Can change", 'data-keep="2"'),
+            ("10.0.20.5<", "Lamp", "Reserved"),
+        )
+        for row, has in zip(rows, expected, strict=True):
+            for part in has:
+                self.assertIn(part, row)
+        self.assertEqual("".join(rows).count("data-keep"), 2)
+        api.get = mock.Mock(side_effect=clients.ApiError("moving"))
+        self.assertEqual(collect.card(api, {"vmid": 1, "type": "lxc", **about}), {})
+        # facts from before the update
+        facts["proxmox"]["guests"] = [{"id": 1, "name": "set", "kind": "LXC"}]
+        self.assertNotIn("data-keep", page.reservations(facts, SETTINGS))
 
     def test_nothing_made_by_hand_is_deleted(self):
         code = jobs.Code(TMP / "repo", TMP / "state", SETTINGS, {})

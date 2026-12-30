@@ -17,7 +17,7 @@
 #   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-import datetime, html, json, re, urllib.parse
+import datetime, html, ipaddress, json, re, urllib.parse
 
 import modules
 
@@ -179,11 +179,49 @@ def backups(f, s):
 ### ---------------- ###
 ### | reservations | ###
 ### ---------------- ###
-# The fixed addresses.
-def reservations(f, s):
+# Who has which address, and what makes sure of it. Takes all facts.
+def reservations(facts, s):
+    net, rows = facts["opnsense"], []
+    kept, named = {r["mac"]: r for r in net["reservations"]}, {}
+    for h in net["dns_names"]:
+        named.setdefault(h["address"], []).append(h["name"])
+    for g in (facts.get("proxmox") or {}).get("guests", []):
+        now, mac = g.get("address"), g.get("mac")
+        r = next((r for m, r in kept.items() if m == mac or (now and r["address"] == now)), None)
+        if r:
+            del kept[r["mac"]]
+        ip = now if g.get("fixed") else r["address"] if r else now
+        if not ip:
+            continue
+        how = "Set in Proxmox" if g["fixed"] else "Reserved" if r else "Can change"
+        if r and g["fixed"]:
+            how += ", and reserved"
+        elif r and now and now != ip:
+            how += f". Now {now}, until it restarts"
+        elif not r and g["kind"] == "LXC":
+            how += (
+                f' <button type="button" class="quiet" data-keep="{g["id"]}" '
+                f'aria-label="Reserve the address of {e(g["name"])}">Reserve</button>'
+            )
+        rows.append((ip, e(g["name"]), how, mac))
+    rows += [(r["address"], e(r["name"]), "Reserved", r["mac"]) for r in kept.values()]
+    rows.sort(key=lambda r: ipaddress.ip_address(r[0]))
     return table(
-        ("Address", "Device", "MAC"),
-        [(mono(r["address"]), e(r["name"]), mono(r["mac"])) for r in f["reservations"]],
+        ("Address", "Device", "How", "DNS name", "MAC"),
+        [
+            (
+                mono(ip),
+                name,
+                how,
+                (
+                    mono(", ".join(named.get(ip, [])))
+                    if len(named.get(ip, [])) < 4
+                    else f"{len(named[ip])} names"
+                ),
+                mono(mac),
+            )
+            for ip, name, how, mac in rows
+        ],
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -371,7 +409,7 @@ def build(template, lab, csrf):
             )
         if facts[source]:
             try:
-                body += show(facts[source], lab.settings)
+                body += show(facts if section == "addressing" else facts[source], lab.settings)
             except (KeyError, TypeError, ValueError) as x:
                 body += (
                     '<div class="callout warn">These facts could not be shown '

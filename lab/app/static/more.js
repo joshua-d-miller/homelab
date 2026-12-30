@@ -1469,6 +1469,11 @@ const SHOW = {
     settle();
   }
 };
+// The Reserve buttons in the list of addresses.
+addEventListener('click', e => {
+  const b = e.target.closest('[data-keep]');
+  if (b) run('keep-address', { container: b.dataset.keep });
+});
 const showMore = () => (SHOW[document.body.dataset.view] || (() => {}))();
 addEventListener('hashchange', showMore);
 addEventListener('changed', showMore);

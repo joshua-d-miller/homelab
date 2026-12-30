@@ -274,9 +274,9 @@ def has_now(ctx, guest):
 ### ---------------- ###
 ### | keep_address | ###
 ### ---------------- ###
-# Job: a container that gets its address from the router always gets the same
-# one, and a DNS name. It keeps the one it has now, unless the router can hand
-# that to other devices.
+# Job: reserves a container's address and gives it a DNS name. It keeps the one
+# it has now, unless it is from the router, which can hand it to other devices.
+# One that is set in Proxmox stays set there.
 def keep_address(ctx, v):
     net, rows = ctx.fresh("opnsense"), ctx.proxmox.get("/cluster/resources?type=vm")
     guest = next((g for g in rows if str(g["vmid"]) == v["container"]), None)
@@ -285,13 +285,17 @@ def keep_address(ctx, v):
     name, path = guest["name"], f"/nodes/{guest['node']}/lxc/{guest['vmid']}/config"
     card = ctx.proxmox.get(path).get("net0", "")
     mac = re.search(r"\bhwaddr=([0-9A-Fa-f:]{17})", card)
-    if not mac or not re.search(r"\bip=dhcp\b", card):
-        raise Stop(f"{name} does not get its address from the router, so it keeps the one it has")
-    mac, ip = mac[1].lower(), next(iter(has_now(ctx, guest)), None)
+    fixed = re.search(r"\bip=([\d.]+)/", card)
+    if fixed and v["address"] not in ("", fixed[1]):
+        raise Stop(f"The address of {name} is set in Proxmox: {fixed[1]}. Change it there first")
+    ip = fixed[1] if fixed else next(iter(has_now(ctx, guest)), None)
+    if not mac:
+        raise Stop(f"{name} has no network card")
+    mac = mac[1].lower()
     if not ip:
         raise Stop(f"{name} has no address right now. Start it first")
     room, now, wanted = Room(ctx, 0), ipaddress.ip_address(ip), v["address"]
-    if wanted != ip and (wanted or (now in room.lan and in_pool(now, net["pools"]))):
+    if not fixed and wanted != ip and (wanted or (now in room.lan and in_pool(now, net["pools"]))):
         ip = str(room.address(wanted))
     subnet = next(
         (

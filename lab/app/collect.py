@@ -17,7 +17,7 @@
 #   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-import ipaddress
+import ipaddress, re
 import xml.etree.ElementTree as ET
 
 import modules
@@ -360,6 +360,37 @@ def omada(api):
     }
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | card | ###
+### -------- ###
+# The network card of a container or VM: its MAC, its address, and whether
+# Proxmox sets that ("fixed") or the router does. A VM does not say its address.
+def card(api, g):
+    kind = "lxc" if g["type"] == "lxc" else "qemu"
+    path = f"/nodes/{g['node']}/{kind}/{g['vmid']}"
+    try:
+        net = api.get(f"{path}/config").get("net0", "")
+        mac, ip = re.search(r"=((?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2})\b", net), re.search(
+            r"\bip=([\d.]+)/", net
+        )
+        now = [
+            i["inet"].partition("/")[0]
+            for i in (
+                (kind == "lxc" and not ip and g["status"] == "running")
+                and api.get(f"{path}/interfaces")
+                or []
+            )
+            if i["name"] == "eth0" and i.get("inet")
+        ]
+    except ApiError:  # one that is moving, say. The rest is still worth having
+        return {}
+    return {
+        "mac": mac[1].lower() if mac else "",
+        "address": ip[1] if ip else next(iter(now), ""),
+        "fixed": bool(ip),
+    }
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###
 ### | proxmox | ###
 ### ----------- ###
@@ -375,6 +406,7 @@ def proxmox(api):
             "cores": g.get("maxcpu"),
             "memory_mb": g.get("maxmem", 0) // 2**20,
             "disk_gb": round(g.get("maxdisk", 0) / 2**30),
+            **card(api, g),
         }
         for g in api.get("/cluster/resources?type=vm")
         if not g.get("template")
