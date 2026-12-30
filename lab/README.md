@@ -190,7 +190,7 @@ If you change a public file by hand, the next update shows your change and repla
 | Folder | Holds |
 |---|---|
 | `opnsense/`, `proxmox/`, `tailscale/` | OpenTofu code, and the `.json` lists it reads |
-| `rebuild/` | Recipes to make a container again from nothing. `dns.sh` is the example. `opnsense.py` rebuilds the firewall VM; put your own VM's number, address, bridges and MAC addresses in `opnsense.json` |
+| `rebuild/` | Recipes to make a container again from nothing. `dns.sh` is the example. `opnsense.py` rebuilds the firewall VM; put your own VM's number, address, bridges and MAC addresses in `opnsense.json`. `homeassistant.py` rebuilds the Home Assistant VM; the page writes its `homeassistant.json` |
 | `app/` | The page (Python standard library and PyYAML, no framework), the jobs and the checks |
 | `config/` | Your settings |
 | `homeassistant/` | Automations, scripts, scenes, HomeKit bridges and Meross names, once you copy them. `config/` has the files you wrote yourself: `configuration.yaml`, `packages/` and Python scripts |

@@ -28,7 +28,13 @@ SOURCE = {"repo": "https://github.com/joshua-d-miller/homelab", "branch": "main"
 TITLE, BY_HOST = "Update this page", "Let Proxmox install it"
 # These run as root, on the Proxmox host or in the container. The page can't change
 # them, and shouldn't be able to.
-ROOTS = ("bootstrap/*", "remote/*", "rebuild/opnsense.py", "*/versions.tf")
+ROOTS = (
+    "bootstrap/*",
+    "remote/*",
+    "rebuild/opnsense.py",
+    "rebuild/homeassistant.py",
+    "*/versions.tf",
+)
 fetching, asking, _news = threading.Lock(), threading.Lock(), {"at": 0, "row": {}}
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
