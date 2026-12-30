@@ -193,7 +193,7 @@ If you change a public file by hand, the next update shows your change and repla
 | `rebuild/` | Recipes to make a container again from nothing. `dns.sh` is the example. `opnsense.py` rebuilds the firewall VM; put your own VM's number, address, bridges and MAC addresses in `opnsense.json` |
 | `app/` | The page (Python standard library and PyYAML, no framework), the jobs and the checks |
 | `config/` | Your settings |
-| `homeassistant/` | Automations, scripts, scenes, HomeKit bridges and Meross names, once you copy them |
+| `homeassistant/` | Automations, scripts, scenes, HomeKit bridges and Meross names, once you copy them. `config/` has the files you wrote yourself: `configuration.yaml`, `packages/` and Python scripts |
 | `dashboards/`, `roadmap.json`, `guides.json` | What the tabs with those names show |
 | `remote/lab-remote` | The only commands the page may run on the Proxmox host |
 | `bootstrap/` | Installer, updater and backup. `local.txt` lists the files an update leaves alone |
@@ -283,7 +283,7 @@ The page has no name until Nginx Proxy Manager is back, so use `pct exec <infra 
 
 The code holds what you want, the backups hold what can't be written down. These jobs keep them together:
 
-- **Copy settings into the code** lets OpenTofu write `settings.tf` from what a system has now. From OPNsense: VLANs, DHCP ranges, DNS settings and forwards, outbound NAT and port forwards. From Proxmox: backup jobs and storage. It only goes in if OpenTofu then sees nothing to change. From Home Assistant it copies the automations, scripts and scenes made in its editor, what each HomeKit bridge shows in Apple Home, and the names of the Meross devices, into `homeassistant/`. What it can't write down exactly is left out, and the job says why.
+- **Copy settings into the code** lets OpenTofu write `settings.tf` from what a system has now. From OPNsense: VLANs, DHCP ranges, DNS settings and forwards, outbound NAT and port forwards. From Proxmox: backup jobs and storage. It only goes in if OpenTofu then sees nothing to change. From Home Assistant it copies the automations, scripts and scenes made in its editor, what each HomeKit bridge shows in Apple Home, and the names of the Meross devices, into `homeassistant/`. It also takes `configuration.yaml`, your packages and Python scripts as they are, but never `secrets.yaml`, nor a file with a login written in it. Putting files back restarts Home Assistant, and if it does not accept them, the old ones return at once. What it can't write down exactly is left out, and the job says why.
 - **Copy settings into the code** with **Containers** writes down the number, address and size of each container that a recipe can build. The nightly backup does this by itself too.
 - **Copy Omada into the code** does the same for the Wi-Fi networks, the access points and switches, and what each switch port does.
 - **Check everything against the code** finds what is missing or different in OPNsense, Proxmox, Tailscale, Home Assistant and Omada, shows it, and puts it back. Run it after a restore, or when the nightly check says something differs.

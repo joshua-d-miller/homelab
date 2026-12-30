@@ -65,7 +65,7 @@ if name == "on-host":
 else:
     guests = PVE / ".vmlist"
     ids = json.loads(guests.read_text()).get("ids", {}) if guests.exists() else {}
-    host = ids.get(args[1] if len(args) > 1 else "", {}).get("node", "")
+    host = ids.get(next((a for a in args if a.isdigit()), ""), {}).get("node", "")
     cmd = on(host, [name, *args])
     # These two read or write a file on this host.
     if cmd[0] == "ssh" and args[0] in ("push", "pull"):

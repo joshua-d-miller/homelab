@@ -1,3 +1,13 @@
 #!/bin/sh
+# In Home Assistant's VM, only its config folder counts.
+if [ "$1 $2" = "guest exec" ]; then
+    exec python3 -c '
+import json, os, subprocess, sys
+a = [x.replace("/mnt/data/supervisor/homeassistant", os.environ["CTROOT"] + "/config") for x in sys.argv[1:]]
+r = subprocess.run(a[a.index("--") + 1:], input=sys.stdin.buffer.read() if "--pass-stdin" in a else b"", capture_output=True)
+out = r.stdout.decode(os.environ.get("QMSAYS", "latin-1"))
+print(json.dumps({"exited": 1, "exitcode": r.returncode, "out-data": out, "err-data": r.stderr.decode()}))
+' "$@"
+fi
 # VMs live beside the containers, so pct never finds one.
 CTROOT="$CTROOT/vm" exec "$(dirname "$0")/pct" "$@"

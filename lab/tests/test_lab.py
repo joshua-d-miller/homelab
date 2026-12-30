@@ -1146,6 +1146,26 @@ class Helper(unittest.TestCase):
             self.ask(c, "echo ran > " + str(TMP / "bad"), fails=True)
         self.assertFalse((TMP / "bad").exists())
 
+    def test_the_files_people_write_in_home_assistant(self):
+        top = TMP / "ct/config"
+        (top / "packages").mkdir(parents=True)
+        text = "a: 1\n# Küche – “x”\nb: '$(id) \\n %s'"  # and no new line at the end
+        for name in ("configuration.yaml", "secrets.yaml", "hk_pin.py"):
+            (top / name).write_text(name)
+        self.ask("house put packages/tv.yaml", text)
+        want = {
+            "configuration.yaml": "configuration.yaml",
+            "hk_pin.py": "hk_pin.py",
+            "packages/tv.yaml": text,
+        }
+        for letters in ("latin-1", "utf-8"):
+            with mock.patch.dict(os.environ, QMSAYS=letters):
+                self.assertEqual(json.loads(self.ask("house files")), want)
+        self.ask("house drop packages/tv.yaml")
+        self.assertEqual(os.listdir(top / "packages"), [])
+        for c in ("put secrets.yaml", "put packages/../x.yaml", "drop ../x.py", "put /etc/x.py"):
+            self.ask("house " + c, "x", fails=True)
+
     def test_the_firewall_is_the_only_vm_it_may_snapshot(self):
         for vm in ("100", "102"):
             (TMP / "ct/vm" / vm).mkdir(parents=True)
@@ -3822,15 +3842,27 @@ class House(unittest.TestCase):
         self.filter = {"include_entities": ["light.a", "light.b"], "include_domains": []}
         self.states = ["light.a", "light.b", "light.c", "automation.night", "automation.yaml"]
         self.labels, self.sent, self.files = {"00aa": "Den | Lamp"}, [], {}
+        self.config = {"configuration.yaml": "a: !secret x\n", "packages/tv.yaml": "tv: 1\n"}
         ha = mock.Mock(get=self.get, call=self.call, ws=lambda m: [[]])
         run = lambda what, cmd, text="", **k: (
-            json.dumps(self.labels)
-            if cmd == "labels"
-            else self.labels.update({cmd[-4:]: text[:-1]})
+            json.dumps(self.labels if cmd == "labels" else self.config)
+            if cmd in ("labels", "files")
+            else (
+                self.write(cmd, text)
+                if what == "house"
+                else self.labels.update({cmd[-4:]: text[:-1]})
+            )
         )
         self.ctx = mock.Mock(ha=ha, remote=mock.Mock(run=run), wait=lambda *a: None)
         self.ctx.code.maybe = self.files.get
         self.ctx.code.write = self.files.__setitem__
+        self.ctx.code.under = lambda top: {
+            n[len(top) + 1 :]: t for n, t in self.files.items() if n.startswith(top + "/") and t
+        }
+
+    def write(self, cmd, text):
+        do, name = cmd.split()
+        self.config.pop(name, None) if do == "drop" else self.config.update({name: text})
 
     def get(self, path):
         end = path.rsplit("/", 1)[1]
@@ -3855,6 +3887,9 @@ class House(unittest.TestCase):
         ]
 
     def call(self, method, path, body=None):
+        if path.endswith("check_config"):
+            bad = [n for n, t in self.config.items() if "bad" in t]
+            return {"errors": None, "warnings": "\n".join(["an old one", *bad])}
         self.sent.append((method, path.split("config/", 1)[1], body))
         form = lambda step: {"type": "form", "flow_id": "f", "step_id": step, "data_schema": []}
         if "automation" in path:
@@ -3887,6 +3922,31 @@ class House(unittest.TestCase):
         self.assertEqual(self.labels, {"00aa": "Den | Lamp"})
         self.assertEqual(self.filter["include_entities"], ["light.a", "light.b"])
         self.ctx.ha.service.assert_called_with("homeassistant/restart", {})
+
+    def test_the_files_come_back_and_bad_ones_do_not_stay(self):
+        self.go(house.copy_house)
+        want, tv = dict(self.config), "homeassistant/config/packages/tv.yaml"
+        self.assertEqual(self.files[tv], "tv: 1\n")
+        self.config.update({"configuration.yaml": "x", "packages/new.yaml": "mine\n"})
+        del self.config["packages/tv.yaml"]
+        p = self.go(house.match_house)
+        self.assertIn("Bring back the file packages/tv.yaml", p.lines)
+        self.assertEqual(self.config, {**want, "packages/new.yaml": "mine\n"})  # that one stays
+        now = dict(self.config)
+        p.steps[0].undo()
+        self.assertNotIn("packages/tv.yaml", self.config)
+        p.steps[0].do()
+        self.files[tv] = "bad\n"
+        self.assertRaisesRegex(clients.ApiError, "old ones are back", self.go, house.match_house)
+        self.assertEqual(self.config, now)
+        self.config["packages/new.yaml"] = "x: 1\npassword: madeup123\n"
+        lines = " ".join(self.go(house.copy_house).lines)
+        self.assertIn("Not in the code: packages/new.yaml", lines)
+        self.assertNotIn("homeassistant/config/packages/new.yaml", self.files)
+        # A file that is gone also leaves the code.
+        del self.config["packages/tv.yaml"]
+        self.go(house.copy_house)
+        self.assertIsNone(self.files[tv])
 
     def test_a_missing_entity_never_leaves_a_bridge(self):
         self.go(house.copy_house)

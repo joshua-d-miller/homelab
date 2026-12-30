@@ -19,7 +19,7 @@
 #   | 1.0.0   | 2026-12-28 | Joshua Miller | First version.                  |
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-import difflib, json
+import difflib, json, re
 
 import yaml
 
@@ -28,8 +28,14 @@ from clients import ApiError
 from jobkit import Field, Job, Plan, Step, Stop
 
 EDITOR = {"automations": "automation", "scripts": "script", "scenes": "scene"}
-WORDS = {**EDITOR, "bridges": "bridge", "devices": "Meross device"}
+WORDS = {**EDITOR, "bridges": "bridge", "devices": "Meross device", "files": "file"}
 FILE = "homeassistant/{}.yaml"
+FILES = "homeassistant/config"  # the files in /config that people write, as they are
+# A login written out. "!secret name" and "{{ templates }}" are fine.
+LOGIN = re.compile(
+    r"(?im)^[^#\n]*\b\w*(password|token|api_?key|secret|authorization)[\"']?\s*[:=]\s*"
+    r"[\"']?(?!!secret|[\"'\s]|\{\{|\w+[(.\[])[^\s\"']{6,}"
+)
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 # RESTARTING
@@ -158,6 +164,8 @@ def now(ctx):
     def read(part):
         if part == "devices":
             return json.loads(ctx.remote.run("homekit", "labels"))
+        if part == "files":
+            return json.loads(ctx.remote.run("house", "files"))
         if part == "bridges":
             rows, other = bridges(ctx.ha)
             if other:
@@ -184,6 +192,8 @@ def now(ctx):
 ### --------- ###
 # One part as it is in the code. None when it was never copied.
 def coded(ctx, part):
+    if part == "files":
+        return ctx.code.under(FILES) or None
     text = ctx.code.maybe(FILE.format(part))
     return None if text is None else yaml.safe_load(text) or {}
 
@@ -193,6 +203,8 @@ def coded(ctx, part):
 ### --------- ###
 # What people call one of them.
 def title(part, key, row):
+    if part == "files":
+        return f"file {key}"
     name = row if part == "devices" else row.get("alias") or row.get("name")
     return f"{WORDS[part]} '{name or key}'"
 
@@ -202,12 +214,61 @@ def title(part, key, row):
 ### -------- ###
 # The step that saves parts in the code, {part: rows}.
 def keep(ctx, parts):
-    old = {p: ctx.code.maybe(FILE.format(p)) for p in parts}
+    new = {FILE.format(p): boards.dump(rows) for p, rows in parts.items() if p != "files"}
+    old = {f: ctx.code.maybe(f) for f in new}
+    if "files" in parts:
+        was = {f"{FILES}/{n}": text for n, text in (coded(ctx, "files") or {}).items()}
+        files = {f"{FILES}/{n}": text for n, text in parts["files"].items()}
+        old.update({**dict.fromkeys(files), **was})
+        new.update({**dict.fromkeys(was), **files})
     return Step(
         "Save it in the code",
-        lambda: [ctx.code.write(FILE.format(p), boards.dump(rows)) for p, rows in parts.items()]
-        and None,
-        lambda: [ctx.code.write(FILE.format(p), text) for p, text in old.items()],
+        lambda: [ctx.code.write(f, text) for f, text in new.items()] and None,
+        lambda: [ctx.code.write(f, text) for f, text in old.items()],
+    )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | put_files | ###
+### ------------- ###
+# Writes files in Home Assistant and restarts it, which it needs for some of
+# them. If it does not accept them, the old ones go back at once. A package
+# that is broken is only a warning to Home Assistant, so new ones count too.
+def put_files(ctx, new, old):
+    def write(files):
+        for name, text in files.items():
+            if text is None:
+                ctx.remote.run("house", f"drop {name}")
+            else:
+                ctx.remote.run("house", f"put {name}", text)
+        there = json.loads(ctx.remote.run("house", "files"))
+        if any(there.get(n) != text for n, text in files.items()):
+            raise ApiError("the files did not arrive whole")
+
+    def said():
+        r = ctx.ha.call("POST", "/api/config/core/check_config", {})
+        return r.get("errors") or "", set((r.get("warnings") or "").splitlines())
+
+    def swap(files, back):
+        before, known = bridge_states(ctx.ha), said()[1]
+        try:
+            write(files)
+            errors, warnings = said()
+            if errors or warnings - known:
+                raise ApiError(
+                    "Home Assistant does not accept the files, so the old ones are back: "
+                    + (errors or "; ".join(sorted(warnings - known)))[:400]
+                )
+        except BaseException:
+            write(back)
+            raise
+        restart(ctx)
+        return ha_ready(ctx, before)
+
+    return Step(
+        "Write the files, check them, restart",
+        lambda: swap(new, old),
+        lambda: swap(old, new),
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -369,7 +430,15 @@ def copy_house(ctx, v):
     (new, notes, unread), lines, detail = now(ctx), [], []
     notes += unread
     old = {p: coded(ctx, p) for p in new}
-    new = {p: rows for p, rows in new.items() if rows != old[p]}
+    if "files" in new:
+        logins = sorted(n for n, text in new["files"].items() if LOGIN.search(text))
+        new["files"] = {n: text for n, text in new["files"].items() if n not in logins}
+        if logins:
+            notes.append(
+                f"Not in the code: {', '.join(logins)}. A login seems to be written in it. Move that "
+                "to secrets.yaml and use !secret"
+            )
+    new = {p: rows for p, rows in new.items() if rows != (old[p] or {})}
     for part, rows in new.items():
         was = old[part] or {}
         lines += (
@@ -377,13 +446,15 @@ def copy_house(ctx, v):
             + [f"Gone: {title(part, k, r)}" for k, r in was.items() if k not in rows]
             + [f"Changed: {title(part, k, r)}" for k, r in rows.items() if was.get(k, r) != r]
         )
-        detail += difflib.unified_diff(
-            boards.dump(was).splitlines() if was else [],
-            boards.dump(rows).splitlines(),
-            "now",
-            f"after: {part}",
-            lineterm="",
+        pairs = (
+            [(n, was.get(n, ""), rows.get(n, "")) for n in sorted({*was, *rows})]
+            if part == "files"
+            else [(part, boards.dump(was) if was else "", boards.dump(rows))]
         )
+        for name, a, b in pairs:
+            detail += difflib.unified_diff(
+                a.splitlines(), b.splitlines(), "now", f"after: {name}", lineterm=""
+            )
     if not new:
         raise Stop(
             ". ".join(["The code already has everything as it is in Home Assistant", *notes])
@@ -409,7 +480,7 @@ def match_house(ctx, v):
     if not code:
         raise Stop("Nothing is in the code yet. Run 'Copy settings into the code' first")
     here, notes, trouble = now(ctx)
-    lines, steps, lists = [], [], {}
+    lines, steps, lists, files = [], [], {}, {}
 
     def put(kind, key, row):
         path = f"/api/config/{kind}/config/{key}"
@@ -427,7 +498,10 @@ def match_house(ctx, v):
             if was == row:
                 continue
             name = title(part, key, row)
-            if part in EDITOR:
+            if part == "files":
+                lines.append(f"{'Change' if was is not None else 'Bring back'} the {name}")
+                files[key] = row
+            elif part in EDITOR:
                 lines.append(f"{'Change' if was else 'Bring back'} {name}")
                 steps.append(
                     Step(
@@ -462,9 +536,11 @@ def match_house(ctx, v):
         except Stop as e:
             trouble.append(str(e))
             lists = {}
+    if files:
+        steps.insert(0, put_files(ctx, files, {n: here["files"].get(n) for n in files}))
     if not steps:
         raise Stop(". ".join(trouble) or "Home Assistant already matches the code")
-    return Plan(lines + trouble + notes, steps, warning=DOWN if lists else "")
+    return Plan(lines + trouble + notes, steps, warning=DOWN if lists or files else "")
 
 JOBS = [
     Job(

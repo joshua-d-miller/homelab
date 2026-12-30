@@ -97,12 +97,19 @@ class Code:
     def maybe(self, file):
         return self.read(file) if (self.root / file).exists() else None
 
+    # {name: text} of all files in a folder, with those in its own folders.
+    def under(self, folder):
+        top = self.root / folder
+        return {
+            str(p.relative_to(top)): p.read_text() for p in sorted(top.rglob("*")) if p.is_file()
+        }
+
     # None deletes the file.
     def write(self, file, data):
         path = self.root / file
         if data is None:
             return path.unlink(missing_ok=True)
-        path.parent.mkdir(exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
             f.write(
                 json.dumps(data, indent=2, sort_keys=True) + "\n"
