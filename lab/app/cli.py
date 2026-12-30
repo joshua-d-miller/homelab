@@ -390,6 +390,7 @@ def main(argv):
             print(f"{j.id:18} {j.title}: {j.about}")
         return "; ".join(addons.problems.values()) or 0
     if command == "job" and args:
+        lab.patience = 1800  # a restore must not skip a job because the nightly check runs
         return run_job(lab, args[0], args[1:])
     if command == "import-blocklists":
         return import_blocklists(lab)

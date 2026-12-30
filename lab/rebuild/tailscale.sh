@@ -69,11 +69,11 @@ for _ in range(30):
         break
     time.sleep(2)
 else:
-    sys.exit(
-        "Tailscale has to sign in again: run 'tailscale up' in the container"
-        if state == "NeedsLogin"
-        else f"Tailscale does not connect ({state})"
-    )
+    if alone or state != "NeedsLogin":
+        sys.exit(f"Tailscale does not connect ({state})")
+    # Only its owner can do this, and building it again would not help. So it stays.
+    print("It is back, but its key ran out. Run 'tailscale up' in the container to sign in again")
+    sys.exit()
 print(f"Version {said['Version'].partition('-')[0]}, the same device as before")
 PY
     ;;

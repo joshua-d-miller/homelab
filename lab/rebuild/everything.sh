@@ -87,6 +87,17 @@ for _ in $(seq 60); do
 done
 getent hosts github.com >/dev/null ||
     die "There is no internet yet. Restart the modem, then run this again."
+# A new server's clock can be hours off, and then no signature or certificate is good.
+if command -v chronyc >/dev/null; then
+    step "Setting the clock"
+    chronyc refresh >/dev/null || true
+    if chronyc waitsync 24 1 0 5 >/dev/null; then
+        date
+    else
+        echo "No time server answers. It is now $(date). If that is wrong, stop this with Ctrl+C,"
+        echo "set it with: date -s 'YYYY-MM-DD HH:MM', and run this again."
+    fi
+fi
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 # WHAT WAS COPIED WHOLE

@@ -43,8 +43,8 @@ sys.path[:0] = [str(TMP / "repo/app"), str(HERE)]
 from unittest import mock
 
 # noqa: E402
-import addons, adopt, house, boards, clients, collect, containers, firewall, icon, jobs, lab as labs
-import lists, live, modules, netmap, page, push, rebuild, roadmap, rules, server, source
+import addons, adopt, house, boards, cli, clients, collect, containers, firewall, icon, jobs
+import lab as labs, lists, live, modules, netmap, page, push, rebuild, roadmap, rules, server, source
 import speed, tailnet, updates, upgrade, watch, wifi
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
 
@@ -2291,6 +2291,24 @@ class Runner(unittest.TestCase):
                 raise jobs.Stop("broke")
 
         return jobs.Step(name, do, (lambda: self.log.append("undo " + name)) if undo else None)
+
+    # A restore from the command line must not skip a job because the nightly check runs.
+    def test_the_command_line_waits_for_what_is_running(self):
+        self.lab.patience = 0
+        nightly = self.lab.lock()
+        nightly.__enter__()
+        self.assertRaises(labs.Busy, self.run_steps, self.step("a"))
+        threading.Timer(1.5, nightly.__exit__, (None, None, None)).start()
+        with (
+            mock.patch.object(cli, "Lab", lambda: self.lab),
+            mock.patch("builtins.input", return_value="yes"),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            jobs.JOBS["test"] = jobs.Job(
+                "test", "Test", "", "", lambda c, v: jobs.Plan(["x"], [self.step("b")])
+            )
+            self.assertEqual(cli.main(["job", "test"]), 0)
+        self.assertEqual(self.log, ["b"])
 
     def test_stops_at_a_failure_and_undoes_in_reverse(self):
         r = self.run_steps(

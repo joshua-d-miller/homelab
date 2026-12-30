@@ -78,6 +78,7 @@ class Lab:
         self.root, self.state, self.poll = ROOT, STATE, poll
         self.plans, self.undos, self.previews, self.checking, self.answers = {}, {}, {}, False, {}
         self.notes, self.wrong = threading.Lock(), set()
+        self.patience = 5  # seconds a job waits for what is running. The page needs its answer soon
         for folder in (STATE / "runs", ROOT / "facts"):
             folder.mkdir(exist_ok=True)
 
@@ -437,7 +438,7 @@ class Lab:
         if not job:
             raise jobs.Stop("There is no such job")
         self.blocked()
-        with self.lock(wait=5):
+        with self.lock(wait=self.patience):
             for key in list(self.plans):
                 self.drop(key)  # one preview at a time, so an old one can't be applied by mistake
             ctx = self.context()
@@ -519,7 +520,7 @@ class Lab:
                 "That preview is more than 15 minutes old or was replaced. Preview it again"
             )
         self.blocked()
-        lock = self.lock(wait=5)
+        lock = self.lock(wait=self.patience)
         lock.__enter__()  # held until the job ends, in its own thread
         try:
             job, plan, _ = self.plans.pop(key)
