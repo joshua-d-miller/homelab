@@ -58,6 +58,7 @@ LOGINS = [
     ("npm_email", "Nginx Proxy Manager lab user: email", 5),
     ("npm_password", "Nginx Proxy Manager lab user: password", 8),
     ("ha_token", "Home Assistant long-lived token", 40),
+    ("ha_backup_key", "Home Assistant backup encryption key, from its emergency kit", 20),
     ("crafty_token", "Crafty API key, to show worlds and players", 20),
     ("tailscale_client_id", "Tailscale OAuth client: ID", 8),
     ("tailscale_client_secret", "Tailscale OAuth client: secret", 20),

@@ -15,4 +15,5 @@
 ./guides.json
 ./app/template/as-built.html
 ./rebuild/opnsense.json
+./rebuild/homeassistant.json
 ./rebuild/recipes.json

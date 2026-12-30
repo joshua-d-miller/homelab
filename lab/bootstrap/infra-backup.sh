@@ -225,6 +225,28 @@ except (OSError, KeyError):
         failed "The settings of the Proxmox host $host were not backed up. Yesterday's copy stays."
 done
 
+# Home Assistant makes its own encrypted backups every night. The newest goes next to this one, so
+# it is on the USB stick too. The settings of its network cards are not in there.
+HOUSE="$(pct exec "$CTID" -- python3 -Ic 'import json
+print(json.load(open("/opt/homelab-private/rebuild/homeassistant.json"))["id"])' 2>/dev/null || true)"
+if [ -n "$HOUSE" ] && qm status "$HOUSE" 2>/dev/null | grep running >/dev/null; then
+    # shellcheck disable=SC2016  # the container fills these in
+    pct exec "$SYNCTHING_CTID" -- sh -c '
+        new="$(find /srv/syncthing/HomeAssistant -maxdepth 1 -name "*.tar" -mtime -3 \
+            -printf "%T@ %p\n" | sort -n | tail -n 1 | cut -d" " -f2-)"
+        [ -n "$new" ] && umask 077 && cp -p "$new" "$1.new" && mv "$1.new" "$1"' \
+        copy "$DEST/homeassistant.tar" ||
+        failed "Home Assistant made no backup in the last three days, or it could not be copied."
+    # Its name comes along, because without changes to the network there is nothing else. It has
+    # no gzip, so this host packs it.
+    qm guest exec "$HOUSE" -- sh -c \
+        'tar -C / -cf - etc/hostname etc/NetworkManager/system-connections | base64' |
+        python3 -Ic 'import base64, json, sys
+sys.stdout.buffer.write(base64.b64decode(json.load(sys.stdin)["out-data"]))' |
+        gzip | keep homeassistant ||
+        failed "The network settings of Home Assistant ($HOUSE) were not backed up. Yesterday's copy stays."
+fi
+
 # Your own additions, from local/. They can use data, also and failed.
 [ ! -e /usr/local/lib/lab/infra-backup-local.sh ] ||
     . /usr/local/lib/lab/infra-backup-local.sh
@@ -328,9 +350,10 @@ for d in ("rebuild", "local"):
     f = pathlib.Path("/opt/homelab-private", d, "recipes.json")
     if f.exists():
         print(*(r["id"] for r in json.loads(f.read_text()).values()))
-f = pathlib.Path("/opt/homelab-private/rebuild/opnsense.json")
-if f.exists():
-    print(json.loads(f.read_text())["id"])')"
+for name in ("opnsense", "homeassistant"):
+    f = pathlib.Path(f"/opt/homelab-private/rebuild/{name}.json")
+    if f.exists():
+        print(json.loads(f.read_text())["id"])')"
 pvesh get /cluster/resources --type vm --output-format json > "$TMP/guests"
 # These hold keys and logins, so no other device gets them if this folder is shared.
 pct exec "$SYNCTHING_CTID" -- sh -c '
@@ -345,6 +368,12 @@ for g in json.load(open(sys.argv[1])):
 while read -r host id name kind used; do
     image "$host" "$id" "$name" "$kind" "$used"
 done < "$TMP/whole"
+# Whole copies from before there was a recipe would come back old, instead of what the recipe
+# builds. Two weeks is time to try it.
+for id in $RECIPES; do
+    pct exec "$SYNCTHING_CTID" -- find "$DEST/images" -maxdepth 1 -type f -name "$id-*" -mtime +13 \
+        -delete </dev/null 2>/dev/null || true
+done
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 # THE USB STICK

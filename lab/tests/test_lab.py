@@ -685,6 +685,96 @@ class Containers(unittest.TestCase):
         self.assertEqual(asked, ["opnsense new real", "opnsense check real"])
         self.assertRaisesRegex(jobs.Stop, "earlier try", plan, vm["id"], vm["test_id"])
 
+    def test_home_assistant_is_written_down_and_rebuilt(self):
+        self.addCleanup(shutil.rmtree, TMP / "state/data", ignore_errors=True)
+        config = {
+            "name": "ha",
+            "cores": 2,
+            "bios": "ovmf",
+            "net0": "virtio=02:00:00:00:00:A3,bridge=vmbr0",
+            "scsi0": "local-lvm:vm-102-disk-1,discard=on,size=32G",
+            "efidisk0": "x",
+            "smbios1": "uuid=1",
+        }
+        files, asked = {"rebuild/recipes.json": {}}, []
+        ctx = mock.Mock(settings=SETTINGS, state=TMP / "state", root=TMP / "repo", secrets={})
+        ctx.code.read = ctx.code.maybe = files.get
+        ctx.code.write = files.__setitem__
+        ctx.facts = good()
+        ctx.remote.run = lambda where, command, **k: asked.append(command) or "ok"
+
+        def have(*ids):
+            ctx.proxmox.get = {
+                "/cluster/resources?type=vm": [
+                    {"vmid": i, "name": "ha", "type": "qemu", "node": "pve"} for i in ids
+                ],
+                "/nodes": [{"node": "pve"}],
+                "/nodes/pve/status": {"memory": {"used": 1, "total": 2**34}},
+                "/nodes/pve/qemu/102/config": config,
+            }.get
+
+        have(102)
+        go = lambda: rebuild.rebuild(ctx, {"container": "homeassistant"})
+        self.assertRaisesRegex(jobs.Stop, "backup key is missing", rebuild.describe, ctx, {})
+        ctx.secrets["ha_backup_key"] = "made-up"
+        p = rebuild.describe(ctx, {})
+        p.steps[0].do()
+        vm = files["rebuild/homeassistant.json"]
+        self.assertEqual((vm["id"], vm["storage"], vm["disk_gb"]), (102, "local-lvm", 32))
+        self.assertEqual(set(vm["settings"]), {"name", "cores", "net0"})
+        self.assertRaisesRegex(jobs.Stop, "already has every", rebuild.describe, ctx, {})
+        self.assertIn("homeassistant", dict(rebuild.choices(ctx)))
+        self.assertRaisesRegex(jobs.Stop, "network settings", go)
+        (TMP / "state/data").mkdir(parents=True, exist_ok=True)
+        (TMP / "state/data/homeassistant.tgz.enc").touch()
+        for ids, mode, more in (((102,), "test", ["delete"]), ((), "real", [])):
+            have(*ids)
+            asked.clear()
+            for s in go().steps:
+                s.do()
+            self.assertEqual(asked, [f"homeassistant {x} {mode}" for x in ("new", "check", *more)])
+        self.assertEqual(adopt.lost(ctx), ["homeassistant"])
+        have(102, 901)
+        self.assertRaisesRegex(jobs.Stop, "earlier try", go)
+        self.assertEqual(adopt.lost(ctx), [])
+
+    def test_the_host_only_takes_plain_vm_settings(self):
+        spec = importlib.util.spec_from_file_location(
+            "ha_vm", TMP / "repo/rebuild/homeassistant.py"
+        )
+        ha = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ha)
+        vm = {"id": 102, "storage": "local-lvm", "disk_gb": 32, "settings": {"name": "ha"}}
+        ask = lambda **more: mock.patch.object(
+            ha, "page", lambda *a: json.dumps({**vm, "settings": more}).encode()
+        )
+        with ask(net0="virtio=02:00:00:00:00:A3,bridge=vmbr0,tag=20", memory=2048):
+            self.assertEqual(ha.wanted()["id"], 102)
+        for bad in ({"args": "-x"}, {"hookscript": "local:x"}, {"name": "a;b"}, {"net0": "$(id)"}):
+            with ask(**bad):
+                self.assertRaisesRegex(SystemExit, "not allowed", ha.wanted)
+
+        # The copy gets no card with the real one's MAC, and nothing else of the house.
+        done = []
+        with (
+            mock.patch.object(ha, "image", lambda folder: ("disk", "1.0")),
+            mock.patch.object(ha, "run", lambda *cmd, **k: done.append(cmd) or ""),
+        ):
+            settings = {
+                "name": "ha",
+                "net0": "virtio=02:00:00:00:00:A3,bridge=vmbr0",
+                "net1": "virtio=02:00:00:00:00:A4,bridge=vmbr0,tag=20",
+                "usb0": "host=1:2",
+                "onboot": 1,
+            }
+            ha.create(901, {**vm, "settings": settings}, False)
+            made = " ".join(done[0])
+            self.assertIn("--net0 virtio,bridge=vmbr0", made)
+            self.assertIn("--name ha-test", made)
+            self.assertNotRegex(made, "02:00|net1|usb0|onboot")
+            ha.create(102, {**vm, "settings": settings}, True)
+            self.assertIn("02:00:00:00:00:A4", " ".join(done[3]))
+
     def test_a_rebuild_stops_early(self):
         self.assertRaisesRegex(jobs.Stop, "still a dns-test", self.rebuild, made="dns-test")
         self.assertRaisesRegex(jobs.Stop, "disagrees", self.rebuild, gone=True, made="dns")
@@ -805,7 +895,7 @@ class Adopt(unittest.TestCase):
                 return [{"name": "lo", "inet": "127.0.0.1/8"}, {"name": "eth0", "inet": net[1]}]
             return {"net0": net[0], "memory": "3072", "cores": 2}
 
-        ctx = mock.Mock(root=TMP / "repo")
+        ctx = mock.Mock(root=TMP / "repo", settings=SETTINGS)
         ctx.proxmox.get, ctx.code.read = get, lambda f: {"dns": {"id": 7}}
         plan = adopt.copy_settings(ctx, {"system": "containers"})
         plan.steps[0].do()
@@ -2350,7 +2440,7 @@ class Addons(unittest.TestCase):
                     "local/b.py could not be loaded (ZeroDivisionError", addons.problems["b.py"]
                 )
             ctx = mock.Mock(root=pathlib.Path(d))
-            ctx.code.read = lambda f: {"dns": {"about": "names"}}
+            ctx.code.read, ctx.code.maybe = lambda f: {"dns": {"about": "names"}}, lambda f: None
             self.assertEqual([n for n, _ in rebuild.choices(ctx)], ["dns", "mine", "opnsense"])
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #

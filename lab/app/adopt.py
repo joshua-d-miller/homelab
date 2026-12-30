@@ -228,7 +228,8 @@ def whole(ctx, name):
 ### -------- ###
 ### | lost | ###
 ### -------- ###
-# The containers with a recipe and saved data that Proxmox no longer has.
+# The containers with a recipe and saved data that Proxmox no longer has, and
+# Home Assistant if it is gone.
 def lost(ctx):
     here = {
         x for g in ctx.proxmox.get("/cluster/resources?type=vm") for x in (g["vmid"], g.get("name"))
@@ -237,7 +238,7 @@ def lost(ctx):
         n
         for n, r in rebuild.recipes(ctx).items()
         if not here & {n, r["id"]} and (ctx.state / "data" / f"{n}.tgz.enc").exists()
-    ]
+    ] + ([rebuild.HOUSE] if (vm := rebuild.house_vm(ctx)) and vm["id"] not in here else [])
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------- ###

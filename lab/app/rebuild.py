@@ -20,10 +20,13 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import datetime, json, math, re
 
-import addons, containers
+import addons, containers, modules
 from jobkit import Field, Job, Plan, Step, Stop, hosts
 
 RECIPES = "rebuild/recipes.json"
+HOUSE = "homeassistant"  # a VM, so it is not one of the recipes
+# What makes the VM what it is. The rest is Home Assistant's own.
+VM = r"name|cores|cpu|memory|balloon|machine|scsihw|ostype|localtime|onboot|startup|net\d|usb\d"
 # What a recipe in rebuild/ builds. Its number, address and size are your own.
 ABOUT = {
     "chalkboard": "Family Chalk Planner, the calendar on the wall",
@@ -58,13 +61,50 @@ def given(ctx, guest):
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------ ###
+### | house_vm | ###
+### ------------ ###
+# The Home Assistant VM as the code has it. None when it was never copied.
+def house_vm(ctx):
+    return ctx.code.maybe(f"rebuild/{HOUSE}.json")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------------ ###
+### | describe_house | ###
+### ------------------ ###
+# What to write down about the Home Assistant VM: (settings, note). Nothing
+# without the key to its backups, because the VM alone is of no use.
+def describe_house(ctx, guests):
+    number = ctx.settings["proxmox"].get("home_assistant_id", 102)
+    g = next((g for g in guests if g["vmid"] == number and g["type"] == "qemu"), None)
+    if not g or house_vm(ctx) or not modules.on(ctx.settings, "home_assistant"):
+        return None, ""
+    if not ctx.secrets.get("ha_backup_key"):
+        return None, "Not copied: Home Assistant. Its backup key is missing. Run lab setup in infra"
+    c = ctx.proxmox.get(f"/nodes/{g['node']}/qemu/{number}/config")
+    disk = c.get("scsi0", "")
+    size = re.search(r"\bsize=(\d+)G", disk)
+    if c.get("bios") != "ovmf" or not size:
+        return None, "Not copied: Home Assistant. Its VM is not made like its own image needs it"
+    return {
+        "id": number,
+        "storage": disk.split(":")[0],
+        "disk_gb": int(size[1]),
+        "settings": {k: c[k] for k in sorted(c) if re.fullmatch(VM, k)},
+    }, ""
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
 ### | describe | ###
 ### ------------ ###
 # Job: writes down the containers that a recipe can build, as they are now, so
 # each comes back with the same number, address and size.
 def describe(ctx, v):
     new, notes = {}, []
-    for g in ctx.proxmox.get("/cluster/resources?type=vm"):
+    guests = ctx.proxmox.get("/cluster/resources?type=vm")
+    vm, note = describe_house(ctx, guests)
+    if note:
+        notes.append(note)
+    for g in guests:
         name = g.get("name")
         if g["type"] != "lxc" or name not in ABOUT or name in recipes(ctx):
             continue
@@ -85,11 +125,17 @@ def describe(ctx, v):
             "memory_mb": int(c.get("memory", 512)),
             "disk_gb": math.ceil(g["maxdisk"] / 2**30),
         }
-    if not new:
+    if not new and not vm:
         raise Stop(
             ". ".join(notes) or "The code already has every container that a recipe can build"
         )
     old = ctx.code.read(RECIPES)
+
+    def write(recipes, house):
+        ctx.code.write(RECIPES, recipes)
+        if vm:
+            ctx.code.write(f"rebuild/{HOUSE}.json", house)
+
     return Plan(
         [
             "Nothing in Proxmox changes",
@@ -97,13 +143,18 @@ def describe(ctx, v):
                 f"From now on {n} can be built from the code: number {r['id']} at {r['address']}"
                 for n, r in new.items()
             ),
+            *(
+                [f"From now on Home Assistant can be built from the code: VM {vm['id']}"]
+                if vm
+                else []
+            ),
             *notes,
         ],
         [
             Step(
                 "Write it down",
-                lambda: ctx.code.write(RECIPES, {**old, **new}),
-                lambda: ctx.code.write(RECIPES, old),
+                lambda: write({**old, **new}, vm),
+                lambda: write(old, None),
             )
         ],
         after="Its data is saved tonight at 1:30, or now with the job Back up now. Then try it "
@@ -117,7 +168,8 @@ def describe(ctx, v):
 # What can be rebuilt.
 def choices(ctx):
     return [(n, f"{n}: {r['about']}") for n, r in recipes(ctx).items()] + [
-        ("opnsense", "opnsense: the firewall, from its last saved settings")
+        ("opnsense", "opnsense: the firewall, from its last saved settings"),
+        *([(HOUSE, f"{HOUSE}: the VM, from its own newest backup")] if house_vm(ctx) else []),
     ]
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -198,6 +250,60 @@ def firewall(ctx):
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | house | ###
+### --------- ###
+# Home Assistant is a VM too. rebuild/homeassistant.py on the host does the
+# work.
+def house(ctx):
+    number = house_vm(ctx)["id"]
+    if not (ctx.state / "data" / f"{HOUSE}.tgz.enc").exists():
+        raise Stop(
+            "There is no copy of Home Assistant's network settings yet. It is made every night at "
+            "1:30. To make one now, run the job Back up now"
+        )
+    if not ctx.secrets.get("ha_backup_key"):
+        raise Stop("Home Assistant's backup key is missing. Run lab setup in infra")
+    room = containers.Room(ctx, 2048, next(iter(hosts(ctx)), ""))
+    here = {g["vmid"] for g in room.guests}
+    real = number not in here
+    if not real and 901 in here:
+        raise Stop(
+            "There is still a VM 901 from an earlier try. On the Proxmox host, run: "
+            "/usr/local/lib/lab/homeassistant.py delete test"
+        )
+    mode = "real" if real else "test"
+    ask = lambda step: ctx.remote.run(
+        "proxmox", f"homeassistant {step} {mode}", timeout=4 * 3600
+    ).strip()
+    steps = [
+        Step("Create it and give it the backup", lambda: ask("new"), lambda: ask("delete")),
+        Step("Check it works", lambda: ask("check")),
+    ]
+    if real:
+        lines = [
+            f"Home Assistant is gone, so this builds VM {number} again, with the same network cards",
+            "Start from Home Assistant's own image, the newest version",
+            "Load its newest backup, with all its apps and history",
+            "Put the settings of its network cards back, and restart it",
+        ]
+    else:
+        lines = [
+            "Home Assistant is running and stays as it is. This builds an empty one as VM 901",
+            "Give it the newest backup, and check that your key opens it",
+            "It does not load the backup, because two of them would switch the same lights",
+            "Delete the copy",
+        ]
+        steps.append(Step("Delete the copy", lambda: ask("delete") or None))
+    return Plan(
+        lines,
+        steps,
+        after=(
+            "" if real else "The image, the backup and your key work. Only a real rebuild loads it."
+        ),
+    )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###
 ### | rebuild | ###
 ### ----------- ###
@@ -206,6 +312,8 @@ def rebuild(ctx, v):
     name = v["container"]
     if name == "opnsense":
         return firewall(ctx)
+    if name == HOUSE:
+        return house(ctx)
     file = next(f for f in (f"local/{name}.sh", f"rebuild/{name}.sh") if (ctx.root / f).exists())
     recipe, script = recipes(ctx)[name], ctx.code.read(file)
     data = ctx.state / "data" / f"{name}.tgz.enc"

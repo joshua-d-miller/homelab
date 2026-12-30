@@ -713,6 +713,15 @@ def opnsense(step, mode):
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | house_vm | ###
+### ------------ ###
+# The same for rebuild/homeassistant.py.
+def house_vm(step, mode):
+    env = {**os.environ, "CTID": OWN, "SYNCTHING_CTID": SYNC}
+    print(run("/usr/local/lib/lab/homeassistant.py", step, mode, env=env), end="")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------- ###
 ### | add | ###
 ### ------- ###
@@ -986,6 +995,7 @@ COMMANDS = {
     r"proxmox host-pending(?: ([A-Za-z0-9][A-Za-z0-9-]*))?": host_pending,
     r"proxmox host-upgrade(?: ([A-Za-z0-9][A-Za-z0-9-]*))?": host_upgrade,
     r"proxmox opnsense (new|check|delete) (real|test)": opnsense,
+    r"proxmox homeassistant (new|check|delete) (real|test)": house_vm,
     r"proxmox start (update|backup)": behind,
     r"proxmox sticks": sticks,
     r"proxmox start (stick) (refresh)": behind,

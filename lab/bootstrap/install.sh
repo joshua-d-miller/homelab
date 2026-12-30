@@ -210,7 +210,7 @@ sed "s/\"LAB_CTID\", \"106\"/\"LAB_CTID\", \"$CTID\"/" "$HERE/remote/lab-remote"
 install -m 755 "$TMP/lab-remote" /usr/local/sbin/lab-remote
 install -d /usr/local/lib/lab/bin
 cp -dpf "$TMP/bin/"* /usr/local/lib/lab/bin/
-install -m 755 "$HERE/rebuild/opnsense.py" /usr/local/lib/lab/opnsense.py
+install -m 755 "$HERE/rebuild/opnsense.py" "$HERE/rebuild/homeassistant.py" /usr/local/lib/lab/
 [ ! -d "$HERE/local" ] && [ -e /usr/local/lib/lab/opnsense.json ] ||
     install -m 600 "$HERE/rebuild/opnsense.json" /usr/local/lib/lab/opnsense.json
 # One key and nothing else. The page can write that file, and a second line in it would be a login
