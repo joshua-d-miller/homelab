@@ -268,7 +268,9 @@ def addresses(number):
 # there until it has one.
 def new_page(number):
     for at in addresses(number):
-        if ask(f"{at}/api/onboarding/backup/info", timeout=5)[0] == 200:
+        code, said = ask(f"{at}/api/onboarding/backup/info", timeout=5)
+        # While it still starts, it takes no backup.
+        if code == 200 and said["state"] == "idle":
             return f"{at}/api/onboarding/backup"
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
