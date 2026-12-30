@@ -19,7 +19,7 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import datetime, html, ipaddress, json, re, urllib.parse
 
-import modules
+import containers, modules
 
 e = lambda v: html.escape(str(v if v not in (None, "") else "—"))
 yes = (
@@ -176,6 +176,20 @@ def backups(f, s):
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | unfolds | ###
+### ----------- ###
+# Names in a cell. More than three open with a press.
+def unfolds(names):
+    if len(names) < 4:
+        return mono(", ".join(names)) if names else ""
+    return (
+        f"<details><summary>{len(names)} names</summary>"
+        + "<br>".join(mono(n) for n in sorted(names))
+        + "</details>"
+    )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------------- ###
 ### | reservations | ###
 ### ---------------- ###
@@ -185,6 +199,7 @@ def reservations(facts, s):
     kept, named = {r["mac"]: r for r in net["reservations"]}, {}
     for h in net["dns_names"]:
         named.setdefault(h["address"], []).append(h["name"])
+    behind = containers.through(facts)
     for g in (facts.get("proxmox") or {}).get("guests", []):
         now, mac = g.get("address"), g.get("mac")
         r = next((r for m, r in kept.items() if m == mac or (now and r["address"] == now)), None)
@@ -198,7 +213,7 @@ def reservations(facts, s):
             how += ", and reserved"
         elif r and now and now != ip:
             how += f". Now {now}, until it restarts"
-        nameless = all(h["name"].split(".")[0] != g["name"] for h in net["dns_names"])
+        nameless = not (named.get(ip) or behind.get(ip) or behind.get(now))
         if g["kind"] == "LXC" and (nameless or not r):
             does = "Add a DNS name" if r else "Reserve"
             how += (
@@ -215,11 +230,12 @@ def reservations(facts, s):
                 mono(ip),
                 name,
                 how,
-                (
-                    mono(", ".join(named.get(ip, [])))
-                    if len(named.get(ip, [])) < 4
-                    else f"{len(named[ip])} names"
-                ),
+                "<br>".join(
+                    before + unfolds(there[ip])
+                    for before, there in (("", named), ("Through NPM: ", behind))
+                    if ip in there
+                )
+                or "—",
                 mono(mac),
             )
             for ip, name, how, mac in rows

@@ -271,6 +271,20 @@ def has_now(ctx, guest):
     ]
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | through | ###
+### ----------- ###
+# The websites that Nginx Proxy Manager sends to each address. Their names lead
+# to NPM, so what is behind it needs no DNS name of its own.
+def through(facts):
+    out = {}
+    for x in (facts.get("npm") or {}).get("sites", []):
+        host = re.search(r"://([^:/]+)", x.get("target", ""))
+        if host and x["enabled"]:
+            out.setdefault(host[1], []).extend(x["names"])
+    return out
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------------- ###
 ### | keep_address | ###
 ### ---------------- ###
@@ -315,8 +329,20 @@ def keep_address(ctx, v):
     if not subnet:
         raise Stop(f"OPNsense has no DHCP network for {ip}")
     full = f"{name}.{ctx.settings['domain']}"
+    sites = through(ctx.facts).get(ip) or through(ctx.facts).get(str(now))
+    leads = [h["name"] for h in net["dns_names"] if h["address"] == ip]
     named = next((h["address"] for h in net["dns_names"] if h["name"] == full), None)
-    tf = reservation(ctx, net, mac, ip, name, subnet, "" if named else name)
+    if sites:
+        why = f"It needs no DNS name: {', '.join(sites)} reaches it through NPM"
+    elif leads:
+        why = f"It has a DNS name already: {', '.join(leads[:3])}"
+    elif named:
+        why = f"{full} exists already and stays as it is, at {named}"
+    else:
+        why = ""
+    if why and held == ip:
+        raise Stop(f"Nothing to do. {ip} is reserved for {name}. {why}")
+    tf = reservation(ctx, net, mac, ip, name, subnet, "" if why else name)
     return Plan(
         [
             (
@@ -325,11 +351,7 @@ def keep_address(ctx, v):
                 else f"Always give {name} the address {ip}"
             )
             + (", the one it has now" if ip == str(now) else f". Now it has {now}"),
-            (
-                f"{full} exists already and stays as it is, at {named}"
-                if named
-                else f"Make {full} lead to it"
-            ),
+            why or f"Make {full} lead to it",
         ],
         [Step("Reserve it", tf.apply, tf.undo)],
         detail=tf.text,

@@ -823,7 +823,7 @@ class Adopt(unittest.TestCase):
         guest = {"vmid": 9, "name": "app", "type": "lxc", "node": "pve", "status": "running"}
         fixed = {**guest, "vmid": 8, "name": "fixed"}
         mac, now = "02:00:00:00:00:09", [{"name": "eth0", "inet": "10.0.10.44/24"}]
-        ctx = mock.Mock(settings=SETTINGS)
+        ctx = mock.Mock(settings=SETTINGS, facts={})
         ctx.proxmox.get = lambda path: (
             {
                 "/cluster/resources?type=vm": [guest, fixed],
@@ -896,12 +896,18 @@ class Adopt(unittest.TestCase):
         net["dns_names"] = [{"name": full, "address": "10.0.10.19"}]
         self.assertRaisesRegex(
             jobs.Stop,
-            "already reserved",
+            "Nothing to do",
             containers.keep_address,
             ctx,
             {"container": "9", "address": ""},
         )
-        net["reservations"] = []
+        # a website in NPM leads to it, so it gets no name of its own
+        site = {"names": ["app.example.net"], "target": "http://10.0.10.44:80", "enabled": True}
+        net["dns_names"], net["reservations"], ctx.facts = [], [], {"npm": {"sites": [site]}}
+        plan = containers.keep_address(ctx, {"container": "9", "address": "10.0.10.44"})
+        self.assertNotIn("host", ctx.code.plan.call_args[0][1]["opnsense/reservations.json"][mac])
+        self.assertIn("app.example.net reaches it through NPM", plan.lines[1])
+        ctx.facts = {}
         # one that is set in Proxmox: the same address, and it stays there
         net["dns_names"], net["pools"] = [], ["10.0.10.1-10.0.10.99"]
         containers.keep_address(ctx, {"container": "8", "address": ""})
@@ -964,8 +970,18 @@ class Adopt(unittest.TestCase):
             for part in has:
                 self.assertIn(part, row)
         self.assertEqual("".join(rows).count("data-keep"), 3)
-        facts["opnsense"]["dns_names"].append({"name": "kept.example.net", "address": "10.0.10.13"})
-        self.assertEqual(page.reservations(facts, SETTINGS).count("data-keep"), 2)
+        # a website in NPM leads to one, and one has many names
+        site = {"names": ["app.example.net"], "target": "http://10.0.10.22:80", "enabled": True}
+        facts["npm"] = {"sites": [site, {**site, "names": ["off.example.net"], "enabled": False}]}
+        facts["opnsense"]["dns_names"] += [
+            {"name": f"s{i}.example.net", "address": "10.0.10.20"} for i in range(14)
+        ]
+        shown = page.reservations(facts, SETTINGS)
+        self.assertEqual(shown.count("data-keep"), 2)
+        self.assertIn("Through NPM: ", shown)
+        self.assertNotIn("off.example.net", shown)
+        self.assertIn("<summary>14 names</summary>", shown)
+        self.assertIn("s13.example.net", shown)
         api.get = mock.Mock(side_effect=clients.ApiError("moving"))
         self.assertEqual(collect.card(api, {"vmid": 1, "type": "lxc", **about}), {})
         # facts from before the update
