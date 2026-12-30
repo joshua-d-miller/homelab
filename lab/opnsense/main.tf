@@ -31,6 +31,16 @@ resource "opnsense_kea_dhcpv4_reservation" "device" {
   description = each.value.name
 }
 
+# A reservation with a "host" also gets that DNS name, straight to the device.
+resource "opnsense_unbound_host_override" "device" {
+  for_each = { for r in local.reservations : r.host => r if can(r.host) }
+
+  hostname    = each.key
+  domain      = local.settings.domain
+  server      = each.value.address
+  description = each.value.name
+}
+
 # The policies already in OPNsense, taken over by "lab import-blocklists".
 import {
   for_each = local.policies

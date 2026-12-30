@@ -50,12 +50,7 @@ def recipes(ctx):
 # The address a running container got from the router, if it always gets that
 # one. A rebuilt container has it as its own.
 def given(ctx, guest):
-    path = f"/nodes/{guest['node']}/lxc/{guest['vmid']}/interfaces"
-    now = [
-        i["inet"].partition("/")[0]
-        for i in (guest["status"] == "running" and ctx.proxmox.get(path)) or []
-        if i["name"] == "eth0" and i.get("inet")
-    ]
+    now = containers.has_now(ctx, guest)
     kept = {r["address"] for r in ctx.fresh("opnsense")["reservations"]} if now else set()
     return next((a for a in now if a in kept), None)
 
@@ -76,8 +71,8 @@ def describe(ctx, v):
         ip = ip[1] if ip else given(ctx, g)
         if not ip:
             notes.append(
-                f"Not copied: {name}. Its address can change. Reserve it in OPNsense first, and "
-                "start it"
+                f"Not copied: {name}. Its address can change. Start it, and run the job Keep a "
+                "container's address"
             )
             continue
         new[name] = {

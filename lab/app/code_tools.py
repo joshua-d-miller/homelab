@@ -284,8 +284,9 @@ class Plan:
 ### --------------- ###
 ### | reservation | ###
 ### --------------- ###
-# The change that reserves an address, once it is sure nobody has it.
-def reservation(ctx, net, mac, ip, name, subnet):
+# The change that reserves an address, once it is sure nobody has it. host: a
+# DNS name for it.
+def reservation(ctx, net, mac, ip, name, subnet, host=""):
     taken = [r for r in net["reservations"] if r["address"] == ip or r["mac"] == mac]
     if taken:
         raise Stop(
@@ -293,10 +294,9 @@ def reservation(ctx, net, mac, ip, name, subnet):
         )
     rows = {
         **ctx.code.read("opnsense/reservations.json"),
-        mac: {"address": ip, "name": name, "subnet": subnet},
+        mac: {"address": ip, "name": name, "subnet": subnet, **({"host": host} if host else {})},
     }
-    return ctx.code.plan(
-        "opnsense",
-        {"opnsense/reservations.json": rows},
-        {f'opnsense_kea_dhcpv4_reservation.device["{mac}"]': "create"},
-    )
+    expect = {f'opnsense_kea_dhcpv4_reservation.device["{mac}"]': "create"}
+    if host:
+        expect[f'opnsense_unbound_host_override.device["{host}"]'] = "create"
+    return ctx.code.plan("opnsense", {"opnsense/reservations.json": rows}, expect)

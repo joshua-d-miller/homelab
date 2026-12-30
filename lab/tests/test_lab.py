@@ -806,6 +806,45 @@ class Adopt(unittest.TestCase):
             jobs.Stop, "address can change", adopt.copy_settings, ctx, {"system": "containers"}
         )
 
+    def test_a_container_keeps_its_address(self):
+        guest = {"vmid": 9, "name": "app", "type": "lxc", "node": "pve", "status": "running"}
+        fixed = {**guest, "vmid": 8, "name": "fixed"}
+        mac, now = "02:00:00:00:00:09", [{"name": "eth0", "inet": "10.0.10.44/24"}]
+        ctx = mock.Mock(settings=SETTINGS)
+        ctx.proxmox.get = lambda path: (
+            [guest, fixed]
+            if "resources" in path
+            else (
+                now
+                if "interfaces" in path
+                else {
+                    "net0": f"hwaddr={mac.upper()},ip={'dhcp' if '/9/' in path else '10.0.10.8/24'}"
+                }
+            )
+        )
+        ctx.code.read = lambda f: {}
+        net = {"subnets": {"s1": "10.0.10.0/24"}, "reservations": [], "dns_names": []}
+        ctx.fresh = lambda part: net
+        containers.keep_address(ctx, {"container": "9"})
+        _, edits, expect = ctx.code.plan.call_args[0]
+        row = {"address": "10.0.10.44", "name": "app", "subnet": "s1"}
+        self.assertEqual(edits, {"opnsense/reservations.json": {mac: {**row, "host": "app"}}})
+        self.assertEqual({*expect.values()}, {"create"})
+        self.assertEqual(len(expect), 2)
+        # a website already has the name
+        full = f"app.{SETTINGS['domain']}"
+        net["dns_names"] = [{"name": full, "address": "10.0.10.13"}]
+        plan = containers.keep_address(ctx, {"container": "9"})
+        self.assertIn("stays as it is", plan.lines[1])
+        self.assertEqual(ctx.code.plan.call_args[0][1], {"opnsense/reservations.json": {mac: row}})
+        now.clear()
+        self.assertRaisesRegex(
+            jobs.Stop, "Start it first", containers.keep_address, ctx, {"container": "9"}
+        )
+        self.assertRaisesRegex(
+            jobs.Stop, "keeps the one it has", containers.keep_address, ctx, {"container": "8"}
+        )
+
     def test_nothing_made_by_hand_is_deleted(self):
         code = jobs.Code(TMP / "repo", TMP / "state", SETTINGS, {})
         for address, stops in (("opnsense_interfaces_vlan.iot", True), ('m.c["a"].this', False)):

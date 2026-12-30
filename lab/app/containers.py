@@ -20,6 +20,7 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import ipaddress, re
 
+from code_tools import reservation
 from jobkit import Field, Job, Plan, Step, Stop, hosts
 
 FILE = "proxmox/containers.json"
@@ -256,6 +257,65 @@ def delete_container(ctx, v):
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | has_now | ###
+### ----------- ###
+# The addresses a running container has on its network card.
+def has_now(ctx, guest):
+    path = f"/nodes/{guest['node']}/lxc/{guest['vmid']}/interfaces"
+    return [
+        i["inet"].partition("/")[0]
+        for i in (guest["status"] == "running" and ctx.proxmox.get(path)) or []
+        if i["name"] == "eth0" and i.get("inet")
+    ]
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | keep_address | ###
+### ---------------- ###
+# Job: a container that gets its address from the router always gets the one
+# it has now, and a DNS name.
+def keep_address(ctx, v):
+    net, rows = ctx.fresh("opnsense"), ctx.proxmox.get("/cluster/resources?type=vm")
+    guest = next((g for g in rows if str(g["vmid"]) == v["container"]), None)
+    if not guest:
+        raise Stop("That container is gone")
+    name, path = guest["name"], f"/nodes/{guest['node']}/lxc/{guest['vmid']}/config"
+    card = ctx.proxmox.get(path).get("net0", "")
+    mac = re.search(r"\bhwaddr=([0-9A-Fa-f:]{17})", card)
+    if not mac or not re.search(r"\bip=dhcp\b", card):
+        raise Stop(f"{name} does not get its address from the router, so it keeps the one it has")
+    mac, ip = mac[1].lower(), next(iter(has_now(ctx, guest)), None)
+    if not ip:
+        raise Stop(f"{name} has no address right now. Start it first")
+    subnet = next(
+        (
+            k
+            for k, s in net["subnets"].items()
+            if ipaddress.ip_address(ip) in ipaddress.ip_network(s)
+        ),
+        None,
+    )
+    if not subnet:
+        raise Stop(f"OPNsense has no DHCP network for {ip}")
+    full = f"{name}.{ctx.settings['domain']}"
+    named = next((h["address"] for h in net["dns_names"] if h["name"] == full), None)
+    tf = reservation(ctx, net, mac, ip, name, subnet, "" if named else name)
+    return Plan(
+        [
+            f"Always give {name} the address it has now, {ip}",
+            (
+                f"{full} exists already and stays as it is, at {named}"
+                if named
+                else f"Make {full} lead to it"
+            ),
+        ],
+        [Step("Reserve it", tf.apply, tf.undo)],
+        detail=tf.text,
+        discard=tf.discard,
+    )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------------- ###
 ### | host_choices | ###
 ### ---------------- ###
@@ -309,6 +369,25 @@ JOBS = [
                 default=last_key,
                 hint="the .pub line, starting with ssh-. Blank means its shell only opens "
                 "through Proxmox",
+            ),
+        ),
+    ),
+    Job(
+        "keep-address",
+        "Keep a container's address",
+        "Containers",
+        "Reserves the address it has now and gives it a DNS name.",
+        keep_address,
+        (
+            Field(
+                "container",
+                "Container",
+                kind="select",
+                choices=lambda c: [
+                    (str(g["id"]), g["name"])
+                    for g in (c.facts.get("proxmox") or {}).get("guests", [])
+                    if g["kind"] == "LXC"
+                ],
             ),
         ),
     ),
