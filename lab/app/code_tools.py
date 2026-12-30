@@ -188,7 +188,9 @@ class Code:
     def named(self, part):
         shown, out = json.loads(self.tofu(part, "show", "-json").stdout), {}
         for r in shown.get("values", {}).get("root_module", {}).get("resources", []):
-            if "index" not in r:
+            if "index" in r:
+                out.setdefault("listed", set()).add(r["values"].get("id"))
+            else:
                 out.setdefault(r["type"], {})[r["values"]["id"]] = r["name"]
         return out
 
@@ -287,16 +289,27 @@ class Plan:
 # The change that reserves an address, once it is sure nobody has it. host: a
 # DNS name for it.
 def reservation(ctx, net, mac, ip, name, subnet, host=""):
-    taken = [r for r in net["reservations"] if r["address"] == ip or r["mac"] == mac]
+    # one made by hand stays as it is, and only gets the name
+    held = host and any((r["mac"], r["address"]) == (mac, ip) for r in net["reservations"])
+    taken = (
+        [] if held else [r for r in net["reservations"] if r["address"] == ip or r["mac"] == mac]
+    )
     if taken:
         raise Stop(
             f"{taken[0]['address']} is already reserved for {taken[0]['name'] or taken[0]['mac']}"
         )
     rows = {
         **ctx.code.read("opnsense/reservations.json"),
-        mac: {"address": ip, "name": name, "subnet": subnet, **({"host": host} if host else {})},
+        mac: {
+            "address": ip,
+            "name": name,
+            **({} if held else {"subnet": subnet}),
+            **({"host": host} if host else {}),
+        },
     }
-    expect = {f'opnsense_kea_dhcpv4_reservation.device["{mac}"]': "create"}
+    if held and mac in ctx.code.read("opnsense/reservations.json"):
+        raise Stop(f"{name} already has {ip} in the code. Run 'Match OPNsense to the code'")
+    expect = {} if held else {f'opnsense_kea_dhcpv4_reservation.device["{mac}"]': "create"}
     if host:
         expect[f'opnsense_unbound_host_override.device["{host}"]'] = "create"
     return ctx.code.plan("opnsense", {"opnsense/reservations.json": rows}, expect)

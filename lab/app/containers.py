@@ -295,7 +295,14 @@ def keep_address(ctx, v):
     if not ip:
         raise Stop(f"{name} has no address right now. Start it first")
     room, now, wanted = Room(ctx, 0), ipaddress.ip_address(ip), v["address"]
-    if not fixed and wanted != ip and (wanted or (now in room.lan and in_pool(now, net["pools"]))):
+    held = next((r["address"] for r in net["reservations"] if r["mac"] == mac), None)
+    if held and not fixed:
+        if wanted not in ("", held):
+            raise Stop(f"{held} is already reserved for {name}. Change it in OPNsense")
+        ip = held
+    elif (
+        not fixed and wanted != ip and (wanted or (now in room.lan and in_pool(now, net["pools"])))
+    ):
         ip = str(room.address(wanted))
     subnet = next(
         (
@@ -312,7 +319,11 @@ def keep_address(ctx, v):
     tf = reservation(ctx, net, mac, ip, name, subnet, "" if named else name)
     return Plan(
         [
-            f"Always give {name} the address {ip}"
+            (
+                f"{ip} is reserved for {name} already, and stays so"
+                if held == ip
+                else f"Always give {name} the address {ip}"
+            )
             + (", the one it has now" if ip == str(now) else f". Now it has {now}"),
             (
                 f"{full} exists already and stays as it is, at {named}"

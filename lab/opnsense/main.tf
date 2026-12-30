@@ -23,7 +23,8 @@ resource "opnsense_unbound_host_override" "site" {
 }
 
 resource "opnsense_kea_dhcpv4_reservation" "device" {
-  for_each = local.reservations # MAC address => device
+  # MAC address => device. One without a subnet was reserved by hand and only gets its name here.
+  for_each = { for mac, r in local.reservations : mac => r if can(r.subnet) }
 
   mac_address = each.key
   ip_address  = each.value.address

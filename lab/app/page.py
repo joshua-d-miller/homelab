@@ -198,10 +198,12 @@ def reservations(facts, s):
             how += ", and reserved"
         elif r and now and now != ip:
             how += f". Now {now}, until it restarts"
-        elif not r and g["kind"] == "LXC":
+        nameless = all(h["name"].split(".")[0] != g["name"] for h in net["dns_names"])
+        if g["kind"] == "LXC" and (nameless or not r):
+            does = "Add a DNS name" if r else "Reserve"
             how += (
                 f' <button type="button" class="quiet" data-keep="{g["id"]}" '
-                f'aria-label="Reserve the address of {e(g["name"])}">Reserve</button>'
+                f'aria-label="{does}: {e(g["name"])}">{does}</button>'
             )
         rows.append((ip, e(g["name"]), how, mac))
     rows += [(r["address"], e(r["name"]), "Reserved", r["mac"]) for r in kept.values()]

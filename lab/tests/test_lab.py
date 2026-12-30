@@ -767,6 +767,19 @@ class Adopt(unittest.TestCase):
             jobs.Stop, "nothing was changed", self.copy, [{}], known, ("lvmthin",)
         )
 
+    def test_what_a_list_has_is_not_copied_again(self):
+        plan, calls = self.copy([{}], {"listed": {"job"}})
+        self.assertNotIn("proxmox_backup_job", calls[0]["proxmox/adopt-settings.tf"])
+        self.assertIn("proxmox_storage_lvmthin", calls[0]["proxmox/adopt-settings.tf"])
+        code = jobs.Code(TMP / "repo", TMP / "state", SETTINGS, {})
+        rows = [
+            {"type": "x", "name": "a", "values": {"id": "1"}},
+            {"type": "x", "name": "device", "index": "m", "values": {"id": "2"}},
+        ]
+        shown = json.dumps({"values": {"root_module": {"resources": rows}}})
+        with mock.patch.object(code, "tofu", return_value=mock.Mock(stdout=shown)):
+            self.assertEqual(code.named("opnsense"), {"x": {"1": "a"}, "listed": {"2"}})
+
     def test_containers_are_written_down_as_they_are(self):
         guests = [
             {
@@ -863,6 +876,32 @@ class Adopt(unittest.TestCase):
             ctx,
             {"container": "9", "address": ""},
         )
+        # reserved by hand: that stays as it is, and only the name is new
+        now[:] = [{"name": "eth0", "inet": "10.0.10.44/24"}]
+        net["dns_names"] = []
+        net["reservations"] = [{"mac": mac, "address": "10.0.10.19", "name": "By hand"}]
+        plan = containers.keep_address(ctx, {"container": "9", "address": ""})
+        _, edits, expect = ctx.code.plan.call_args[0]
+        row = {"address": "10.0.10.19", "name": "app", "host": "app"}
+        self.assertEqual(edits["opnsense/reservations.json"], {mac: row})
+        self.assertEqual([*expect], ['opnsense_unbound_host_override.device["app"]'])
+        self.assertIn("reserved for app already", plan.lines[0])
+        self.assertRaisesRegex(
+            jobs.Stop,
+            "Change it in OPNsense",
+            containers.keep_address,
+            ctx,
+            {"container": "9", "address": "10.0.10.30"},
+        )
+        net["dns_names"] = [{"name": full, "address": "10.0.10.19"}]
+        self.assertRaisesRegex(
+            jobs.Stop,
+            "already reserved",
+            containers.keep_address,
+            ctx,
+            {"container": "9", "address": ""},
+        )
+        net["reservations"] = []
         # one that is set in Proxmox: the same address, and it stays there
         net["dns_names"], net["pools"] = [], ["10.0.10.1-10.0.10.99"]
         containers.keep_address(ctx, {"container": "8", "address": ""})
@@ -917,14 +956,16 @@ class Adopt(unittest.TestCase):
         expected = (
             ("10.0.10.9<", "set.example.net", "Set in Proxmox", 'data-keep="1"'),
             ("10.0.10.20<", "vm", "Reserved"),
-            ("10.0.10.22<", "Now 10.0.10.103, until it restarts"),
+            ("10.0.10.22<", "Now 10.0.10.103, until it restarts", ">Add a DNS name<"),
             ("10.0.10.102<", "Can change", 'data-keep="2"'),
             ("10.0.20.5<", "Lamp", "Reserved"),
         )
         for row, has in zip(rows, expected, strict=True):
             for part in has:
                 self.assertIn(part, row)
-        self.assertEqual("".join(rows).count("data-keep"), 2)
+        self.assertEqual("".join(rows).count("data-keep"), 3)
+        facts["opnsense"]["dns_names"].append({"name": "kept.example.net", "address": "10.0.10.13"})
+        self.assertEqual(page.reservations(facts, SETTINGS).count("data-keep"), 2)
         api.get = mock.Mock(side_effect=clients.ApiError("moving"))
         self.assertEqual(collect.card(api, {"vmid": 1, "type": "lxc", **about}), {})
         # facts from before the update

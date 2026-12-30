@@ -39,6 +39,11 @@ KINDS = {
     "opnsense": (
         ("opnsense_interfaces_vlan", "VLAN", "interfaces/vlan_settings/searchItem"),
         ("opnsense_kea_subnet", "DHCP range", "kea/dhcpv4/searchSubnet"),
+        (
+            "opnsense_kea_dhcpv4_reservation",
+            "reserved address",
+            "kea/dhcpv4/searchReservation",
+        ),
         ("opnsense_unbound_settings", "DNS settings", None),
         ("opnsense_unbound_forward", "DNS forward", "unbound/settings/searchForward"),
         ("opnsense_firewall_nat", "outbound NAT rule", "firewall/source_nat/searchRule"),
@@ -126,10 +131,12 @@ def copy_settings(ctx, v):
     part = v["system"]
     system, file, takes = SYSTEMS[part], f"{part}/settings.tf", f"{part}/adopt-settings.tf"
     known, code, new, notes = ctx.code.named(part), {}, {}, []
+    listed = known.pop("listed", ())  # in the code already, in one of the lists
     count = {}
     for kind, what, where in KINDS[part]:
         try:
-            ids = names(found(ctx, part, kind, where), known.get(kind, {}))
+            there = found(ctx, part, kind, where)
+            ids = names({i: t for i, t in there.items() if i not in listed}, known.get(kind, {}))
             if ids:
                 code[kind] = tidy(ctx.code.written(part, block(kind, ids)))
                 new[kind] = {i: n for i, n in ids.items() if i not in known.get(kind, {})}
