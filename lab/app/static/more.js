@@ -1403,11 +1403,17 @@ function editFile(box, f) {
     input = el('textarea', { className: 'source', spellcheck: false, ariaLabel: f.path, value: mine.text }),
     said = el('span', { className: 'said', role: 'status' }),
     go = button('Preview', null, ''),
+    add = button('Add an entry', null, 'quiet', { hidden: true }),
     changed = () => mine.text !== f.text;
   mine.was ??= f.text;
   let asked = 0,
     timer;
   input.setAttribute('autocapitalize', 'off');
+  const see = line =>
+    scrollTo(
+      0,
+      scrollY + input.getBoundingClientRect().top + (input.offsetHeight * (line - 1)) / input.rows - innerHeight / 3
+    );
   const tell = (text, look = '', line = 0) => {
     said.className = 'said ' + look;
     said.replaceChildren(
@@ -1419,8 +1425,7 @@ function editFile(box, f) {
                 start = lines.slice(0, line - 1).join('\n').length + (line > 1);
               input.focus({ preventScroll: true });
               input.setSelectionRange(start, start + (lines[line - 1] || '').length);
-              const top = input.getBoundingClientRect().top + scrollY;
-              scrollTo(0, top + (input.offsetHeight * (line - 1)) / lines.length - innerHeight / 3);
+              see(line);
             },
             'plain'
           )
@@ -1484,9 +1489,18 @@ function editFile(box, f) {
         draft = null;
         showCode();
       }),
+      add,
       said
     ),
-    input
+    el('div', { className: 'typing' }, input)
+  );
+  // Without suggestions it is still a good editor, so a failure says nothing.
+  suggest(input, f.path, see).then(
+    more => {
+      add.hidden = !more;
+      add.onclick = more;
+    },
+    () => {}
   );
   fit();
   go.parentNode.style.top = document.querySelector('.bar').offsetHeight + 'px'; // stays in view below the tabs

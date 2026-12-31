@@ -497,7 +497,8 @@ def build(template, lab, csrf):
         'name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
         f"{phone(lab.settings)}"
         f'<meta name="csrf" content="{e(csrf)}">\n<script src="/static/theme.js"></script>\n'
-        '<script src="/static/lab.js" defer></script>\n<script src="/static/more.js" defer>'
+        '<script src="/static/lab.js" defer></script>\n'
+        '<script src="/static/suggest.js" defer></script>\n<script src="/static/more.js" defer>'
         '</script>\n' + page + "\n</html>\n"
     )
 

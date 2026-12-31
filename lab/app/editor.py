@@ -24,7 +24,7 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import hashlib, json, re, yaml
 
-import byhand, firewall, house, lists, source, tailnet, wifi
+import byhand, firewall, house, lists, source, tailnet, wifi, words
 from adopt import KINDS, SYSTEMS
 from clients import ApiError
 from jobkit import Field, Job, Plan, Step, Stop
@@ -152,14 +152,33 @@ def read(ctx, file, text):
     return text
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | mine | ###
+### -------- ###
+# The text of a file that can be edited here. Stops for any other.
+def mine(ctx, file):
+    for f in files(ctx.root)["files"]:
+        if f["path"] == file and f["job"]:
+            return f["text"]
+    raise Stop("This file can't be edited here")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | known | ###
+### --------- ###
+# What the editor can fill in for a file.
+def known(ctx, v):
+    file = str(v.get("file", ""))
+    return words.show(ctx, file, mine(ctx, file))
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### --------- ###
 ### | check | ###
 ### --------- ###
 # What is wrong with a text while it is being typed, or nothing. Reads only.
 def check(ctx, v):
     file, text = str(v.get("file", "")), str(v.get("text", ""))
-    if not any(f["path"] == file and f["job"] for f in files(ctx.root)["files"]):
-        raise Stop("This file can't be edited here")
+    mine(ctx, file)
     try:
         read(ctx, file, text)
     except Stop as e:

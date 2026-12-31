@@ -31,6 +31,7 @@ STATIC = {
     "lab.css": "text/css",
     "lab.js": "text/javascript",
     "more.js": "text/javascript",
+    "suggest.js": "text/javascript",
     "theme.js": "text/javascript",
     "icons.svg": "image/svg+xml",
     "login.js": "text/javascript",
@@ -327,6 +328,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(200, self.lab.change_plan(body))
             if path == "/api/code":
                 return self.send(200, editor.check(self.lab.context(), body))
+            if path == "/api/words":
+                return self.send(200, editor.known(self.lab.context(), body))
             if path == "/api/updates":
                 self.lab.look_later()
                 return self.send(200, {})

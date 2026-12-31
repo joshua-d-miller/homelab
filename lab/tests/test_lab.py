@@ -44,7 +44,7 @@ from unittest import mock
 
 # noqa: E402
 import addons, adopt, house, boards, byhand, cli, clients, collect, containers, editor, firewall
-import icon, jobs, logos
+import icon, jobs, logos, words
 import lab as labs, lists, live, modules, netmap, page, push, rebuild, roadmap, rules, server, source
 import speed, tailnet, updates, upgrade, watch, wifi
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
@@ -2529,6 +2529,113 @@ class Logos(unittest.TestCase):
             self.assertIn(f'<symbol id="{name}"', drawn)
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | Words | ###
+### --------- ###
+# What the editor under Code fills in.
+class Words(unittest.TestCase):
+    NET = {
+        "interfaces": {
+            "lan": {"name": "LAN", "vlan": 0, "subnet": "10.0.10.0/24"},
+            "opt1": {"name": "IoT", "vlan": 20, "subnet": "10.0.20.0/24"},
+        },
+        "aliases": {"TVs": {"type": "mac"}, "Web": {"type": "port"}},
+        "subnets": {"id-20": "10.0.20.0/24"},
+    }
+
+    def show(self, file, text, **ctx):
+        return words.show(mock.Mock(facts={"opnsense": self.NET}, **ctx), file, text)
+
+    def test_a_new_rule_is_off_and_the_values_are_from_this_house(self):
+        x = self.show("opnsense/rules.json", '{"a": {"sequence": 7, "filter": {"log": true}}}')
+        new = json.loads("{" + x["entries"][0]["text"] + "}")
+        ((name, rule),) = new.items()
+        self.assertRegex(name, "^rule-")
+        self.assertEqual((rule["enabled"], rule["sequence"]), (False, 17))
+        self.assertIn(["TVs", "List: TVs"], x["values"]["net"])
+        self.assertEqual(x["values"]["port"], [["Web", "List of ports"]])
+        self.assertEqual(x["values"]["log"], [[True, ""]])
+        self.assertIn("action", x["keys"]["filter"])
+        self.assertNotIn("sequence", x["values"])  # different in every rule
+
+    def test_every_new_entry_is_right_json(self):
+        for name in ("rules", "lists", "reservations", "sites", "allowed"):
+            text = self.show(f"opnsense/{name}.json", "{}")["entries"][0]["text"]
+            self.assertEqual(text.count(words.HERE), 1, name)
+            self.assertEqual(len(json.loads("{" + text + "}")), 1)
+        self.assertEqual(self.show("opnsense/blocklists.json", "{}")["entries"], [])
+        subnet = self.show("opnsense/reservations.json", "{}")["values"]["subnet"]
+        self.assertEqual(subnet, [["id-20", "IoT 10.0.20.0/24"]])
+
+    def test_opentofu_and_home_assistant(self):
+        x = self.show("opnsense/settings.tf", ByHand.TF)
+        self.assertEqual([e["name"] for e in x["entries"]], ["DNS name, a copy of b"])
+        self.assertIn('"$0" {', x["entries"][0]["text"])
+        self.assertEqual(x["keys"][ByHand.NAME], ["description"])
+        ha = mock.Mock()
+        ha.get.side_effect = lambda path: (
+            [{"entity_id": "light.den", "attributes": {"friendly_name": "Den"}}]
+            if path == "/api/states"
+            else [{"domain": "light", "services": {"turn_on": {}}}]
+        )
+        file, text = "homeassistant/scripts.yaml", "a:\n  alias: x\n"
+        x = self.show(file, text, ha=ha)
+        self.assertEqual(x["values"]["*"], [["light.den", "Den"], ["light.turn_on", "Action"]])
+        ha.get.side_effect = clients.ApiError("off")
+        self.assertEqual(self.show(file, text, ha=ha)["values"], {})
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_the_page_puts_it_in_the_right_place(self):
+        known = {
+            "by_name": True,
+            "entries": [{"name": "New entry", "text": '  "n": {}'}],
+            "keys": {"": ["filter"], "filter": ["action"], "kind": ["server"], "src": ["src"]},
+            "values": {
+                "action": [["block", "Stop it"], ["pass", ""]],
+                "server": [['"10.0.10.13"', ""]],
+                "*": [["light.den", "Den"]],
+            },
+        }
+        block = 'resource "kind" "a" {\n'
+        cases = (  # the file, before with | for the cursor, after
+            ("a.json", '{"|}', '{"n": {}}'),
+            ("a.json", '{"x": {}\n "|\n}', '{"x": {},\n "n": {}\n}'),
+            ("a.json", '{"|\n "x": {}}', '{"n": {},\n "x": {}}'),
+            ("a.json", '{"x": {"fi|}}', '{"x": {"filter": }}'),
+            (
+                "a.json",
+                '{"x": {"filter": {"action": "|"}}}',
+                '{"x": {"filter": {"action": "block"}}}',
+            ),
+            (
+                "a.json",
+                '{"x": {"filter": {"action": "pa|"}}}',
+                '{"x": {"filter": {"action": "pass"}}}',
+            ),
+            ("a.json", '{"x": {"filter": {"act|": 1}}}', '{"x": {"filter": {"action": 1}}}'),
+            ("a.json", '{"x": "a, {b|"}', None),
+            ("a.hujson", '{ // "f|\n}', None),
+            ("a.tf", block + "  se|\n}", block + "  server = \n}"),
+            ("a.tf", block + '  server = "10|"\n}', block + '  server = "10.0.10.13"\n}'),
+            ("a.tf", block + "  # se|\n}", None),
+            ("a.yaml", "- entity_id: light.d|", "- entity_id: light.den"),
+        )
+        code = (HERE.parent / "app/static/suggest.js").read_text() + """
+            const [known, cases] = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+            console.log(JSON.stringify(cases.map(([file, s]) => {
+              const text = s.replace('|', ''), r = offered(file, text, s.indexOf('|'), known)[0];
+              if (!r) return null;
+              const p = fill(text, r);
+              return text.slice(0, p.from) + p.text + text.slice(p.to);
+            })));"""
+        done = subprocess.run(
+            ["node", "-e", code], input=json.dumps([known, cases]), capture_output=True, text=True
+        )
+        self.assertEqual(done.stderr, "")
+        for (file, before, after), got in zip(cases, json.loads(done.stdout)):
+            self.assertEqual(got, after, before)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------- ###
 ### | ByHand | ###
 ### ---------- ###
@@ -2670,7 +2777,7 @@ class ByHand(unittest.TestCase):
             yaml_file,
         )
         ctx = self.ctx(**{"opnsense/sites.json": {}})
-        shown = {"files": [{"path": f, "job": "edit-code"} for f in names]}
+        shown = {"files": [{"path": f, "job": "edit-code", "text": ""} for f in names]}
         shown["files"].append({"path": "opnsense/main.tf", "job": ""})
         with mock.patch.object(editor, "files", return_value=shown):
             check = lambda file, text: editor.check(ctx, {"file": file, "text": text})
