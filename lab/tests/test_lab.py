@@ -904,6 +904,12 @@ class Adopt(unittest.TestCase):
         with mock.patch.object(code, "tofu", return_value=mock.Mock(stdout=shown)):
             self.assertEqual(code.named("opnsense"), {"x": {"1": "a"}, "listed": {"2"}})
 
+    def test_a_file_with_windows_line_endings_stays_the_same(self):
+        code = jobs.Code(TMP / "repo", TMP / "state", SETTINGS, {})
+        self.addCleanup(shutil.rmtree, TMP / "repo/windows")
+        code.write("windows/packages/fan.yaml", "a: 1\r\nb: 2\n")
+        self.assertEqual(code.under("windows"), {"packages/fan.yaml": "a: 1\r\nb: 2\n"})
+
     def test_what_opentofu_writes_and_then_refuses(self):
         code = jobs.Code(TMP / "repo", TMP / "state", SETTINGS, {})
         runs, text = [], 'a = {\n  ip   = ""\n  port = ""\n}\n'
@@ -1303,7 +1309,7 @@ class Helper(unittest.TestCase):
     def test_the_files_people_write_in_home_assistant(self):
         top = TMP / "ct/config"
         (top / "packages").mkdir(parents=True)
-        text = "a: 1\n# Küche – “x”\nb: '$(id) \\n %s'"  # and no new line at the end
+        text = "a: 1\r\n# Küche – “x”\nb: '$(id) \\n %s'"  # and no new line at the end
         for name in ("configuration.yaml", "secrets.yaml", "hk_pin.py"):
             (top / name).write_text(name)
         self.ask("house put packages/tv.yaml", text)

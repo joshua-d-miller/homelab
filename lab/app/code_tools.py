@@ -101,7 +101,10 @@ class Code:
     def under(self, folder):
         top = self.root / folder
         return {
-            str(p.relative_to(top)): p.read_text() for p in sorted(top.rglob("*")) if p.is_file()
+            # As bytes: read_text() would turn Windows line endings into others.
+            str(p.relative_to(top)): p.read_bytes().decode()
+            for p in sorted(top.rglob("*"))
+            if p.is_file()
         }
 
     # None deletes the file.
