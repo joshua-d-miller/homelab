@@ -4232,6 +4232,9 @@ class Numbers(unittest.TestCase):
                 ("Third", False, "the folder No is not there"),
             ],
         )
+        self.assertEqual(
+            [r["group"] for r in rows], ["Full copies on the server"] + ["Settings and data"] * 4
+        )
 
     def test_the_data_of_every_rebuild_is_recent(self):
         data = live.STATE / "data"

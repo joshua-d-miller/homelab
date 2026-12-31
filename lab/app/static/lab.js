@@ -1054,23 +1054,29 @@ async function restart() {
 // ------------- //
 // | showSaved | //
 // ------------- //
-// How old each backup is.
+// How old the backups are: one line for each kind, as old as its oldest, and
+// one for each that needs a look. The rest is behind a fold.
 function showSaved(p) {
-  if (!p.backups.data) return $('saved').replaceChildren(down(p.backups, 'Backups'));
-  $('saved').replaceChildren(
+  const rows = p.backups.data;
+  if (!rows) return $('saved').replaceChildren(down(p.backups, 'Backups'));
+  const line = b =>
     el(
-      'ul',
-      { className: 'facts' },
-      p.backups.data.map(b =>
-        el(
-          'li',
-          {},
-          el('span', {}, icon('database-backup'), b.name),
-          el('b', { className: b.ok ? '' : 'look' }, b.at ? since(b.at * 1000) + ' ago' : 'Unknown'),
-          b.note ? el('small', {}, b.note) : null
-        )
-      )
-    )
+      'li',
+      {},
+      el('span', {}, icon('database-backup'), b.name),
+      el('b', { className: b.ok ? '' : 'look' }, b.at ? since(b.at * 1000) + ' ago' : 'Unknown'),
+      b.note ? el('small', {}, b.note) : null
+    );
+  const kinds = [...new Set(rows.map(b => b.group))].flatMap(group => {
+    const good = rows.filter(b => b.group === group && b.ok);
+    return [
+      ...(good.length ? [{ name: group, ok: true, at: Math.min(...good.map(b => b.at)) }] : []),
+      ...rows.filter(b => b.group === group && !b.ok)
+    ];
+  });
+  $('saved').replaceChildren(
+    el('ul', { className: 'facts' }, kinds.map(line)),
+    fold('each-backup', `Each one (${rows.length})`, '', el('ul', { className: 'facts' }, rows.map(line)))
   );
 }
 

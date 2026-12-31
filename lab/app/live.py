@@ -724,21 +724,23 @@ def backups(s, k, facts):
         )
 
     rows, problem = [], False
-    for label, read_one in (
-        ("Containers and VMs", proxmox),
-        *([("Home Assistant", home_assistant)] if modules.on(s, "home_assistant") else []),
-        ("Copies for offsite", folders),
-        ("Data for rebuilds", lambda: rebuilds(facts)),
-        ("Nightly backup", parts),
-        ("Restic", offsite),
+    whole, data, away = "Full copies on the server", "Settings and data", "Offsite"
+    for group, label, read_one in (
+        (whole, "Containers and VMs", proxmox),
+        *([(data, "Home Assistant", home_assistant)] if modules.on(s, "home_assistant") else []),
+        (data, "Copies for offsite", folders),
+        (data, "Data for rebuilds", lambda: rebuilds(facts)),
+        (data, "Nightly backup", parts),
+        (away, "Restic", offsite),
     ):
         try:
-            rows += read_one()
+            rows += [{**r, "group": group} for r in read_one()]
         except (ApiError, KeyError, ValueError) as e:
             problem = True
             rows.append(
                 {
                     "name": label,
+                    "group": group,
                     "at": 0,
                     "ok": False,
                     "note": str(e) if isinstance(e, ApiError) else "gave an unexpected answer",
