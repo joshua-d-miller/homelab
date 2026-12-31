@@ -68,6 +68,7 @@ def job_list(lab, only=None):
                     "label": f.label,
                     "kind": f.kind,
                     "hint": f.hint,
+                    "under": f.under,
                     "optional": f.optional,
                     "default": f.default(ctx) if callable(f.default) else f.default,
                     "choices": choices,

@@ -1705,7 +1705,7 @@ function openJob(job, values = {}, error = '', now = false) {
     if (f.hint) input.setAttribute('aria-describedby', id + '-hint');
     return el(
       'div',
-      {},
+      { className: f.under ? 'under' : '' },
       el('label', { htmlFor: id }, f.label + (f.optional ? ' (optional)' : '')),
       input,
       f.hint ? el('span', { className: 'hint', id: id + '-hint' }, f.hint) : null
@@ -1729,6 +1729,13 @@ function openJob(job, values = {}, error = '', now = false) {
     list.addEventListener('change', fit);
     fit();
   }
+  // What belongs to a switch is only there while that is on.
+  const under = () => {
+    for (const f of job.fields.filter(x => x.under))
+      form.elements[f.name].parentNode.hidden = !form.elements[f.under].checked;
+  };
+  form.addEventListener('change', under);
+  under();
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const filled = {

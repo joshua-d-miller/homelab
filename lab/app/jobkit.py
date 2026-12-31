@@ -74,6 +74,7 @@ class Field:
     optional: bool = False
     default: object = ""  # text, or a function that looks it up
     skip_one: bool = False  # not asked when there is nothing to choose
+    under: str = ""  # the switch it belongs to. Only shown while that is on
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### --------- ###

@@ -240,6 +240,21 @@ def save_settings(ctx, old, new, lines, after="Reload the page to see it."):
         after=after,
     )
 
+# What the Minecraft module works with. Only one of them can.
+MINECRAFT_WITH = Field(
+    "minecraft_with",
+    "Works with",
+    kind="select",
+    choices=lambda c: [
+        *((k, f"{m.name}: {m.about}") for k, m in modules.MODULES.items() if m.under),
+        ("none", "Nothing: only whether the worlds run"),
+    ],
+    default=lambda c: next(
+        (k for k, m in modules.MODULES.items() if m.under and modules.on(c.settings, k)), "none"
+    ),
+    under="minecraft",
+)
+
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### --------------- ###
 ### | set_up_page | ###
@@ -247,8 +262,11 @@ def save_settings(ctx, old, new, lines, after="Reload the page to see it."):
 # What this page is called, and which modules are on.
 def set_up_page(ctx, v):
     old = ctx.code.read("config/settings.json")
-    want = {k: v[k] == "on" for k in modules.MODULES}
+    want = {
+        k: v["minecraft_with"] == k if m.under else v[k] == "on" for k, m in modules.MODULES.items()
+    }
     new = {**old, "title": v["title"], "modules": want}
+    want = {k: modules.on(new, k) for k in want}
     changed = [k for k in want if want[k] != modules.on(old, k)]
     if not changed and v["title"] == old.get("title"):
         raise Stop("Nothing is different")
@@ -1469,14 +1487,19 @@ JOBS = {
                     hint="letters and numbers, like Smith Family Dashboard",
                 ),
                 *(
-                    Field(
-                        k,
-                        f"{m.name} ({m.about})",
-                        kind="switch",
-                        choices=lambda c: [("on", "On"), ("off", "Off")],
-                        default=lambda c, k=k: "on" if modules.on(c.settings, k) else "off",
-                    )
+                    field
                     for k, m in modules.MODULES.items()
+                    if not m.under
+                    for field in (
+                        Field(
+                            k,
+                            f"{m.name} ({m.about})",
+                            kind="switch",
+                            choices=lambda c: [("on", "On"), ("off", "Off")],
+                            default=lambda c, k=k: "on" if modules.on(c.settings, k) else "off",
+                        ),
+                        *([MINECRAFT_WITH] if k == "minecraft" else []),
+                    )
                 ),
             ),
         ),

@@ -35,6 +35,7 @@ class Module:
     show: tuple = ()  # ids of what it fills on the page: a tab, a section or a part of Home
     login: str = "-"  # what its login names start with
     asked: bool = False  # off until you turn it on or give it settings of its own
+    under: str = ""  # the module it adds to. Off when that one is, and only one at a time
 
 MODULES = {
     "omada": Module(
@@ -88,14 +89,15 @@ MODULES = {
         ("worlds",),
     ),
     "kellex": Module(
-        "Minecraft worlds and players",
-        "Kellex Server Manager",
+        "Kellex",
+        "who is playing, start and stop, who may join",
         (),
         ("switch-world", "stop-world", "allow-player", "refuse-player", "update-kellex"),
         login="kellex_",
         asked=True,
+        under="minecraft",
     ),
-    "crafty": Module("Minecraft versions and players", "Crafty", login="crafty_", asked=True),
+    "crafty": Module("Crafty", "who is playing", login="crafty_", asked=True, under="minecraft"),
     "homepage": Module("A tile for each website", "Homepage", asked=True),
     "speed": Module("Internet speed", "a test every night", (), (), (), ("speed",), ("speed",)),
 }
@@ -107,6 +109,8 @@ MODULES = {
 # Whether a module is on. One the settings don't mention is, unless it waits
 # to be asked for.
 def on(settings, name):
+    if name in MODULES and MODULES[name].under and not on(settings, MODULES[name].under):
+        return False
     waits = name in MODULES and MODULES[name].asked and settings.get(name) in (None, False, "")
     return bool(settings.get("modules", {}).get(name, not waits))
 

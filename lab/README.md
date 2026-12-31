@@ -144,8 +144,8 @@ OPNsense and Proxmox are always on. Turn on the rest as you need it, with **Sett
 | `devices` | [dns-sync](../dns) on a DNS container | Adding, naming and renaming devices |
 | `tailscale` | Tailscale | The access rules, their jobs and check |
 | `minecraft` | Your own Minecraft servers | Worlds on Home, the check that keeps them behind the proxy |
-| `kellex` | [Kellex Server Manager](https://github.com/Kellex01/kellex-minecraft-manager) and `minecraft` | Start and stop worlds, let players in, update Kellex |
-| `crafty` | [Crafty](https://craftycontrol.com) and `minecraft` | Versions and players of your worlds. Not needed with Kellex |
+| `kellex` | [Kellex Server Manager](https://github.com/Kellex01/kellex-minecraft-manager) and `minecraft` | Start and stop worlds, let players in, update Kellex. Pick it under Minecraft in Settings |
+| `crafty` | [Crafty](https://craftycontrol.com) and `minecraft` | Versions and players of your worlds. Instead of Kellex |
 | `homepage` | [Homepage](https://gethomepage.dev) in a container | A tile there for each website you publish |
 | `speed` | Nothing | An internet speed test every night |
 

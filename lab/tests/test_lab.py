@@ -2344,7 +2344,12 @@ class Modules(unittest.TestCase):
         )
         job, now = jobs.JOBS["set-up-page"], {
             "title": SETTINGS["title"],
-            **{k: "on" if modules.on(SETTINGS, k) else "off" for k in modules.MODULES},
+            **{
+                k: "on" if modules.on(SETTINGS, k) else "off"
+                for k, m in modules.MODULES.items()
+                if not m.under
+            },
+            "minecraft_with": "crafty",
         }
         self.assertRaisesRegex(
             jobs.Stop, "Nothing is different", job.plan, ctx, jobs.clean(job, now, ctx)
@@ -2366,6 +2371,36 @@ class Modules(unittest.TestCase):
             ("Smith Family Dashboard", False, True, SETTINGS["domain"]),
         )
         self.assertIn("lab setup", job.plan(ctx, {**now, "title": saved["title"]}).after)
+
+    def test_minecraft_works_with_one_of_them(self):
+        job = jobs.JOBS["set-up-page"]
+        names = [f.name for f in job.fields]
+        self.assertEqual(names[names.index("minecraft") + 1], "minecraft_with")
+        self.assertFalse({"kellex", "crafty"} & set(names))
+        both = {**SETTINGS, "kellex": {}, "modules": {"kellex": True, "crafty": True}}
+        v = {f.name: "on" for f in job.fields} | {"title": SETTINGS["title"]}
+
+        def turn(old, **change):
+            kept = {"config/settings.json": copy.deepcopy(old)}
+            ctx = mock.Mock(
+                settings=old,
+                code=mock.Mock(read=lambda f: kept[f], write=lambda f, d: kept.update({f: d})),
+            )
+            field = next(f for f in job.fields if f.name == "minecraft_with")
+            answers = {**v, "minecraft_with": field.default(ctx), **change}
+            plan = job.plan(ctx, jobs.clean(job, answers, ctx))
+            plan.steps[0].do()
+            new = kept["config/settings.json"]
+            return new, {k for k in ("minecraft", "kellex", "crafty") if modules.on(new, k)}, plan
+
+        one, on, plan = turn(both)
+        self.assertEqual(on, {"minecraft", "kellex"})
+        self.assertIn("Turn off: Crafty", plan.lines)
+        self.assertEqual(turn(one, minecraft_with="none")[1], {"minecraft"})
+        self.assertEqual(turn(one, minecraft_with="crafty")[1], {"minecraft", "crafty"})
+        gone, on, _ = turn(one, minecraft="off")
+        self.assertEqual(on, set())
+        self.assertFalse(modules.asks(gone, "kellex_key"))
 
     def test_crafty_and_homepage_are_only_there_when_asked_for(self):
         plain = {k: v for k, v in SETTINGS.items() if k != "crafty"}
