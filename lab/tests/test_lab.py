@@ -929,6 +929,19 @@ class Adopt(unittest.TestCase):
             text = 'a = "x"\n'  # nothing to leave out, so the message stays
             self.assertRaisesRegex(clients.ApiError, "a number", code.written, "opnsense", "")
 
+    def test_a_dns_name_is_called_after_its_host(self):
+        row = {
+            "uuid": "a" * 36,
+            "hostname": "photos",
+            "domain": "example.com",
+            "description": "NAS",
+        }
+        ctx = mock.Mock()
+        ctx.opnsense.call.return_value = {"rows": [row]}
+        found = lambda kind: list(adopt.found(ctx, "opnsense", kind, "x").values())
+        self.assertEqual(found("opnsense_unbound_host_override"), ["photos"])
+        self.assertEqual(found("opnsense_kea_dhcpv4_reservation"), ["NAS"])
+
     def test_a_port_forward_needs_a_version(self):
         row = {"uuid": "a" * 36, "descr": "Force DNS", "ipprotocol": ""}
         ctx = mock.Mock()

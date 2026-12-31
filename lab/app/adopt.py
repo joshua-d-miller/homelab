@@ -45,6 +45,7 @@ KINDS = {
             "kea/dhcpv4/searchReservation",
         ),
         ("opnsense_unbound_settings", "DNS settings", None),
+        ("opnsense_unbound_host_override", "DNS name", "unbound/settings/searchHostOverride"),
         ("opnsense_unbound_forward", "DNS forward", "unbound/settings/searchForward"),
         ("opnsense_firewall_nat", "outbound NAT rule", "firewall/source_nat/searchRule"),
         ("opnsense_firewall_nat_port_forward", "port forward", "firewall/d_nat/searchRule"),
@@ -83,7 +84,14 @@ def found(ctx, part, kind, where):
         raise ApiError(f"In OPNsense, set the version to IPv4 or IPv6 for: {', '.join(both)}")
     return {
         r["uuid"]: next(
-            (str(r[k]) for k in ("descr", "description", "subnet", "domain", "tag") if r.get(k)),
+            (
+                str(r[k])
+                for k in (
+                    *(["hostname"] if kind == "opnsense_unbound_host_override" else []),
+                    *("descr", "description", "subnet", "domain", "tag"),
+                )
+                if r.get(k)
+            ),
             "",
         )
         for r in rows
