@@ -671,7 +671,8 @@ function notAnswering(all) {
       el('a', { href: d.url, target: '_blank', rel: 'noopener' }, d.name),
       el('small', {}, [d.room, d.from.replaceAll('_', ' ')].filter(Boolean).join(', '))
     );
-  const gone = all.filter(d => d.left_over),
+  const clear = state && state.jobs.find(j => j.id === 'remove-leftovers' && !j.unavailable),
+    gone = all.filter(d => d.left_over),
     quiet = all.filter(d => !d.left_over);
   return [
     quiet.length
@@ -688,12 +689,19 @@ function notAnswering(all) {
           'gone',
           `${gone.length} left over in Home Assistant`,
           '',
-          el(
-            'p',
-            {},
-            "Whatever made these was removed or didn't load. If you don't need one, open it there and delete it."
-          ),
-          el('ul', { className: 'plain' }, gone.map(line))
+          el('p', {}, "Whatever made these was removed or didn't load. The preview shows which ones are still used."),
+          el('ul', { className: 'plain' }, gone.map(line)),
+          clear
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'quiet',
+                  onclick: () => openJob(clear, { entities: gone.flatMap(d => d.entities).join(' ') }, '', true)
+                },
+                'Remove them'
+              )
+            : null
         )
       : null
   ].filter(Boolean);
@@ -769,7 +777,7 @@ function showWorlds(p) {
       el(
         'div',
         { className: 'world' + (w.up || m.manager ? '' : ' off') },
-        el('b', {}, icon('blocks'), `${w.name} world`),
+        el('b', {}, icon('blocks'), w.name),
         el('span', { className: 'say' }, say(w)),
         el(
           'dl',
@@ -778,11 +786,27 @@ function showWorlds(p) {
             ['Join', w.join && `${w.join}, port 443`],
             ['Version', w.version],
             ['Room for', w.most ? many(w.most, 'player') : ''],
-            ['Up for', w.since && since(w.since.replace(' ', 'T') + 'Z')]
+            ['Up for', w.since && since(w.since.replace(' ', 'T') + 'Z')],
+            ['Backup', w.saved && `${since(w.saved * 1000)} ago`]
           ]
             .filter(([, v]) => v)
             .map(([k, v]) => el('div', {}, el('dt', {}, k), el('dd', {}, v)))
-        )
+        ),
+        ...(w.busy ? [] : w.jobs || []).map(({ id, label, values }) => {
+          const job = state && state.jobs.find(j => j.id === id && !j.unavailable);
+          return job
+            ? el(
+                'button',
+                {
+                  type: 'button',
+                  className: 'quiet',
+                  ariaLabel: `${label} ${w.name}`,
+                  onclick: () => openJob(job, values, '', true)
+                },
+                label
+              )
+            : '';
+        })
       )
     ),
     el(

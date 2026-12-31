@@ -542,7 +542,74 @@ def match_house(ctx, v):
         raise Stop(". ".join(trouble) or "Home Assistant already matches the code")
     return Plan(lines + trouble + notes, steps, warning=DOWN if lists or files else "")
 
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------------------- ###
+### | remove_leftovers | ###
+### -------------------- ###
+# Job: take entities out of Home Assistant's registry that nothing provides any
+# more. What came back, is still used, or belongs to an integration that has
+# trouble stays.
+def remove_leftovers(ctx, v):
+    ask = lambda: ctx.ha.ws({"type": "config/entity_registry/list"})[0]
+    states = {x["entity_id"]: x for x in ctx.ha.get("/api/states")}
+    known = {r["entity_id"]: r for r in ask()}
+    loaded = {
+        e["entry_id"]
+        for e in ctx.ha.get("/api/config/config_entries/entry")
+        if e["state"] == "loaded"
+    }
+    name = lambda e: states[e]["attributes"].get("friendly_name") or e
+    gone, stays = [], []
+    for e in dict.fromkeys(v["entities"].split()):
+        if e not in known or e not in states:
+            continue
+        if states[e]["state"] != "unavailable" or not states[e]["attributes"].get("restored"):
+            stays.append(f"{name(e)} stays: it works again")
+        elif known[e].get("config_entry_id") not in (None, *loaded):
+            stays.append(f"{name(e)} stays: what makes it has trouble, and may bring it back")
+        else:
+            gone.append(e)
+    found = (
+        ctx.ha.ws(*({"type": "search/related", "item_type": "entity", "item_id": e} for e in gone))
+        if gone
+        else []
+    )
+    for e, near in zip(list(gone), found):
+        used = [
+            x
+            for kind in ("automation", "script", "scene", "group")
+            for x in near.get(kind, [])
+            if x != e
+        ]
+        if used:
+            gone.remove(e)
+            stays.append(f"{name(e)} stays: {', '.join(sorted(used))} still uses it")
+    if not gone:
+        raise Stop(". ".join(stays) or "Nothing is left over any more")
+
+    def remove():
+        ctx.ha.ws(*({"type": "config/entity_registry/remove", "entity_id": e} for e in gone))
+        if left := {r["entity_id"] for r in ask()} & set(gone):
+            raise ApiError(f"Home Assistant still has {', '.join(sorted(left))}")
+        return f"{len(gone)} removed"
+
+    return Plan(
+        [*(f"Remove {name(e)} ({e})" for e in gone), *stays],
+        [Step("Remove them from Home Assistant", remove)],
+        warning="This can't be undone here. If a package that didn't load made them, they come "
+        "back once it loads. A card on a dashboard that shows one stays, and says it is missing.",
+    )
+
 JOBS = [
+    Job(
+        "remove-leftovers",
+        "Remove what is left over in Home Assistant",
+        "Home Assistant",
+        "Takes out what Home Assistant only remembers.",
+        remove_leftovers,
+        (Field("entities", "What", r"[a-z0-9_.]+( [a-z0-9_.]+)*"),),
+        hidden=True,
+    ),
     Job(
         "change-bridge",
         "Show or hide something in Apple Home",

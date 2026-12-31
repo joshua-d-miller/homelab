@@ -1126,6 +1126,23 @@ function planForm(plan) {
 // One plan on the roadmap.
 function planCard(p) {
   const done = p.steps.filter(s => s.done).length;
+  const tick = (s, i) =>
+    el(
+      'li',
+      {},
+      el(
+        'label',
+        {},
+        el('input', {
+          type: 'checkbox',
+          checked: s.done,
+          onchange: e =>
+            savePlan({ ...p, steps: p.steps.map((x, n) => (n === i ? { ...x, done: e.target.checked } : x)) })
+        }),
+        el('span', {}, s.text)
+      )
+    );
+  const ticks = want => p.steps.map((s, i) => (s.done === want ? tick(s, i) : null)).filter(Boolean);
   const move = el(
     'select',
     { ariaLabel: `Move ${p.title}`, onchange: e => savePlan({ ...p, status: e.target.value }) },
@@ -1136,33 +1153,14 @@ function planCard(p) {
     { className: 'plan-card' },
     el('b', {}, p.title),
     p.why ? el('p', {}, rich(p.why)) : null,
-    p.steps.length
-      ? el(
-          'ul',
-          { className: 'ticks' },
-          p.steps.map((s, i) =>
-            el(
-              'li',
-              {},
-              el(
-                'label',
-                {},
-                el('input', {
-                  type: 'checkbox',
-                  checked: s.done,
-                  onchange: e =>
-                    savePlan({ ...p, steps: p.steps.map((x, n) => (n === i ? { ...x, done: e.target.checked } : x)) })
-                }),
-                el('span', {}, s.text)
-              )
-            )
-          )
-        )
+    done < p.steps.length ? el('ul', { className: 'ticks' }, ticks(false)) : null,
+    done
+      ? fold('done-' + p.id, `${done} of ${p.steps.length} done`, '', el('ul', { className: 'ticks' }, ticks(true)))
       : null,
     el(
       'div',
       { className: 'row' },
-      p.steps.length ? el('small', {}, `${done} of ${p.steps.length} done`) : null,
+      p.steps.length && !done ? el('small', {}, many(p.steps.length, 'step')) : null,
       move,
       button('Edit', () => planForm(p), 'plain')
     )

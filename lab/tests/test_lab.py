@@ -1761,6 +1761,7 @@ class Live(unittest.TestCase):
             [(d["name"], d["left_over"]) for d in house["silent"]],
             [("Lamp plug", False), ("Loose", False), ("Old", True)],
         )
+        self.assertEqual(house["silent"][2]["entities"], ["automation.old"])
         with mock.patch.object(clients.HomeAssistant, "service") as service:
             live.lights_off(SETTINGS, {"ha_token": "x"}, ["light.a", "light.b", "lock.front"])
             service.assert_called_once_with("light/turn_off", {"entity_id": ["light.a"]})
@@ -3974,6 +3975,48 @@ views:
 ### --------- ###
 # Home Assistant as code. The answers here have the layout of a real 2026.2.
 class House(unittest.TestCase):
+    def test_removing_what_is_left_over(self):
+        ids = ["switch.fan", "switch.used", "switch.back", "switch.broken"]
+        known = {e: {"entity_id": e, "config_entry_id": None} for e in ids}
+        known["switch.broken"]["config_entry_id"] = "e9"
+
+        def ws(*commands):
+            out = []
+            for c in commands:
+                kind = c["type"].rsplit("/", 1)[1]
+                if kind == "remove" and self.works:
+                    del known[c["entity_id"]]
+                uses = {"automation": ["automation.night"]} if c.get("item_id") == ids[1] else {}
+                out.append(list(known.values()) if kind == "list" else uses)
+            return out
+
+        def get(path):
+            if path == "/api/states":
+                return [
+                    {
+                        "entity_id": e,
+                        "state": "on" if e == "switch.back" else "unavailable",
+                        "attributes": {"restored": True},
+                    }
+                    for e in ids
+                ]
+            return [{"entry_id": "e9", "state": "setup_retry"}]
+
+        self.works = False
+        ctx = mock.Mock(ha=mock.Mock(ws=ws, get=get))
+        what = {"entities": " ".join([*ids, "lock.never_there"])}
+        plan = house.remove_leftovers(ctx, what)
+        self.assertEqual(plan.lines[0], "Remove switch.fan (switch.fan)")
+        self.assertRegex(
+            " ".join(plan.lines[1:]),
+            "back stays: it works.*broken stays: what makes it.*used stays: automation.night",
+        )
+        self.assertRaisesRegex(clients.ApiError, "still has switch.fan", plan.steps[0].do)
+        self.works = True
+        self.assertEqual(plan.steps[0].do(), "1 removed")
+        self.assertEqual(set(known), set(ids[1:]))
+        self.assertRaisesRegex(jobs.Stop, "used stays", house.remove_leftovers, ctx, what)
+
     def setUp(self):
         self.auto = {"1": {"alias": "Night", "triggers": []}}
         self.filter = {"include_entities": ["light.a", "light.b"], "include_domains": []}

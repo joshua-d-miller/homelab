@@ -2,7 +2,7 @@
 
 One page to see and run a homelab, with the settings behind it kept as code.
 
-- **Home** follows your network from the internet to the house, so the first red stop is where to look. It links to every app and shows whether each one answers.
+- **Home** follows your network from the internet to the house, so the first red stop is where to look. It links to every app and shows whether each one answers. What Home Assistant only remembers is listed there too, with a button that removes what nothing uses.
 - **Jobs** make the common changes: publish a website, add an IoT device, unblock a site, update a container. Each shows what it will do, waits for you, checks the result, and stops at the first problem. Most can undo what they did.
 - **Containers** are built from code in one job, with Debian updated and Docker set up. A link opens any container's shell in Proxmox.
 - **Network** draws a map of what is plugged into what, and shows your DNS names and Wi-Fi as they are now. It lists the firewall rules in plain words, and can add, change, move and delete them. The same goes for Tailscale's access rules.

@@ -1139,6 +1139,9 @@ button.turn-off {
   font-size: 20px;
   margin: 4px 0 8px;
 }
+.world > button {
+  margin-top: 12px;
+}
 .world.off .say {
   color: var(--bad);
 }

@@ -286,6 +286,7 @@ def silent(states, name, url):
                     # remembers, because the integration no
                     # longer provides it.
                     "left_over": all(r["attributes"].get("restored") for r in rows),
+                    "entities": [r["entity_id"] for r in rows],
                     "url": (
                         f"{url}/config/devices/device/{d['id']}" if d else f"{url}/config/entities"
                     ),
