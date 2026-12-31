@@ -1183,7 +1183,8 @@ def container_choices(ctx):
 def update_container(ctx, v):
     i = v["container"]
     name = dict(container_choices(ctx))[i]
-    short = next(g["name"] for g in ctx.facts["proxmox"]["guests"] if str(g["id"]) == i)
+    guest = next(g for g in ctx.facts["proxmox"]["guests"] if str(g["id"]) == i)
+    short = guest["name"]
     pending, pair = ctx.remote.run("proxmox", f"pending {i}", timeout=600).strip(), updates.app(
         ctx, i, short
     )
@@ -1193,6 +1194,13 @@ def update_container(ctx, v):
             f"Debian's packages in {name} are up to date. The app's own version can't be read here"
             if short in updates.APPS and not pair
             else f"{name} is up to date"
+        )
+    can = ctx.proxmox.get(f"/nodes/{guest['node']}/lxc/{i}/feature?feature=snapshot")
+    if not can.get("hasFeature"):
+        raise ApiError(
+            "its disk is on storage without snapshots, so there would be no way back. In the "
+            f"Proxmox shell, run: pct shutdown {i} && pct move-volume {i} rootfs "
+            f"{ctx.settings['proxmox']['disk_storage']} ; pct start {i}"
         )
     health = ctx.settings["health"].get(i)
 
@@ -1269,7 +1277,7 @@ def update_containers(ctx, v):
         except Stop:
             continue  # up to date
         except ApiError as e:
-            notes.append(f"{name} was not checked: {e}")
+            notes.append(f"{name} is left out: {e}")
             continue
         lines += plan.lines[:-2]
         steps.append(Step(f"Update {name}", lambda name=name, plan=plan: one(name, plan)))

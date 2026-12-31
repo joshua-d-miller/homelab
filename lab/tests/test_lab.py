@@ -3572,6 +3572,10 @@ class Updates(unittest.TestCase):
                     get=lambda p: {
                         "/nodes": [{"node": "pve"}],
                         "/nodes/pve/status": {"pveversion": "pve-manager/9.2.3/abc"},
+                        **{
+                            f"/nodes/pve/lxc/{i}/feature?feature=snapshot": {"hasFeature": i != 103}
+                            for i in range(101, 105)
+                        },
                     }[p]
                 ),
             ),
@@ -3726,7 +3730,7 @@ class Updates(unittest.TestCase):
             self.assertEqual(updates.newest("omada"), "6.10.0.1")
             ctx = self.ctx({}, {"app 101 omada": "6.4.0.53\n", "status 101": "status: running"})
             ctx.facts["proxmox"]["guests"].append(
-                {"id": 101, "name": "omada", "kind": "LXC", "running": True}
+                {"id": 101, "name": "omada", "kind": "LXC", "running": True, "node": "pve"}
             )
             plan = jobs.update_container(ctx, {"container": "101"})
             self.assertEqual(
@@ -3757,7 +3761,7 @@ class Updates(unittest.TestCase):
                 "status 104": "status: running",
             },
         )
-        guest = lambda i, n: {"id": i, "name": n, "kind": "LXC", "running": True}
+        guest = lambda i, n: {"id": i, "name": n, "kind": "LXC", "running": True, "node": "pve"}
         ctx.facts["proxmox"]["guests"] = [guest(104, "dns"), guest(101, "x"), guest(102, "y")]
         ctx.settings = {**ctx.settings, "health": {}}
         plan = jobs.update_containers(ctx, {})
@@ -3768,6 +3772,13 @@ class Updates(unittest.TestCase):
         self.asked.clear()
         self.assertRaisesRegex(jobs.Stop, "101 x was put back.*not running", plan.steps[1].do)
         self.assertEqual(self.asked, ["snapshot 101", "upgrade 101", "status 101", "rollback 101"])
+        # One whose disk can't make snapshots is named, and doesn't stop the others.
+        ctx.remote.run = lambda where, command, **k: "a/x\n"
+        ctx.facts["proxmox"]["guests"] = [guest(103, "file"), guest(104, "dns")]
+        plan = jobs.update_containers(ctx, {})
+        self.assertEqual([s.label for s in plan.steps], ["Update 104 dns"])
+        self.assertRegex(plan.lines[-1], "103 file is left out: .*move-volume 103 rootfs local")
+        ctx.remote.run = lambda where, command, **k: ""
         ctx.facts["proxmox"]["guests"] = [guest(102, "y")]
         self.assertRaisesRegex(jobs.Stop, "Every container", jobs.update_containers, ctx, {})
 
