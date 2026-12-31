@@ -1,0 +1,45 @@
+/* ---------- Font ---------- */
+html, body, * {
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif !important;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- Widget value blocks ---------- */
+.service-block {
+  padding: 0.45rem 0.3rem !important;
+  min-width: 0;
+}
+.service-block > div:first-child {
+  font-size: 1rem !important;
+}
+.service-block .uppercase {
+  font-size: 0.62rem !important;
+  font-weight: 600 !important;
+  letter-spacing: 0.04em;
+  line-height: 1.15;
+  opacity: 0.75;
+  white-space: normal;
+  min-height: 2.3em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+/* ---------- Bookmarks ---------- */
+.bookmark-description {
+  display: none !important;
+}
+
+/* ---------- Background ---------- */
+html, body {
+  background:
+    radial-gradient(ellipse at 10% 0%, rgba(30, 64, 120, 0.55) 0%, transparent 55%),
+    radial-gradient(ellipse at 90% 100%, rgba(88, 40, 120, 0.45) 0%, transparent 50%),
+    #0b1220 !important;
+  background-attachment: fixed !important;
+  min-height: 100vh;
+}
+#__next, #page_wrapper, #page_container {
+  background: transparent !important;
+}

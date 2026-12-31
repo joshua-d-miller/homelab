@@ -1,0 +1,33 @@
+---
+# Example Homelab - Quick admin links
+# https://gethomepage.dev/configs/bookmarks
+
+- Admin:
+    - Chalkboard:
+        - icon: mdi-human-male-board
+          href: https://chalkboard.example.net/admin
+    - Network Map:
+        - icon: mdi-lan
+          href: https://docs.example.net/network-map.html
+    - Lab Docs:
+        - icon: mdi-book-open-page-variant
+          href: https://docs.example.net/as-built.html
+    - OPNsense:
+        - icon: opnsense.png
+          href: https://firewall.example.net
+    - Proxmox:
+        - icon: proxmox.png
+          href: https://proxmox.example.net
+    - Omada:
+        - icon: omada.png
+          href: https://omada.example.net
+    - NPM:
+        - icon: nginx-proxy-manager.png
+          href: https://proxymanager.example.net
+    - HA:
+        - icon: home-assistant.png
+          href: http://10.0.10.20:8123
+    - Crafty:
+        - icon: minecraft.png
+          href: https://crafty.example.net
+

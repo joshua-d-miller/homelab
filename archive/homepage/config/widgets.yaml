@@ -1,0 +1,24 @@
+---
+- resources:
+    cpu: true
+    memory: true
+    uptime: true
+
+- search:
+    provider: duckduckgo
+    target: _blank
+
+- openmeteo:
+    label: Home
+    latitude: 0
+    longitude: 0
+    timezone: Etc/UTC
+    units: imperial
+    cache: 5
+
+- datetime:
+    text_size: xl
+    format:
+      dateStyle: long
+      timeStyle: short
+      hourCycle: h12

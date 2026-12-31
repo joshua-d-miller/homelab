@@ -1,0 +1,27 @@
+---
+# Example Homelab - Homepage settings
+title: Example Homelab
+theme: dark
+color: slate
+headerStyle: boxed
+statusStyle: dot
+hideVersion: true
+useEqualHeights: true
+cardBlur: sm
+target: _blank
+
+layout:
+  Admin:
+    style: row
+    columns: 6
+    icon: mdi-shield-key
+  Network:
+    style: row
+    columns: 3
+    icon: mdi-router-network
+  Infrastructure:
+    icon: mdi-server
+  Smart Home:
+    icon: mdi-home-automation
+  Gaming:
+    icon: mdi-minecraft

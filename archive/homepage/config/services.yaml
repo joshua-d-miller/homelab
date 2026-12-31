@@ -1,0 +1,364 @@
+---
+# Example Homelab - Services
+# Credentials live in /opt/homepage/secrets.env as HOMEPAGE_VAR_* values.
+
+- Network:
+    - OPNsense:
+        href: https://firewall.example.net
+        description: Firewall & Router
+        icon: opnsense.png
+        siteMonitor: https://firewall.example.net
+        widget:
+          type: opnsense
+          url: https://firewall.example.net
+          username: "{{HOMEPAGE_VAR_OPN_KEY}}"
+          password: "{{HOMEPAGE_VAR_OPN_SECRET}}"
+
+    - WAN Gateway:
+        description: Modem uplink · IPv4 / IPv6
+        icon: mdi-wan-#f97316
+        widget:
+          type: customapi
+          url: https://firewall.example.net/api/routes/gateway/status
+          httpsAgent:
+            rejectUnauthorized: false
+          headers:
+            Authorization: "Basic {{HOMEPAGE_VAR_OPN_BASIC}}"
+          mappings:
+            - field:
+                items:
+                  1: status_translated
+              label: IPv4
+              format: text
+            - field:
+                items:
+                  1: delay
+              label: v4 Latency
+              format: text
+            - field:
+                items:
+                  0: status_translated
+              label: IPv6
+              format: text
+            - field:
+                items:
+                  0: delay
+              label: v6 Latency
+              format: text
+
+    - Firewall States:
+        description: Active connections per interface
+        icon: mdi-shield-check-#22c55e
+        widget:
+          type: customapi
+          url: http://127.0.0.1:3001/firewall/states
+          mappings:
+            - field: wan
+              label: WAN
+              format: number
+            - field: lan
+              label: LAN
+              format: number
+            - field: iot
+              label: IoT
+              format: number
+            - field: guest
+              label: Guest
+              format: number
+
+    - DHCP Leases:
+        description: Kea DHCP
+        icon: mdi-ip-network-#38bdf8
+        widget:
+          type: customapi
+          url: http://127.0.0.1:3001/dhcp/summary
+          mappings:
+            - field: total
+              label: Total
+              format: number
+            - field: lan
+              label: LAN
+              format: number
+            - field: iot
+              label: IoT
+              format: number
+            - field: guest
+              label: Guest
+              format: number
+
+    - Unbound DNS:
+        description: Blocklists + Quad9 over TLS
+        icon: mdi-dns-#a78bfa
+        widget:
+          type: customapi
+          url: http://127.0.0.1:3001/unbound/summary
+          refreshInterval: 300000
+          mappings:
+            - field: reported_total
+              label: Queries
+              format: number
+            - field: blocked
+              label: Blocked
+              format: number
+            - field: blocked_pct
+              label: Blocked
+              format: float
+              suffix: "%"
+            - field: threat_blocks
+              label: Threats
+              format: number
+
+    - Omada Controller:
+        href: https://omada.example.net
+        description: Wi-Fi / SDN
+        icon: omada.png
+        siteMonitor: https://omada.example.net
+        widget:
+          type: customapi
+          url: http://127.0.0.1:3001/omada/radios
+          refreshInterval: 60000
+          mappings:
+            - field: aps_online
+              label: APs online
+              format: number
+            - field: wireless
+              label: Wireless
+              format: number
+            - field: wired
+              label: Wired
+              format: number
+    - Wi-Fi Load:
+        description: Channel busy % (busiest AP)
+        icon: mdi-wifi-#38bdf8
+        widget:
+          type: customapi
+          url: http://127.0.0.1:3001/omada/radios
+          refreshInterval: 60000
+          mappings:
+            - field: util_2g
+              label: 2.4 GHz
+              format: number
+              suffix: "%"
+            - field: util_5g
+              label: 5 GHz
+              format: number
+              suffix: "%"
+            - field: util_6g
+              label: 6 GHz
+              format: number
+              suffix: "%"
+
+    - Wi-Fi Clients:
+        description: Connected devices per band
+        icon: mdi-devices-#22c55e
+        widget:
+          type: customapi
+          url: http://127.0.0.1:3001/omada/radios
+          refreshInterval: 60000
+          mappings:
+            - field: clients_2g
+              label: 2.4 GHz
+              format: number
+            - field: clients_5g
+              label: 5 GHz
+              format: number
+            - field: clients_6g
+              label: 6 GHz
+              format: number
+            - field: wired
+              label: Wired
+              format: number
+
+    - Speedtest:
+        description: Mbps · every 6 hours
+        icon: mdi-speedometer-#facc15
+        widget:
+          type: customapi
+          url: http://127.0.0.1:3001/speedtest
+          refreshInterval: 300000
+          mappings:
+            - field: download
+              label: Down
+              format: number
+            - field: upload
+              label: Up
+              format: number
+            - field: ping
+              label: Ping
+              format: float
+              suffix: " ms"
+            - field: age
+              label: Tested
+              format: text
+
+- Infrastructure:
+    - Proxmox:
+        href: https://proxmox.example.net
+        description: Hypervisor
+        icon: proxmox.png
+        siteMonitor: https://proxmox.example.net
+        widget:
+          type: proxmox
+          url: https://proxmox.example.net
+          username: "{{HOMEPAGE_VAR_PROXMOX_USER}}"
+          password: "{{HOMEPAGE_VAR_PROXMOX_TOKEN}}"
+
+    - NPM:
+        href: https://proxymanager.example.net
+        description: Reverse Proxy
+        icon: nginx-proxy-manager.png
+        siteMonitor: https://proxymanager.example.net
+        widget:
+          type: npm
+          url: https://proxymanager.example.net
+          username: "{{HOMEPAGE_VAR_NPM_USER}}"
+          password: "{{HOMEPAGE_VAR_NPM_PASS}}"
+    - Backups:
+        icon: mdi-backup-restore
+        description: Nightly · offsite to OneDrive
+        href: https://backups.example.net
+        widget:
+          type: customapi
+          url: http://127.0.0.1:3001/backups/status
+          refreshInterval: 300000
+          mappings:
+            - field: chalkboard
+              label: chalkboard
+            - field: ha
+              label: home assistant
+            - field: firewall
+              label: firewall
+            - field: offsite
+              label: offsite
+    - Tailscale:
+        icon: tailscale.png
+        href: https://login.tailscale.com/admin/machines
+        description: Remote access
+        ping: 10.0.10.12
+        widget:
+          type: customapi
+          url: http://127.0.0.1:3001/tailscale/summary
+          refreshInterval: 120000
+          mappings:
+            - field: router
+              label: Router
+            - field: routes
+              label: Routes
+            - field: devices
+              label: Online
+            - field: pending
+              label: Pending
+              format: number
+- Smart Home:
+    - Home Assistant:
+        icon: home-assistant.png
+        href: https://homeassistant.example.net   # keep whatever href you use now
+        description: Smart home brain
+        widget:
+          type: homeassistant
+          url: http://10.0.10.20:8123
+          key: "{{HOMEPAGE_VAR_HA_TOKEN}}"               # or your current token
+          custom:
+            - template: >-
+                {% set i = {'closed': '🔒', 'open': '🔓', 'opening': '↕️', 'closing': '↕️'} %}
+                {% for e in ['cover.garage_left', 'cover.garage_right'] %}{{ i.get(states(e), '⚠️') }}{% if not loop.last %}  {% endif %}{% endfor %}
+              label: garage
+            - template: >-
+                {{ states('sensor.wan_upload') | float(0) | round(0) | int }}°/{{ states('sensor.wan_download') | float(0) | round(0) | int }}°
+              label: up / down
+            - template: "{{ states | selectattr('domain','in',['fan','light','switch','cover','climate']) | selectattr('state','eq','unavailable') | map(attribute='entity_id') | reject('in', integration_entities('meross_lan')) | list | count }}"
+              label: offline
+            - template: "{{ states.update | selectattr('state','eq','on') | list | count }}"
+              label: updates
+
+    - Printer:
+        icon: mdi-printer
+        href: http://10.0.10.20:8123/config/devices/dashboard?search=epson
+        description: Epson printer
+        widget:
+          type: homeassistant
+          url: http://10.0.10.20:8123
+          key: "{{HOMEPAGE_VAR_HA_TOKEN}}"               # or your current token
+          custom:
+            - state: sensor.printer
+              label: status
+            - template: >-
+                {{ states('sensor.printer_black_ink')|int(0) }}/{{ states('sensor.printer_cyan_ink')|int(0) }}/{{ states('sensor.printer_magenta_ink')|int(0) }}/{{ states('sensor.printer_yellow_ink')|int(0) }}
+              label: ⚫🔵🟣🟡 %
+            - template: >-
+                {% set t = {'⚫': states('sensor.printer_black_ink')|int(0),
+                            '🔵': states('sensor.printer_cyan_ink')|int(0),
+                            '🟣': states('sensor.printer_magenta_ink')|int(0),
+                            '🟡': states('sensor.printer_yellow_ink')|int(0)} %}
+                {% set ns = namespace(l=[]) %}{% for k, v in t.items() if v < 20 %}{% set ns.l = ns.l + [k] %}{% endfor %}
+                {{ ns.l | join('') if ns.l else '✓' }}
+              label: refill
+    - Family Chalkboard:
+        icon: mdi-calendar-month
+        href: https://chalkboard.example.net/edit
+        description: Wall calendar
+        siteMonitor: https://chalkboard.example.net/api/today
+        widget:
+          type: customapi
+          url: http://127.0.0.1:3001/chalkboard/status
+          refreshInterval: 60000
+          mappings:
+            - field: status
+              label: status
+            - field: version
+              label: version
+            - field: uptime
+              label: running
+- Gaming:
+    - Creative Server:
+        href: https://crafty.example.net
+        description: Bedrock (Creative)
+        icon: minecraft.png
+        widget:
+          type: customapi
+          url: http://127.0.0.1:3001/minecraft/creative
+          mappings:
+            - field: status
+              label: Status
+              format: text
+            - field: players
+              label: Players
+              format: number
+            - field: mem_percent
+              label: Memory
+              format: number
+              suffix: "%"
+
+    - Survival Server:
+        href: https://crafty.example.net
+        description: Bedrock (Survival)
+        icon: minecraft.png
+        widget:
+          type: customapi
+          url: http://127.0.0.1:3001/minecraft/survival
+          mappings:
+            - field: status
+              label: Status
+              format: text
+            - field: players
+              label: Players
+              format: number
+            - field: mem_percent
+              label: Memory
+              format: number
+              suffix: "%"
+    - Minecraft Access:
+        icon: minecraft.png
+        description: Click to manage players
+        href: https://mcaccess.example.net
+        widget:
+          type: customapi
+          url: http://10.0.10.15:8190/api/summary
+          refreshInterval: 30000
+          mappings:
+            - field: waiting
+              label: Waiting
+              format: number
+            - field: allowed
+              label: Allowed
+              format: number
