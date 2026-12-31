@@ -3777,7 +3777,9 @@ class Updates(unittest.TestCase):
         ctx.facts["proxmox"]["guests"] = [guest(103, "file"), guest(104, "dns")]
         plan = jobs.update_containers(ctx, {})
         self.assertEqual([s.label for s in plan.steps], ["Update 104 dns"])
-        self.assertRegex(plan.lines[-1], "103 file is left out: .*move-volume 103 rootfs local")
+        self.assertRegex(
+            plan.lines[-1], "103 file is left out: .*may hold containers.*root disk to local"
+        )
         ctx.remote.run = lambda where, command, **k: ""
         ctx.facts["proxmox"]["guests"] = [guest(102, "y")]
         self.assertRaisesRegex(jobs.Stop, "Every container", jobs.update_containers, ctx, {})

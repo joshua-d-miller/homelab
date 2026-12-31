@@ -1198,9 +1198,10 @@ def update_container(ctx, v):
     can = ctx.proxmox.get(f"/nodes/{guest['node']}/lxc/{i}/feature?feature=snapshot")
     if not can.get("hasFeature"):
         raise ApiError(
-            "its disk is on storage without snapshots, so there would be no way back. In the "
-            f"Proxmox shell, run: pct shutdown {i} && pct move-volume {i} rootfs "
-            f"{ctx.settings['proxmox']['disk_storage']} ; pct start {i}"
+            "its disk is on storage without snapshots, so there would be no way back. In Proxmox, "
+            "make sure that storage may hold containers (Datacenter, Storage, Edit, Content), shut "
+            "this one down, and under Resources move its root disk to "
+            f"{ctx.settings['proxmox']['disk_storage']}. Then start it again"
         )
     health = ctx.settings["health"].get(i)
 
