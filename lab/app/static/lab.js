@@ -295,8 +295,15 @@ const JOB_ICONS = {
   'update-page': 'refresh-cw',
   'go-back': 'rotate-ccw'
 };
-// Rarely needed, so they are behind a fold.
-const SETUP = /^(copy|match)-|^(set-up-page|describe|go-back|phone-alerts|restore-tested|emergency-stick)$/;
+// Small areas share a heading. What compares or copies the code has its own.
+const TOGETHER = {
+  DNS: 'Websites and DNS',
+  Websites: 'Websites and DNS',
+  Updates: 'Containers and server',
+  Containers: 'Containers and server'
+};
+const areaOf = j =>
+  /^(copy|match)-/.test(j.id) ? 'Code' : j.id === 'phone-alerts' ? 'This page' : TOGETHER[j.area] || j.area;
 const jobText = (title, about) => el('span', {}, title, el('small', {}, about));
 const jobButton = j =>
   el(
@@ -325,22 +332,14 @@ const approve = () =>
 // ------------ //
 // | showJobs | //
 // ------------ //
-// The common jobs, and all of them by area.
+// The common jobs, and all of them by area. What can't be done now comes last.
 function showJobs() {
-  const areas = new Map();
-  for (const j of state.jobs.filter(x => !x.hidden)) areas.set(j.area, [...(areas.get(j.area) || []), j]);
-  const words = $('job-search').value.trim().toLowerCase(),
-    listed = [...areas.values()].flat(),
-    apart = j => j.unavailable || SETUP.test(j.id),
-    aside = (id, title, list) =>
-      list.length
-        ? fold(id, `${title} (${list.length})`, '', el('div', { className: 'job-grid' }, list.map(jobButton)))
-        : '';
-  const groups = [...areas]
-    .map(([area, list]) => [area, list.filter(j => !apart(j))])
-    .filter(([, list]) => list.length)
-    .map(([area, list]) => el('div', {}, el('h3', {}, area), list.map(jobButton)));
-  if (state.minecraft && !areas.has('Minecraft')) groups.push(el('div', {}, el('h3', {}, 'Minecraft'), approve()));
+  const areas = new Map(),
+    listed = state.jobs.filter(j => !j.hidden).sort((a, b) => !!a.unavailable - !!b.unavailable),
+    words = $('job-search').value.trim().toLowerCase();
+  for (const j of state.jobs.filter(x => !x.hidden)) areas.set(areaOf(j), []);
+  for (const j of listed) areas.get(areaOf(j)).push(jobButton(j));
+  if (state.minecraft) areas.set('Minecraft', [...(areas.get('Minecraft') || []), approve()]);
   const found = listed.filter(j => `${j.title} ${j.about} ${j.area}`.toLowerCase().includes(words));
   $('common').replaceChildren(
     ...[...COMMON, ...state.extra.common]
@@ -359,16 +358,10 @@ function showJobs() {
             : el('p', { className: 'lead' }, 'No job has those words.')
         ]
       : [
-          el('div', { className: 'job-areas' }, groups),
-          aside(
-            'jobs-setup',
-            'Set up, code and recovery',
-            listed.filter(j => !j.unavailable && SETUP.test(j.id))
-          ),
-          aside(
-            'jobs-not-now',
-            'Not possible right now',
-            listed.filter(j => j.unavailable)
+          el(
+            'div',
+            { className: 'job-areas' },
+            [...areas].map(([area, list]) => el('div', {}, el('h3', {}, area), list))
           )
         ])
   );
@@ -982,10 +975,6 @@ function showSpeed(p) {
 const known = { live: null, updates: null, plans: null };
 const can = id => state && state.jobs.find(j => j.id === id && !j.unavailable);
 const wants = r => r.latest || r.waiting; // unknown: its app does not say its version, so only Debian's packages were looked at
-const updateIcon = r =>
-  ({ opnsense: 'shield', proxmox: 'server', home_assistant: 'house' })[r.id] ||
-  (state && state.extra.pictures[r.id]) ||
-  'box';
 function showTodo() {
   const house = known.live && known.live.house.data,
     waiting = known.updates ? known.updates.rows.filter(r => wants(r) && can(r.job)) : [],
@@ -1026,7 +1015,7 @@ function showTodo() {
       .filter(r => !together || !boxes.includes(r))
       .map(r =>
         line(
-          updateIcon(r),
+          r.icon,
           `${r.name} has ${r.latest ? 'a new version' : 'updates'}`,
           r.latest ? String(r.latest) : many(r.waiting, 'package'),
           can(r.job),
@@ -1084,7 +1073,7 @@ async function showUpdates() {
     return el(
       'li',
       {},
-      el('span', {}, icon(updateIcon(r)), r.name, r.version ? ` ${r.version}` : ''),
+      el('span', {}, icon(r.icon), r.name, r.version ? ` ${r.version}` : ''),
       wants(r) && job
         ? el(
             'button',
@@ -1380,6 +1369,7 @@ function mapNode(n, nets) {
             el(
               'li',
               { className: c.net === null ? '' : `n${c.net % 4}` },
+              c.icon ? icon(c.icon) : null,
               c.name,
               c.ip ? el('small', {}, ' ' + c.ip) : null
             )

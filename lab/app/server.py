@@ -22,7 +22,7 @@
 import collections, hashlib, hmac, http.server, json, os, re, secrets, signal
 import threading, time, traceback, urllib.parse
 
-import addons, boards, editor, icon, jobs, live, modules, page, push, roadmap, updates, upgrade
+import addons, boards, editor, icon, jobs, live, logos, modules, page, push, roadmap, updates, upgrade
 from clients import ApiError
 from lab import Busy, Lab, ROOT
 
@@ -232,7 +232,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     ),
                     "extra": {
                         "icons": addons.merged("JOB_ICONS"),
-                        "pictures": addons.merged("ICONS"),
                         "common": addons.every("COMMON"),
                     },
                     "now": int(time.time()),
@@ -259,9 +258,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except (jobs.Stop, ApiError) as x:
                 return self.send(409, {"error": str(x)})
         if path == "/api/updates":
-            return self.send(
-                200, {**updates.read(self.lab.state), "running": updates.running.locked()}
-            )
+            found = updates.read(self.lab.state)
+            rows = [{**r, "icon": logos.logo(r["name"], r["id"])} for r in found["rows"]]
+            return self.send(200, {**found, "rows": rows, "running": updates.running.locked()})
         if path == "/api/guides":
             return self.send(200, (self.lab.root / "guides.json").read_bytes())
         if path.startswith("/api/previews/"):

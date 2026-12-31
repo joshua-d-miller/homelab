@@ -167,7 +167,7 @@ These go in `config/settings.json` inside the container:
 | `notify`, inside `home_assistant`: `"mobile_app_my_phone"` | Sends alerts through Home Assistant's app too. The job **Alerts through Home Assistant** sets it |
 
 - **Your notes** go in `guides.json` and `app/template/as-built.html`. Updates leave both alone.
-- **Something only you need**, such as jobs for a program of your own, goes in a folder `local/`. `app/addons.py` says what a file there can add. Its own pictures go in `local/icons.svg`. Updates never touch it.
+- **Something only you need**, such as jobs for a program of your own, goes in a folder `local/`. `app/addons.py` says what a file there can add. Its own pictures go in `local/icons.svg`. `ICONS` there picks the picture of a container, by number or name; without it, the name decides (`app/logos.py`). Updates never touch it.
 - **A new check** is a short function in `app/rules.py`.
 - **A new job** is a function in `app/jobs.py` that returns what it will do, its steps, and how to undo each one.
 

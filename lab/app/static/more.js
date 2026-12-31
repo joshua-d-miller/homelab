@@ -1370,7 +1370,7 @@ async function showGuides() {
 // CODE
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
 
-const origin = f => (f.local ? tag('Local', 'warn') : tag('Public', 'ok'));
+const origin = f => (f.local ? tag('Local') : null);
 // Comments, texts and the words of the language, so a file reads more easily.
 const colored = text =>
   [
@@ -1406,7 +1406,7 @@ async function showCode() {
     return box.replaceChildren(
       el('p', {}, el('a', { href: '#code' }, 'All files')),
       el('h2', {}, f.path),
-      el('p', { className: 'lead' }, origin(f), ' ' + f.about),
+      el('p', { className: 'lead' }, f.local ? tag('Local') : tag('Public'), ' ' + f.about),
       f.job
         ? el(
             'div',
@@ -1427,21 +1427,16 @@ async function showCode() {
       'What your home should look like. OpenTofu, and the jobs for Omada and Home Assistant, compare these files with the real thing and change only what differs.'
     ),
     el(
-      'ul',
-      { className: 'plain' },
-      el('li', {}, tag('Public', 'ok'), ' The same for everyone. Comes from GitHub, and updates replace it.'),
-      el(
-        'li',
-        {},
-        tag('Local', 'warn'),
-        " Only yours. Stays in this page's own git repository, and updates leave it alone."
-      )
+      'p',
+      { className: 'lead' },
+      tag('Local'),
+      ' files are only yours, and most can be edited here. The others come from GitHub, and updates replace them.'
     ),
     el(
       'div',
       { className: 'shelves' },
       Object.entries(c.folders)
-        .map(([k, name]) => [name, c.files.filter(x => x.folder === k)])
+        .map(([k, name]) => [name, c.files.filter(x => x.folder === k).sort((a, b) => b.local - a.local)])
         .filter(([, l]) => l.length)
         .map(([name, l]) =>
           el(
@@ -1473,7 +1468,7 @@ const SHOW = {
   guides: showGuides,
   code: showCode,
   network: async () => {
-    await Promise.all([showRules(), $('airwaves') && showWifi(), $('access') && showAccess()]);
+    await Promise.all([$('rules') && showRules(), $('airwaves') && showWifi(), $('access') && showAccess()]);
   }
 };
 // The Reserve buttons in the list of addresses.

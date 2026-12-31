@@ -1373,7 +1373,7 @@ JOBS = {
             "publish-site",
             "Publish a website",
             "Websites",
-            "DNS name, certificate, NPM and Homepage tile.",
+            "DNS name, certificate and Nginx Proxy Manager.",
             publish_site,
             (
                 Field(
@@ -1475,7 +1475,7 @@ JOBS = {
             "phone-alerts",
             "Alerts through Home Assistant",
             "Home Assistant",
-            "Sends them with its app too. For alerts from the page itself, see the end of Jobs.",
+            "Sends them with its app too. For alerts from the page itself, see Alerts at the end of this page.",
             phone_alerts,
             (
                 Field(

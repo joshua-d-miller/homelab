@@ -20,6 +20,7 @@
 import datetime, html, ipaddress, json, re, urllib.parse
 
 import containers, modules
+from logos import logo
 
 e = lambda v: html.escape(str(v if v not in (None, "") else "—"))
 yes = (
@@ -101,6 +102,18 @@ def table(head, rows):
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | picture | ###
+### ----------- ###
+# One icon or logo, from the page's own pictures or from yours.
+def picture(name):
+    folder, name = ("local", name[6:]) if name.startswith("local/") else ("static", name)
+    return (
+        f'<svg class="icon" aria-hidden="true"><use href="/{folder}/icons.svg#{e(name)}">'
+        "</use></svg>"
+    )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------- ###
 ### | mono | ###
 ### -------- ###
@@ -140,7 +153,7 @@ def guests(f, s):
             (
                 shell(g, s),
                 mono(g["id"]),
-                e(g["name"]),
+                picture(logo(g["name"], g["id"])) + e(g["name"]),
                 e(g["kind"]),
                 yes(g["running"], "running", "stopped"),
                 e(g["cores"]),
@@ -518,11 +531,7 @@ BAR = (
     """
 <header class="bar"><a class="brand" href="#home">TITLE</a>
   <nav class="tabs" aria-label="Pages">"""
-    + "".join(
-        f'<a href="#{i}"><svg class="icon" aria-hidden="true"><use '
-        f'href="/static/icons.svg#{pic}"></use></svg>{name}</a>'
-        for i, pic, name in TABS
-    )
+    + "".join(f'<a href="#{i}">{picture(pic)}{name}</a>' for i, pic, name in TABS)
     + """</nav></header>
 <noscript><p>This page needs JavaScript to show live numbers and run jobs.</p></noscript>
 """
@@ -539,12 +548,10 @@ HOME = """
     <div class="stack">
       <div class="part first" id="needs" hidden><h2>Needs you</h2><div id="todo"></div></div>
       <div class="part first"><h2>Minecraft</h2><div id="worlds" class="worlds"></div></div>
-      <div class="part"><h2>Do something</h2><div id="common"></div></div>
-      <div class="part"><h2>Apps</h2><div id="apps" class="apps"></div></div>
     </div>
     <div class="stack">
       <div class="part second"><h2>House</h2><div id="house"></div></div>
-      <div class="part"><h2>Everything else</h2>
+      <div class="part last"><h2>Everything else</h2>
         <div class="part line"><details><summary>Versions and updates<b id="updates-line"></b></summary><div id="updates"></div></details></div>
         <div class="part line"><details><summary>Backups<b id="saved-line"></b></summary><div id="saved"></div></details></div>
         <div class="part line"><details><summary>Server<b id="server-line"></b></summary><div id="server"></div></details></div>
@@ -553,6 +560,8 @@ HOME = """
         <div class="part line"><details><summary>Printer<b id="printer-line"></b></summary><div id="printer"></div></details></div>
       </div>
     </div>
+    <div class="part wide"><h2>Do something</h2><div id="common"></div></div>
+    <div class="part wide"><h2>Apps</h2><div id="apps" class="apps"></div></div>
   </div>
 </section>
 <section id="jobs" data-view="jobs"><h2>Jobs</h2><p class="lead">Every job shows what it will do before it changes anything.</p>

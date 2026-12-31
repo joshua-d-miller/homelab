@@ -44,7 +44,7 @@ from unittest import mock
 
 # noqa: E402
 import addons, adopt, house, boards, byhand, cli, clients, collect, containers, editor, firewall
-import icon, jobs
+import icon, jobs, logos
 import lab as labs, lists, live, modules, netmap, page, push, rebuild, roadmap, rules, server, source
 import speed, tailnet, updates, upgrade, watch, wifi
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
@@ -2498,6 +2498,35 @@ class Source(unittest.TestCase):
             self.assertNotIn("opnsense/secret.tfstate", got)
             self.assertIn("resource", got["opnsense/main.tf"]["text"])
             self.assertEqual([p for p, f in got.items() if not f["about"]], [])
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | Logos | ###
+### --------- ###
+# The picture of a container goes by its name.
+class Logos(unittest.TestCase):
+    def test_the_name_decides(self):
+        for name, want in (
+            ("nginxproxymanager", "nginxproxymanager"),
+            ("ha", "homeassistant"),
+            ("Home Assistant", "homeassistant"),
+            ("homekit-provisioner", "house-plug"),
+            ("dns", "signpost"),
+            ("dns-test", "signpost"),
+            ("infra", "opentofu"),
+            ("chalkboard", "calendar-days"),  # has "ha" in it, but not as a word
+            ("something", "box"),
+            (None, "box"),
+        ):
+            self.assertEqual(logos.logo(name), want, name)
+        with mock.patch.object(logos.addons, "merged", return_value={"207": "local/x"}):
+            self.assertEqual(logos.logo("dns", 207), "local/x")
+        self.assertIn('href="/local/icons.svg#x"', page.picture("local/x"))
+
+    def test_every_picture_exists(self):
+        drawn = (HERE.parent / "app/static/icons.svg").read_text()
+        for _, name in logos.LOGOS:
+            self.assertIn(f'<symbol id="{name}"', drawn)
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------- ###

@@ -151,15 +151,10 @@ label {
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 0 28px;
 }
-#job-list h3 {
-  font-family: var(--f-mono);
-  font-size: 11.5px;
-  font-weight: 500;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--muted);
+#job-list h3,
+.shelves h3 {
+  font-size: 17px;
   padding-bottom: 6px;
-  border-bottom: 1px solid var(--line);
 }
 .job {
   display: block;
@@ -187,6 +182,9 @@ label {
   font-weight: 400;
   font-size: 13px;
   color: var(--muted);
+}
+.job:disabled {
+  opacity: 0.55;
 }
 .job:hover:not(:disabled) {
   background: var(--surface-2);
@@ -470,6 +468,9 @@ body:not([data-view='network']) main > footer {
   border: 0;
 }
 #results summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 4px 0;
 }
 #results > .checks li {
@@ -602,7 +603,7 @@ body:not([data-view='network']) main > footer {
 }
 #common {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
   gap: 0 28px;
 }
 /* Home shows names only. What each does is under Jobs and in its preview. */
@@ -1016,9 +1017,16 @@ figcaption {
   border-bottom: 1px solid var(--line);
 }
 .fold summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   cursor: pointer;
   padding: 10px 0;
   font-weight: 600;
+}
+.fold[open] > summary::before,
+#results [open] > summary::before {
+  transform: rotate(45deg);
 }
 .fold.look summary {
   color: var(--warn);
@@ -1119,6 +1127,24 @@ button.turn-off {
 }
 
 /* ---- Home, in two stacks ---- */
+.wide {
+  grid-column: 1 / -1;
+}
+td .icon {
+  margin-right: 8px;
+  vertical-align: -5px;
+}
+.tree details li .icon {
+  width: 16px;
+  height: 16px;
+  margin-right: 6px;
+  vertical-align: -3px;
+}
+@media (max-width: 560px) {
+  #job-list .job:not(:disabled, .file) small {
+    display: none; /* it is in the window that opens */
+  }
+}
 .stack {
   display: flex;
   flex-direction: column;
@@ -1201,6 +1227,9 @@ button.turn-off {
   }
   .cols:not(.board) .part.second {
     order: 1;
+  }
+  .cols:not(.board) .part.last {
+    order: 3;
   }
 }
 
@@ -1749,6 +1778,8 @@ input[type='checkbox'] {
   font-size: 14px;
   cursor: pointer;
 }
+.fold summary::before,
+#results summary::before,
 .line summary::before {
   content: '';
   flex: none;

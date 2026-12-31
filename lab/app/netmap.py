@@ -19,6 +19,8 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import ipaddress
 
+from logos import logo
+
 MODES = {
     "bridge": "Bridge mode",
     "router": "Also a router (double NAT)",
@@ -109,7 +111,12 @@ def build(settings, facts, wifi, server):
         for h in (server, *others):
             host = node(h["name"], "server", "Proxmox", h.get("up", True))
             host["clients"] = [
-                {"name": g["name"] or str(g["id"]), "ip": "", "net": None}
+                {
+                    "name": g["name"] or str(g["id"]),
+                    "ip": "",
+                    "net": None,
+                    "icon": logo(g["name"], g["id"]),
+                }
                 for g in (facts["proxmox"] or {}).get("guests", [])
                 if g["running"] and (not others or g["node"] == h["name"])
             ]
