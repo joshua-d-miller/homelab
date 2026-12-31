@@ -31,7 +31,8 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 set -euo pipefail
 # So it never stops without a word.
-trap 'echo "Stopped at line $LINENO of $0" >&2' ERR
+trap 'printf "\nStopped at line %s of %s. The reason is above.\n%s\n" "$LINENO" "$0" \
+    "Nothing is lost. To go on from here, do the same again: restore, or /mnt/go" >&2' ERR
 umask 077
 # A new container has no other languages, and would complain at every step.
 export LC_ALL=C.UTF-8
