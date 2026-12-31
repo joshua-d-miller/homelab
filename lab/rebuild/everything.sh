@@ -149,14 +149,23 @@ else
     CTID="$CTID" RESTORE="$PWD/infra-backup.tgz" homelab-private/bootstrap/install.sh
     rm .infra-unfinished
 fi
-# If the power went during an earlier try, one container is half built and that job waits for an
-# answer. Everything is compared with the code further on, so the job itself can go.
-read -r id name < <(pct exec "$CTID" -- lab half-built) || true
-if [ -n "$id" ] && [ "$(pct config "$id" 2>/dev/null | sed -n 's/^hostname: //p')" = "$name" ]; then
-    step "Removing the half-built $name"
-    pct destroy "$id" --purge 1 --force 1
-fi
-pct exec "$CTID" -- lab half-built clear >/dev/null || true
+
+### ---------- ###
+### | unhalf | ###
+### ---------- ###
+# Removes what an earlier try left half built, because the power went or it could not be cleaned
+# up. That job then waits for an answer. Everything is compared with the code further on, so the
+# job itself can go.
+unhalf() {
+    while read -r id name; do
+        [ -n "$id" ] || continue
+        [ "$(pct config "$id" 2>/dev/null | sed -n 's/^hostname: //p')" = "$name" ] || continue
+        step "Removing the half-built $name"
+        pct destroy "$id" --purge 1 --force 1 </dev/null
+    done < <(pct exec "$CTID" -- lab half-built </dev/null)
+    pct exec "$CTID" -- lab half-built clear >/dev/null || true
+}
+unhalf
 
 # Syncthing first: the page reads what is too big for its own backup from there, and so does the
 # next backup.
@@ -182,6 +191,7 @@ step "Everything else, from the code"
 MATCH=(pct exec "$CTID" -- env PYTHONUNBUFFERED=1 lab job match-all)
 SAID="$(mktemp)"
 for _ in 1 2; do
+    unhalf
     OK=1
     if [ -n "${STATE_PASSPHRASE:-}" ]; then
         { yes yes || true; } | "${MATCH[@]}" 2>&1 | tee "$SAID" || OK=

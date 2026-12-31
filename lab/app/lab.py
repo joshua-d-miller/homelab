@@ -683,8 +683,8 @@ class Lab:
         self.save_run(run)
         (STATE / "building").unlink(missing_ok=True)
 
-    # The container a rebuild was making when it was cut off: number and name.
-    # With clear, whoever asks has removed it, and nothing waits for an answer.
+    # The containers that a rebuild left half done: number and name, one a line.
+    # With clear, whoever asks has removed them, and nothing waits for an answer.
     def half_built(self, clear=False):
         note = STATE / "building"
         with self.lock(wait=1800):

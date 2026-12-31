@@ -102,18 +102,21 @@ class Job:
 ### ------------ ###
 ### | together | ###
 ### ------------ ###
-# Runs the steps of a plan as one. When one fails, it puts them all back.
-# Returns the last note.
+# Runs the steps of a plan as one. When one fails, it puts them all back, and
+# says so if that fails too. Returns the last note.
 def together(steps):
     done, said = [], ""
     try:
         for step in steps:
             done.append(step)
             said = step.do() or said
-    except BaseException:
+    except BaseException as e:
         for step in reversed(done):
-            if step.undo:
-                step.undo()
+            try:
+                if step.undo:
+                    step.undo()
+            except Exception as also:
+                raise Stop(f"{e}. Cleaning up after it failed too: {also}") from e
         raise
     return said
 

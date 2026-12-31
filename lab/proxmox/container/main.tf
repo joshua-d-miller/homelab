@@ -38,6 +38,8 @@ resource "proxmox_virtual_environment_container" "this" {
 
   start_on_boot = true
 
+  timeout_delete = 600 # seconds. A big program can take minutes to stop
+
   cpu {
     cores = var.settings.cores
   }
@@ -86,6 +88,8 @@ resource "proxmox_virtual_environment_container" "this" {
   }
 
   lifecycle {
-    ignore_changes = [description] # Proxmox adds a line ending, which would look like a change every time
+    # Proxmox adds a line ending to the description, which would look like a change every time. A
+    # container that is there already keeps its old time limit.
+    ignore_changes = [description, timeout_delete]
   }
 }

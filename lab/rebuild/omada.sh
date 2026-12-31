@@ -54,7 +54,8 @@ install)
         exit 1
     }
     # An empty controller must not meet the switches.
-    tpeap stop >/dev/null
+    # On a slow computer it can still be starting, and then hang. Its data goes anyway.
+    timeout 120 tpeap stop >/dev/null || pkill -KILL -u omada || true
     rm -rf "${DATA:?}/db"
     ;;
 start)

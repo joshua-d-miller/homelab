@@ -605,6 +605,9 @@ class Containers(unittest.TestCase):
         self.assertEqual(asked[:3], ["setup-debian 104", "radio 104", "recipe 104 install"])
 
     def test_a_missing_container_is_built_for_real(self):
+        half = TMP / "state/building"  # another one could not be cleaned up
+        half.write_text("101 omada\n")
+        self.addCleanup(half.unlink, missing_ok=True)
         plan, _, asked, left, plans = self.rebuild(
             gone=True,
             code={
@@ -614,7 +617,10 @@ class Containers(unittest.TestCase):
         self.assertEqual({c["node"] for c in left.values()}, {"pve"})  # the host's name now
         self.assertEqual((left["dns"]["id"], left["dns"]["address"]), (104, self.address + "/24"))
         self.assertIn("recipe 104 start real", asked)
-        self.assertFalse((TMP / "state/building").exists())
+        self.assertEqual(half.read_text(), "101 omada\n")
+        half.unlink()
+        self.rebuild(gone=True)
+        self.assertFalse(half.exists())
         # the other one that is gone waits for its own turn, or it would come back empty
         address = containers.address("dns")
         self.assertEqual(plans[0].args[2:], ({address: "create"}, address))
@@ -1187,6 +1193,9 @@ class Adopt(unittest.TestCase):
         with mock.patch.object(rebuild, "rebuild", lambda c, v: jobs.Plan([], steps)):
             self.assertRaisesRegex(clients.ApiError, "no internet", adopt.whole, None, "dns")
         self.assertEqual(did, ["made", "removed"])
+        with self.assertRaisesRegex(jobs.Stop, "no internet. Cleaning up .* too: no internet"):
+            jobs.together([jobs.Step("Keep it", lambda: None, fail), *steps])
+        self.assertEqual(did, ["made", "removed"] * 2)  # one that can't go back keeps none of them
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------- ###
