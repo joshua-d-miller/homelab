@@ -217,14 +217,18 @@ class Code:
                 (real / ".terraform.lock.hcl").read_bytes()
             )
             made = folder / "made.tf"
-            self.tofu(
-                part,
-                "plan",
-                "-input=false",
-                "-no-color",
-                f"-generate-config-out={made}",
-                folder=folder,
-            )
+            look = ("plan", "-input=false", "-no-color")
+            try:
+                self.tofu(part, *look, f"-generate-config-out={made}", folder=folder)
+            except ApiError:
+                # It writes some empty values as "", and then refuses them. Without them it
+                # means the same, or the plan that comes after this shows the difference.
+                text = made.read_text() if made.exists() else ""
+                less = re.sub(r'(?m)^ *\w+ *= ""\n', "", text)
+                if less == text:
+                    raise
+                made.write_text(less)
+                self.tofu(part, *look, folder=folder)
             return made.read_text()
 
     def neat(self, part, text):

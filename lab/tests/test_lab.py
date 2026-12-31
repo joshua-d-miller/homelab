@@ -904,6 +904,36 @@ class Adopt(unittest.TestCase):
         with mock.patch.object(code, "tofu", return_value=mock.Mock(stdout=shown)):
             self.assertEqual(code.named("opnsense"), {"x": {"1": "a"}, "listed": {"2"}})
 
+    def test_what_opentofu_writes_and_then_refuses(self):
+        code = jobs.Code(TMP / "repo", TMP / "state", SETTINGS, {})
+        runs, text = [], 'a = {\n  ip   = "x"\n  port = ""\n}\n'
+
+        def tofu(part, *args, folder):
+            runs.append(args[-1].split("=")[0])
+            if "generate" in args[-1]:
+                (folder / "made.tf").write_text(text)
+                raise clients.ApiError("port must be a number")
+
+        lock = TMP / "repo/opnsense/.terraform.lock.hcl"
+        lock.touch()
+        self.addCleanup(lock.unlink)
+        with mock.patch.object(code, "tofu", tofu):
+            self.assertEqual(code.written("opnsense", ""), 'a = {\n  ip   = "x"\n}\n')
+            self.assertEqual(runs, ["-generate-config-out", "-no-color"])
+            text = 'a = "x"\n'  # nothing to leave out, so the message stays
+            self.assertRaisesRegex(clients.ApiError, "a number", code.written, "opnsense", "")
+
+    def test_a_port_forward_needs_a_version(self):
+        row = {"uuid": "a" * 36, "descr": "Force DNS", "ipprotocol": ""}
+        ctx = mock.Mock()
+        ctx.opnsense.call.return_value = {"rows": [row]}
+        kind, _, where = adopt.KINDS["opnsense"][-1]
+        self.assertRaisesRegex(
+            clients.ApiError, "IPv6 for: Force DNS", adopt.found, ctx, "opnsense", kind, where
+        )
+        row["ipprotocol"] = "inet"
+        self.assertEqual(adopt.found(ctx, "opnsense", kind, where), {"a" * 36: "Force DNS"})
+
     def test_containers_are_written_down_as_they_are(self):
         guests = [
             {

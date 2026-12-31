@@ -71,12 +71,18 @@ def found(ctx, part, kind, where):
         rows = ctx.proxmox.get(where)
         return {i: i for r in rows for i in [r.get("storage") if "type=" in where else r["id"]]}
     body = {"current": 1, "rowCount": 5000, "searchPhrase": ""}
+    rows = ctx.opnsense.call(where, body)["rows"]
+    # OPNsense lets a port forward leave this open. The code can't.
+    if kind == "opnsense_firewall_nat_port_forward" and (
+        both := [r.get("descr") or r["uuid"] for r in rows if r.get("ipprotocol") in ("", "inet46")]
+    ):
+        raise ApiError(f"In OPNsense, set the version to IPv4 or IPv6 for: {', '.join(both)}")
     return {
         r["uuid"]: next(
             (str(r[k]) for k in ("descr", "description", "subnet", "domain", "tag") if r.get(k)),
             "",
         )
-        for r in ctx.opnsense.call(where, body)["rows"]
+        for r in rows
         if re.fullmatch(r"[0-9a-f-]{36}", str(r.get("uuid")))  # not what OPNsense adds itself
     }
 
