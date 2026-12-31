@@ -89,7 +89,8 @@ resource "proxmox_virtual_environment_container" "this" {
 
   lifecycle {
     # Proxmox adds a line ending to the description, which would look like a change every time. A
-    # container that is there already keeps its old time limit.
-    ignore_changes = [description, timeout_delete]
+    # container that is there already keeps its old time limit. The script that hands over a radio
+    # can only be set or removed by root, so rebuilding does that.
+    ignore_changes = [description, timeout_delete, hook_script_file_id]
   }
 }
