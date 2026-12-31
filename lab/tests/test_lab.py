@@ -1738,7 +1738,7 @@ class Page(unittest.TestCase):
         may = {"/api/state", "/api/live", "/api/previews/", "/api/runs/"}
         for path in every - may | {"/api/dashboards/x", "/api/nothing"}:
             self.assertEqual(self.call("GET", path, **ok)[0], 403, path)
-        may = {"/api/login", "/api/logout", "/api/lights/off", "/api/apply"}
+        may = {"/api/login", "/api/logout", "/api/password", "/api/lights/off", "/api/apply"}
         for path in every - may | {"/api/dashboards/x", "/api/runs/x/undo"}:
             self.assertEqual(self.call("POST", path, {}, **ok)[0], 403, path)
         self.assertEqual(self.call("POST", "/api/apply", {"key": "guess"}, **ok)[0], 409)
@@ -1800,6 +1800,30 @@ class Page(unittest.TestCase):
         for name in ("lab", "Manager"):
             self.assertRaises(jobs.Stop, people.set_person, ctx, {**new, "person": name})
         self.assertRaises(jobs.Stop, people.set_person, ctx, {**new, "password": ""})
+
+    def test_someone_changes_their_own_password(self):
+        ok, page = self.person("Anna", "family")
+        self.assertIn('id="own-password"', page)
+        old, new = "Anna has a password", "something longer"
+        log_in = lambda p: self.call("POST", "/api/login", {"name": "anna", "password": p})
+        other = {"Cookie": log_in(old)[2]["Set-Cookie"].split(";")[0]}
+        change = lambda a, b, who=ok: self.call(
+            "POST", "/api/password", {"old": a, "new": b}, **who
+        )
+        self.assertIn("10 characters", change(old, "short")[1])
+        self.assertIn("not right", change("guess", new)[1])
+        self.assertEqual(log_in(old)[0], 200)
+        self.assertEqual(change(old, new)[0], 200)
+        self.assertEqual(self.call("GET", "/api/state", **ok)[0], 200)
+        self.assertEqual(self.call("GET", "/api/state", **other)[0], 401)
+        self.assertEqual((log_in(old)[0], log_in(new)[0]), (409, 200))
+        self.assertEqual(people.read(server.Handler.lab.state)["Anna"]["kind"], "family")
+        for _ in range(5):
+            change("guess", new)
+        self.assertIn("five minutes", change(new, old)[1])
+        main = self.sign_in()
+        self.assertNotIn('id="own-password"', self.call("GET", "/", **main)[1])
+        self.assertIn("lab setup", change("correct horse battery", new, main)[1])
 
     def test_wrong_guesses_for_one_name_do_not_lock_the_others(self):
         self.person("Anna", "family")

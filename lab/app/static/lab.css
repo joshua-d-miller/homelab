@@ -1941,6 +1941,8 @@ textarea.source:focus-visible {
 }
 .foot {
   display: flex;
+  flex-wrap: wrap;
+  white-space: nowrap;
   align-items: center;
   gap: 20px;
   margin-top: 56px;

@@ -24,6 +24,7 @@ import collections, hashlib, hmac, json, os, re, secrets, threading, time
 from jobkit import Plan, Step, Stop
 
 HOURS = 12
+PASSWORD = r".{10,200}"
 KINDS = {
     "family": "Family: sees that things work, lights, printer and Minecraft",
     "manager": "Manager: sees and does everything",
@@ -33,7 +34,7 @@ KINDS = {
 JOBS = {"unblock": {"how_long": "hour"}, "switch-world": {}, "stop-world": {}}
 MAY = {
     "GET": r"/|/local/icons\.svg|/api/(state|live|previews/[\w-]+|runs/[0-9a-f-]+)",
-    "POST": r"/api/(logout|lights/off|apply|jobs/[a-z-]+|runs/[0-9a-f-]+/(undo|dismiss|keep|revert))",
+    "POST": r"/api/(logout|password|lights/off|apply|jobs/[a-z-]+|runs/[0-9a-f-]+/(undo|dismiss|keep|revert))",
 }
 sessions, guard = {}, threading.Lock()
 failures = collections.defaultdict(lambda: collections.deque(maxlen=5))
@@ -146,6 +147,34 @@ def session(lab, cookie):
     return s
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | new_password | ###
+### ---------------- ###
+# Someone changes their own password. This browser stays signed in, others
+# don't.
+def new_password(lab, s, old, new):
+    if not s["name"]:
+        raise Stop("The main password is changed with 'lab setup' in this page's container")
+    new = new.strip()
+    if not re.fullmatch(PASSWORD, new):
+        raise Stop("The new password needs 10 characters or more")
+    with guard:
+        wrong = failures[s["name"]]
+        if len(wrong) == 5 and time.time() - wrong[0] < 300:
+            raise Stop("Too many wrong passwords. Wait five minutes")
+        if not hmac.compare_digest(
+            hash_password(old.strip(), s["password"].split("$")[0]), s["password"]
+        ):
+            wrong.append(time.time())
+            raise Stop("The current password is not right")
+        wrong.clear()
+        everyone = read(lab.state)
+        if everyone.get(s["name"], {}).get("password") != s["password"]:
+            raise Stop("Your login was just changed. Sign in again")
+        everyone[s["name"]]["password"] = s["password"] = hash_password(new)
+        write(lab.state, everyone)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------- ###
 ### | may | ###
 ### ------- ###
@@ -208,9 +237,10 @@ def saving(ctx, label, change):
     old = read(ctx.state)
 
     def do():
-        now = read(ctx.state)
-        change(now)
-        write(ctx.state, now)
+        with guard:
+            now = read(ctx.state)
+            change(now)
+            write(ctx.state, now)
 
     return Step(label, do, lambda: write(ctx.state, old))
 

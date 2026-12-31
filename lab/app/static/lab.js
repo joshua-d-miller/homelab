@@ -1616,6 +1616,47 @@ async function showSettings() {
 }
 
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
+// ------------------ //
+// | changePassword | //
+// ------------------ //
+// For someone with a login of their own.
+function changePassword() {
+  const box = (id, label, autocomplete) => [
+    el('label', { htmlFor: id }, label),
+    el('input', { id, name: id, type: 'password', required: true, autocomplete })
+  ];
+  const problem = el('p', { className: 'error', role: 'alert' }),
+    go = el('button', { type: 'submit' }, 'Change it'),
+    form = el(
+      'form',
+      {},
+      box('old', 'Current password', 'current-password'),
+      box('new', 'New password, 10 characters or more', 'new-password'),
+      box('again', 'The new one again', 'new-password'),
+      problem,
+      el('div', { className: 'row' }, go, closer('Cancel'))
+    );
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const v = Object.fromEntries(new FormData(form));
+    if (v.new !== v.again) return (problem.textContent = "The new passwords don't match");
+    go.disabled = true;
+    try {
+      await api('/api/password', { old: v.old, new: v.new });
+      show(
+        'Password changed',
+        el('p', {}, 'Use the new one from now on. Other devices have to sign in again.'),
+        closer()
+      );
+    } catch (x) {
+      problem.textContent = x.message;
+      go.disabled = false;
+    }
+  };
+  show('Change password', form);
+}
+
+// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
 // ----------- //
 // | openJob | //
 // ----------- //
@@ -1910,6 +1951,7 @@ if (!FAMILY) {
   $('job-search').oninput = () => state && showJobs();
   $('setup').onclick = showSettings;
 }
+if ($('own-password')) $('own-password').onclick = changePassword;
 $('logout').onclick = async () => {
   await api('/api/logout', {});
   location.reload();

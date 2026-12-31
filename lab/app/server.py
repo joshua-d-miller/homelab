@@ -185,7 +185,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(200, page.family(self.lab, s["csrf"], s["name"]), "text/html")
             return self.send(
                 200,
-                page.build((APP / "template/as-built.html").read_text(), self.lab, s["csrf"]),
+                page.build(
+                    (APP / "template/as-built.html").read_text(), self.lab, s["csrf"], s["name"]
+                ),
                 "text/html",
             )
         if not s:
@@ -304,6 +306,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             if path == "/api/logout":
                 s["until"] = 0
+                return self.send(200, {})
+            if path == "/api/password":
+                old, new = str(body.get("old", "")), str(body.get("new", ""))
+                people.new_password(self.lab, s, old, new)
                 return self.send(200, {})
             if path == "/api/check":
                 self.lab.check_later()

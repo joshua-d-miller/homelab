@@ -425,7 +425,7 @@ def history(rows):
 ### | build | ###
 ### --------- ###
 # Fills the as-built page with the tables, and with what the scripts need.
-def build(template, lab, csrf):
+def build(template, lab, csrf, name=""):
     facts, status, page = lab.facts(), lab.status(), template
     gone = modules.off(lab.settings, "show")
     for section, (source, show) in GENERATED.items():
@@ -487,7 +487,7 @@ def build(template, lab, csrf):
         BAR.replace("TITLE", e(title(lab.settings))) + '<div class="shell">',
         1,
     )
-    page = page.replace("</main>", FOOT + "</main>")
+    page = page.replace("</main>", (FOOT if name else FOOT.replace(OWN, "")) + "</main>")
     for x in gone:  # its section, its link beside the page, its tab and its part of Home
         page = re.sub(
             rf'<section id="{x}".*?</section>\s*|  <a href="#{x}">.*?</a>\n|<a href="#{x}"><svg.*?'
@@ -629,7 +629,8 @@ HOME = """
 """
 
 SETUP = '<button id="setup" type="button" class="plain">Settings</button>'
-FOOT = """<div class="foot"><select id="theme" aria-label="Colors"><option value="">Match my device</option><option value="light">Light</option><option value="dark">Dark</option></select><button id="setup" type="button" class="plain">Settings</button><button id="logout" type="button" class="plain">Sign out</button></div>
+OWN = '<button id="own-password" type="button" class="plain">Change password</button>'
+FOOT = """<div class="foot"><select id="theme" aria-label="Colors"><option value="">Match my device</option><option value="light">Light</option><option value="dark">Dark</option></select><button id="setup" type="button" class="plain">Settings</button><button id="own-password" type="button" class="plain">Change password</button><button id="logout" type="button" class="plain">Sign out</button></div>
 """
 
 # For a phone's Home Screen.

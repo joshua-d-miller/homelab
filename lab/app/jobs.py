@@ -1498,7 +1498,7 @@ JOBS = {
                 Field(
                     "password",
                     "Password",
-                    r".{10,200}",
+                    people.PASSWORD,
                     kind="password",
                     hint="10 characters or more. Leave it empty to keep the one they have",
                     optional=True,
