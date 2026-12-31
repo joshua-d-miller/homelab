@@ -19,6 +19,8 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import datetime, re, secrets
 
+import modules, rules
+
 STATUS = {"now": "Doing now", "next": "Next", "later": "Later", "idea": "Ideas", "done": "Done"}
 FILE = "roadmap.json"
 
@@ -70,6 +72,59 @@ def clean(body, old=None):
         "added": old["added"] if old else today,
         "changed": today,
     }
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | seen | ###
+### -------- ###
+# What the last look at the network says about a step: (done, note), or None
+# when its words are not something the page can see. It never guesses: without
+# facts there is no answer.
+def seen(step, facts, settings, lists):
+    guests = {g["id"]: g["name"] for g in (facts.get("proxmox") or {}).get("guests", [])}
+    if guests and (m := re.search(r"^(?:delete|remove) (?:vm|lxc|container) (\d+)$", step, re.I)):
+        name = guests.get(int(m[1]))
+        return not name, f"{name} is still there" if name else "It is gone"
+    if m := re.search(r"pct set (\d+) --hostname (\S+)$", step):
+        name = guests.get(int(m[1]))
+        return (name == m[2], f"It is called {name}") if name else None
+    if m := re.search(r'^set "(\w+)" to (true|false)\b', step, re.I):
+        on = settings.get(m[1], modules.on(settings, m[1]))
+        return on == (m[2].lower() == "true"), f"It is {str(on).lower()}"
+    used = [b for b in (facts.get("opnsense") or {}).get("blocklists", []) if b["enabled"]]
+    if m := re.search(r"\bremove (.+)$", step, re.I):
+        key = next((k for k, n in lists.items() if n.lower() == m[1].lower()), None)
+        if key and used:
+            on = any(key in b["types"] for b in used)
+            return not on, "It is still used" if on else "It is not used"
+    if facts.get("npm") and re.search(r"\b(remaining sites|old certificates)\b", step, re.I):
+        late = rules.late(facts, settings)
+        if late is None:
+            return None
+        if late or "sites" in step.lower():
+            return not late, "Left: " + ", ".join(late) if late else "Every site has moved"
+        in_use = {str(x["certificate_id"]) for x in facts["npm"]["sites"]}
+        old = [c["name"] for k, c in facts["npm"]["certificates"].items() if k not in in_use]
+        return not old, "Not used: " + ", ".join(old) if old else "Only used ones are left"
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | look | ###
+### -------- ###
+# The plans as the page shows them, with what it sees at each step. That is
+# never saved, so it is always about now.
+def look(plans, facts, settings, lists):
+    return [
+        {
+            **p,
+            "steps": [
+                {**s, "seen": {"done": found[0], "note": found[1]}} if found else s
+                for s in p["steps"]
+                for found in [seen(s["text"], facts, settings, lists)]
+            ],
+        }
+        for p in plans
+    ]
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------- ###

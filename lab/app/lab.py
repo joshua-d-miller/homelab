@@ -292,6 +292,9 @@ class Lab:
     def plans_list(self):
         return load(ROOT / roadmap.FILE, [])
 
+    def plans_view(self):
+        return roadmap.look(self.plans_list(), self.facts(), self.settings, jobs.KNOWN)
+
     def change_plan(self, body):
         with self.notes:  # not the job lock: a plan can be written down while a job runs
             plans, what = roadmap.change(self.plans_list(), body)
@@ -303,7 +306,7 @@ class Lab:
                         self.git("commit", "-q", "-m", what, "--", roadmap.FILE)
             except Busy:
                 pass  # a job is running; its commit takes this along
-        return plans
+        return self.plans_view()
 
     def measure_later(self):
         threading.Thread(target=speed.measure, args=(STATE,), daemon=True).start()

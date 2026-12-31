@@ -396,6 +396,24 @@ RESTART = (
 )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | late | ###
+### -------- ###
+# The sites that could use the wildcard certificate and don't. None when there
+# is no such certificate.
+def late(facts, s):
+    wild = wildcard(facts, s)
+    # It covers one level only, so the bare domain and deeper names keep their own.
+    covered = lambda x: all(
+        n.endswith("." + s["domain"]) and "." not in n[: -len(s["domain"]) - 1] for n in x["names"]
+    )
+    return wild and [
+        x["names"][0]
+        for x in fact(facts, "npm", "sites")
+        if x["enabled"] and str(x["certificate_id"]) != wild and covered(x)
+    ]
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------------- ###
 ### | certificates | ###
 ### ---------------- ###
@@ -433,13 +451,8 @@ def certificates(facts, s):
         raise Broken("still serving an old certificate: " + ", ".join(old) + ". " + RESTART)
     wild = wildcard(facts, s)
     # Until the first site moves over, separate certificates are how it is meant to be.
-    # It covers one level only, so the bare domain and deeper names keep their own.
-    covered = lambda x: all(
-        n.endswith("." + s["domain"]) and "." not in n[: -len(s["domain"]) - 1] for n in x["names"]
-    )
-    late = [x["names"][0] for x in sites if str(x["certificate_id"]) != wild and covered(x)]
-    if wild and wild in used and late:
-        raise Broken("not on the wildcard certificate yet: " + ", ".join(late))
+    if wild and wild in used and (left := late(facts, s)):
+        raise Broken("not on the wildcard certificate yet: " + ", ".join(left))
     return f"{len(sites)} sites, {min(days.values(), default=0)} days or more left"
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #

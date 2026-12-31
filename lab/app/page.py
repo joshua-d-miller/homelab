@@ -470,6 +470,7 @@ def build(template, lab, csrf):
         BAR.replace("TITLE", e(title(lab.settings))) + '<div class="shell">',
         1,
     )
+    page = page.replace("</main>", FOOT + "</main>")
     for x in gone:  # its section, its link beside the page, its tab and its part of Home
         page = re.sub(
             rf'<section id="{x}".*?</section>\s*|  <a href="#{x}">.*?</a>\n|<a href="#{x}"><svg.*?'
@@ -522,9 +523,7 @@ BAR = (
         f'href="/static/icons.svg#{pic}"></use></svg>{name}</a>'
         for i, pic, name in TABS
     )
-    + """</nav>
-  <select id="theme" aria-label="Colors"><option value="">Match my device</option><option value="light">Light</option><option value="dark">Dark</option></select>
-  <button id="logout" type="button" class="plain">Sign out</button></header>
+    + """</nav></header>
 <noscript><p>This page needs JavaScript to show live numbers and run jobs.</p></noscript>
 """
 )
@@ -538,31 +537,38 @@ HOME = """
   <ol id="path" class="path" aria-label="From the internet to the house"></ol>
   <div class="cols">
     <div class="stack">
-      <div class="part"><h2>Apps</h2><div id="apps" class="apps"></div></div>
+      <div class="part first" id="needs" hidden><h2>Needs you</h2><div id="todo"></div></div>
+      <div class="part first"><h2>Minecraft</h2><div id="worlds" class="worlds"></div></div>
       <div class="part"><h2>Do something</h2><div id="common"></div></div>
-      <div class="part"><h2>Minecraft</h2><div id="worlds" class="worlds"></div></div>
-      <div class="part"><h2>Wi-Fi load</h2><div id="load" class="worlds"></div></div>
-      <div class="part"><h2>Printer</h2><div id="printer"></div></div>
+      <div class="part"><h2>Apps</h2><div id="apps" class="apps"></div></div>
     </div>
     <div class="stack">
-      <div class="part first"><h2>House</h2><div id="house"></div></div>
-      <div class="part"><h2>Server</h2><div id="server"></div></div>
-      <div class="part"><h2>Versions and updates</h2><div id="updates"></div></div>
-      <div class="part"><h2>Internet speed</h2><div id="speed"></div></div>
-      <div class="part"><h2>Backups</h2><div id="saved"></div></div>
+      <div class="part second"><h2>House</h2><div id="house"></div></div>
+      <div class="part"><h2>Everything else</h2>
+        <div class="part line"><details><summary>Versions and updates<b id="updates-line"></b></summary><div id="updates"></div></details></div>
+        <div class="part line"><details><summary>Backups<b id="saved-line"></b></summary><div id="saved"></div></details></div>
+        <div class="part line"><details><summary>Server<b id="server-line"></b></summary><div id="server"></div></details></div>
+        <div class="part line"><details><summary>Wi-Fi load<b id="load-line"></b></summary><div id="load"></div></details></div>
+        <div class="part line"><details><summary>Internet speed<b id="speed-line"></b></summary><div id="speed"></div></details></div>
+        <div class="part line"><details><summary>Printer<b id="printer-line"></b></summary><div id="printer"></div></details></div>
+      </div>
     </div>
   </div>
 </section>
 <section id="jobs" data-view="jobs"><h2>Jobs</h2><p class="lead">Every job shows what it will do before it changes anything.</p>
-  <div id="alerts" class="part" aria-live="polite"></div>
+  <input id="job-search" type="search" placeholder="Search, like Wi-Fi or update" aria-label="Search the jobs">
   <div id="job-list"></div>
   <h3>Recent jobs</h3><div id="runs"></div>
+  <div id="alerts" class="part" aria-live="polite"></div>
 </section>
 <section id="dashboards" data-view="dashboards"></section>
 <section id="roadmap" data-view="roadmap"></section>
 <section id="guides" data-view="guides"></section>
 <section id="code" data-view="code"></section>
 <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
+"""
+
+FOOT = """<div class="foot"><select id="theme" aria-label="Colors"><option value="">Match my device</option><option value="light">Light</option><option value="dark">Dark</option></select><button id="logout" type="button" class="plain">Sign out</button></div>
 """
 
 # For a phone's Home Screen.

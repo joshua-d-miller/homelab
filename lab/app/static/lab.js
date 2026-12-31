@@ -98,26 +98,6 @@ const pill = s => el('span', { className: 'pill ' + (LOOK[s] || ['dim'])[0] }, (
 const checkRow = r => el('li', {}, pill(r.outcome), el('span', {}, el('b', {}, r.name), r.detail));
 
 // Each tab is a view. A link to any section opens the tab that holds it; #guides/something opens one thing in a tab.
-let arriving = false; // what loads above a section pushes it down, so go back to it until the person scrolls
-for (const move of ['wheel', 'touchmove', 'keydown', 'mousedown'])
-  addEventListener(
-    move,
-    () => {
-      arriving = false;
-    },
-    { passive: true }
-  );
-
-// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
-// ---------- //
-// | settle | //
-// ---------- //
-// Goes back to the section the address points at, after something above it
-// loaded and pushed it down.
-function settle() {
-  const target = $(location.hash.slice(1));
-  if (arriving && target && target.dataset.view === 'network') target.scrollIntoView({ behavior: 'instant' });
-}
 // Network is many sections, so nothing has that name. The others are gone when their module is off.
 const VIEWS = ['network', ...['dashboards', 'roadmap', 'guides', 'code'].filter($)];
 
@@ -138,9 +118,13 @@ function showView() {
   for (const x of document.querySelectorAll('main > [data-view], .index [data-view]'))
     x.hidden = x.dataset.view !== view;
   for (const a of document.querySelectorAll('.tabs a')) a.toggleAttribute('aria-current', a.hash === '#' + view);
-  if (target && target.dataset.view !== 'home' && target.id !== view) target.scrollIntoView();
+  // The network is a lot, so it shows one section at a time.
+  const parts = [...document.querySelectorAll('main > [data-view="network"]')],
+    part = parts.find(x => target && x.contains(target)) || parts[0];
+  if (view === 'network') for (const x of parts) x.hidden = x !== part;
+  for (const a of document.querySelectorAll('.index a')) a.toggleAttribute('aria-current', a.hash === '#' + part.id);
+  if (target && !target.dataset.view) target.scrollIntoView();
   else scrollTo(0, 0);
-  arriving = true;
 }
 
 const FIX = { code: 'match-all', certificates: 'use-wildcard' }; // checks that one job can put right
@@ -202,7 +186,8 @@ function showStatus() {
         'details',
         { className: 'notes' },
         el('summary', {}, `What was checked`),
-        el('ul', { className: 'checks' }, good.map(checkRow))
+        el('ul', { className: 'checks' }, good.map(checkRow)),
+        el('p', { id: 'version' })
       )
     );
   $('results').replaceChildren(...out);
@@ -233,7 +218,7 @@ function showStatus() {
   );
 }
 
-const COMMON = ['unblock', 'add-device', 'create-container', 'update-container', 'update-ha'];
+const COMMON = ['unblock', 'add-device', 'create-container']; // updates come up under Needs you by themselves
 const JOB_ICONS = {
   'update-ha': 'refresh-cw',
   'restore-tested': 'clipboard-check',
@@ -275,6 +260,8 @@ const JOB_ICONS = {
   'update-page': 'refresh-cw',
   'go-back': 'rotate-ccw'
 };
+// Rarely needed, so they are behind a fold.
+const SETUP = /^(copy|match)-|^(set-up-page|describe|go-back|phone-alerts|restore-tested|emergency-stick)$/;
 const jobText = (title, about) => el('span', {}, title, el('small', {}, about));
 const jobButton = j =>
   el(
@@ -307,8 +294,19 @@ const approve = () =>
 function showJobs() {
   const areas = new Map();
   for (const j of state.jobs.filter(x => !x.hidden)) areas.set(j.area, [...(areas.get(j.area) || []), j]);
-  const groups = [...areas].map(([area, list]) => el('div', {}, el('h3', {}, area), list.map(jobButton)));
+  const words = $('job-search').value.trim().toLowerCase(),
+    listed = [...areas.values()].flat(),
+    apart = j => j.unavailable || SETUP.test(j.id),
+    aside = (id, title, list) =>
+      list.length
+        ? fold(id, `${title} (${list.length})`, '', el('div', { className: 'job-grid' }, list.map(jobButton)))
+        : '';
+  const groups = [...areas]
+    .map(([area, list]) => [area, list.filter(j => !apart(j))])
+    .filter(([, list]) => list.length)
+    .map(([area, list]) => el('div', {}, el('h3', {}, area), list.map(jobButton)));
   if (state.minecraft && !areas.has('Minecraft')) groups.push(el('div', {}, el('h3', {}, 'Minecraft'), approve()));
+  const found = listed.filter(j => `${j.title} ${j.about} ${j.area}`.toLowerCase().includes(words));
   $('common').replaceChildren(
     ...[...COMMON, ...state.extra.common]
       .map(id => state.jobs.find(j => j.id === id))
@@ -318,7 +316,27 @@ function showJobs() {
     approve(),
     el('a', { className: 'more', href: '#jobs' }, 'All jobs')
   );
-  $('job-list').replaceChildren(...groups);
+  $('job-list').replaceChildren(
+    ...(words
+      ? [
+          found.length
+            ? el('div', { className: 'job-grid' }, found.map(jobButton))
+            : el('p', { className: 'lead' }, 'No job has those words.')
+        ]
+      : [
+          el('div', { className: 'job-areas' }, groups),
+          aside(
+            'jobs-setup',
+            'Set up, code and recovery',
+            listed.filter(j => !j.unavailable && SETUP.test(j.id))
+          ),
+          aside(
+            'jobs-not-now',
+            'Not possible right now',
+            listed.filter(j => j.unavailable)
+          )
+        ])
+  );
   $('runs').replaceChildren(
     ...(state.runs.length
       ? [
@@ -473,6 +491,19 @@ function trend(points, caption) {
 const opened = new Set();
 
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
+// ------- //
+// | sum | //
+// ------- //
+// What a part of Home comes down to, on the line that opens it.
+function sum(id, text, look) {
+  const line = $(id + '-line');
+  if (line) {
+    line.textContent = text;
+    line.className = look ? 'look' : '';
+  }
+}
+
+// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
 // ------------ //
 // | showPath | //
 // ------------ //
@@ -615,47 +646,35 @@ function lightsOn(all) {
     );
   const rooms = new Map();
   for (const l of all) rooms.set(l.room || 'No room', [...(rooms.get(l.room || 'No room') || []), l]);
-  const out = [
-    el('ul', { className: 'facts' }, row('Lights on', all.length ? String(all.length) : 'None', '', 'lightbulb'))
-  ];
-  if (all.length)
-    out.push(
-      el(
-        'ul',
-        { className: 'lights' },
-        all.slice(0, 5).map(l => line(l, [l.room, `on for ${since(l.since)}`].filter(Boolean).join(', ')))
-      )
-    );
-  if (all.length > 5)
-    out.push(
-      fold(
-        'lights',
-        `All ${all.length} lights, by room`,
-        '',
-        [...rooms]
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([name, list]) =>
+  if (!all.length) return [el('ul', { className: 'facts' }, row('Lights on', 'None', '', 'lightbulb'))];
+  return [
+    fold(
+      'lights',
+      `${many(all.length, 'light')} on`,
+      '',
+      [...rooms]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([name, list]) =>
+          el(
+            'div',
+            { className: 'room' },
             el(
-              'div',
-              { className: 'room' },
-              el(
-                'h4',
-                {},
-                name,
-                list.length > 1
-                  ? offButton(list, `Turn off all ${list.length}`, `Turn off all ${list.length} in ${name}`)
-                  : null
-              ),
-              el(
-                'ul',
-                { className: 'lights' },
-                list.map(l => line(l, `on for ${since(l.since)}`))
-              )
+              'h4',
+              {},
+              name,
+              list.length > 1
+                ? offButton(list, `Turn off all ${list.length}`, `Turn off all ${list.length} in ${name}`)
+                : null
+            ),
+            el(
+              'ul',
+              { className: 'lights' },
+              list.map(l => line(l, `on for ${since(l.since)}`))
             )
           )
-      )
-    );
-  return out;
+        )
+    )
+  ];
 }
 
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
@@ -671,7 +690,7 @@ function notAnswering(all) {
       el('a', { href: d.url, target: '_blank', rel: 'noopener' }, d.name),
       el('small', {}, [d.room, d.from.replaceAll('_', ' ')].filter(Boolean).join(', '))
     );
-  const clear = state && state.jobs.find(j => j.id === 'remove-leftovers' && !j.unavailable),
+  const clear = can('remove-leftovers'),
     gone = all.filter(d => d.left_over),
     quiet = all.filter(d => !d.left_over);
   return [
@@ -742,7 +761,7 @@ function showHouse(p) {
         row('TVs on', h.tvs.length ? h.tvs.join(', ') : 'None', '', 'tv')
       )
     );
-  if (h) out.push(...lightsOn(h.lights), ...notAnswering(h.silent));
+  if (h) out.push(...lightsOn(h.lights));
   $('house').replaceChildren(...out);
 }
 
@@ -784,8 +803,8 @@ function showWorlds(p) {
           {},
           [
             ['Join', w.join && `${w.join}, port 443`],
+            ['Players', w.most && w.up ? `${w.players} of ${w.most}` : ''],
             ['Version', w.version],
-            ['Room for', w.most ? many(w.most, 'player') : ''],
             ['Up for', w.since && since(w.since.replace(' ', 'T') + 'Z')],
             ['Backup', w.saved && `${since(w.saved * 1000)} ago`]
           ]
@@ -826,8 +845,12 @@ function showWorlds(p) {
 // How busy each access point is.
 function showLoad(p) {
   const w = p.wifi.data;
-  if (!w) return $('load').replaceChildren(down(p.wifi, 'Omada'));
+  if (!w) return (sum('load', 'No answer', true), $('load').replaceChildren(down(p.wifi, 'Omada')));
   const busy = n => (n >= 75 ? 'very busy' : n >= 50 ? 'busy' : 'quiet');
+  const most = w.load
+    .flatMap(a => a.radios.map(r => ({ ...r, name: a.name })))
+    .reduce((a, b) => (b.busy > a.busy ? b : a), { busy: 0 });
+  sum('load', most.name ? `${said(busy(most.busy))}, at most ${most.busy}%` : '', most.busy >= 75);
   $('load').replaceChildren(
     ...w.load.map(a =>
       el(
@@ -862,10 +885,15 @@ function showLoad(p) {
 // The last speed test and the ones before it.
 function showSpeed(p) {
   const d = p.speed.data;
-  if (!d) return $('speed').replaceChildren(down(p.speed, 'Speed test'));
+  if (!d) return (sum('speed', 'No answer', true), $('speed').replaceChildren(down(p.speed, 'Speed test')));
   const good = d.rows.filter(r => !r.error),
     last = d.rows[d.rows.length - 1],
     top = good[good.length - 1];
+  sum(
+    'speed',
+    last && last.error ? 'Last test failed' : top ? `${top.down} down, ${top.up} up` : 'Not tested yet',
+    last && last.error
+  );
   const go = el(
     'button',
     {
@@ -911,6 +939,86 @@ function showSpeed(p) {
 }
 
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
+// ------------ //
+// | showTodo | //
+// ------------ //
+// What needs the person, from everything the page knows. The checks that fail
+// are above it.
+const known = { live: null, updates: null, plans: null };
+const can = id => state && state.jobs.find(j => j.id === id && !j.unavailable);
+const wants = r => r.latest || r.waiting; // unknown: its app does not say its version, so only Debian's packages were looked at
+const updateIcon = r =>
+  ({ opnsense: 'shield', proxmox: 'server', home_assistant: 'house' })[r.id] ||
+  (state && state.extra.pictures[r.id]) ||
+  'box';
+function showTodo() {
+  const house = known.live && known.live.house.data,
+    waiting = known.updates ? known.updates.rows.filter(r => wants(r) && can(r.job)) : [],
+    boxes = waiting.filter(r => r.job === 'update-container'),
+    together = boxes.length > 1 && can('update-containers');
+  const line = (picture, name, note, job, values, text = 'Update') =>
+    el(
+      'li',
+      {},
+      el('span', {}, icon(picture), name),
+      job
+        ? el(
+            'button',
+            {
+              type: 'button',
+              className: 'quiet turn-off',
+              ariaLabel: `${text}: ${name}`,
+              onclick: () => openJob(job, values, '', true)
+            },
+            text
+          )
+        : null,
+      note ? el('small', {}, note) : null
+    );
+  const plan = (known.plans || []).find(p => p.status === 'now' && p.steps.some(s => !ticked(s)));
+  const rows = [
+    together
+      ? line(
+          'refresh-cw',
+          `${boxes.length} containers have updates`,
+          boxes.map(r => r.name).join(', '),
+          together,
+          {},
+          'Update all'
+        )
+      : null,
+    ...waiting
+      .filter(r => !together || !boxes.includes(r))
+      .map(r =>
+        line(
+          updateIcon(r),
+          `${r.name} has ${r.latest ? 'a new version' : 'updates'}`,
+          r.latest ? String(r.latest) : many(r.waiting, 'package'),
+          can(r.job),
+          r.values
+        )
+      ),
+    ...(house ? house.printers.flatMap(x => x.ink) : [])
+      .filter(i => i.level <= 10)
+      .map(i => line('droplet', `${i.name} is at ${i.level}%`)),
+    plan
+      ? el(
+          'li',
+          {},
+          el('span', {}, icon('map'), plan.steps.find(s => !ticked(s)).text),
+          el('a', { href: '#roadmap' }, 'Roadmap'),
+          el('small', {}, `Next step of "${plan.title}"`)
+        )
+      : null
+  ].filter(Boolean);
+  const folds = house ? notAnswering(house.silent) : [];
+  $('needs').hidden = !rows.length && !folds.length;
+  $('todo').replaceChildren(rows.length ? el('ul', { className: 'facts' }, rows) : '', ...folds);
+}
+// A step is done when it was ticked, or when the page sees that it is.
+const ticked = s => s.done || !!(s.seen && s.seen.done);
+
+// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
 // --------------- //
 // | showUpdates | //
 // --------------- //
@@ -927,10 +1035,8 @@ async function showUpdates() {
   if (state) u.rows = u.rows.filter(r => !r.job || state.jobs.some(j => j.id === r.job)); // not for a module that is off
   for (const r of u.rows)
     for (const x of document.querySelectorAll(`[data-version="${r.id}"]`)) if (r.version) x.textContent = r.version;
-  const pictures = { opnsense: 'shield', proxmox: 'server', home_assistant: 'house' },
-    wants = r => r.latest || r.waiting; // unknown: its app does not say its version, so only Debian's packages were looked at
   const line = r => {
-    const job = state && state.jobs.find(j => j.id === r.job && !j.unavailable);
+    const job = can(r.job);
     const what =
       r.error ||
       [
@@ -943,13 +1049,7 @@ async function showUpdates() {
     return el(
       'li',
       {},
-      el(
-        'span',
-        {},
-        icon(pictures[r.id] || (state && state.extra.pictures[r.id]) || 'box'),
-        r.name,
-        r.version ? ` ${r.version}` : ''
-      ),
+      el('span', {}, icon(updateIcon(r)), r.name, r.version ? ` ${r.version}` : ''),
       wants(r) && job
         ? el(
             'button',
@@ -965,6 +1065,10 @@ async function showUpdates() {
       what ? el('small', { className: r.error ? 'error' : '' }, what) : null
     );
   };
+  known.updates = u;
+  showTodo();
+  const waiting = u.rows.filter(wants).length;
+  sum('updates', waiting ? `${waiting} waiting` : u.at ? 'Up to date' : 'Not looked up');
   const some = u.rows.filter(r => wants(r) || r.error || r.unknown),
     rest = u.rows.filter(r => !some.includes(r));
   const go = el(
@@ -986,7 +1090,7 @@ async function showUpdates() {
     },
     u.running ? 'Looking…' : 'Look now'
   );
-  const all = state && state.jobs.find(j => j.id === 'update-containers' && !j.unavailable),
+  const all = can('update-containers'),
     several = u.rows.filter(r => wants(r) && r.job === 'update-container').length > 1;
   $('updates').replaceChildren(
     ...[
@@ -1039,11 +1143,13 @@ async function showPage(ask) {
     again.textContent = 'Looking…';
     showPage({});
   };
+  // The usual answer is of no interest, so it is with the checks.
+  if ($('version')) $('version').replaceChildren(...(v.error || v.latest ? [] : ['This page is up to date. ', again]));
   $('this-page').replaceChildren(
     v.error
       ? el('p', { className: 'error' }, `Could not look for a new version of this page: ${v.error} `, again)
       : !v.latest
-        ? el('p', {}, 'This page is up to date. ', again)
+        ? ''
         : el(
             'div',
             { className: 'callout' },
@@ -1082,7 +1188,9 @@ async function restart() {
 // one for each that needs a look. The rest is behind a fold.
 function showSaved(p) {
   const rows = p.backups.data;
-  if (!rows) return $('saved').replaceChildren(down(p.backups, 'Backups'));
+  if (!rows) return (sum('saved', 'No answer', true), $('saved').replaceChildren(down(p.backups, 'Backups')));
+  const old = rows.filter(b => !b.ok).length;
+  sum('saved', old ? `${many(old, 'needs', 'need')} a look` : 'All recent', old);
   const line = b =>
     el(
       'li',
@@ -1119,7 +1227,19 @@ const INKS = [
 const inkColor = name => (INKS.find(([, words]) => words.test(name.replace(/ ink.*$/i, '').trim())) || [''])[0];
 
 function showPrinter(p) {
-  const h = p.house.data;
+  const h = p.house.data,
+    low = h ? h.printers.flatMap(x => x.ink).filter(i => i.level <= 10) : [];
+  sum(
+    'printer',
+    !h
+      ? 'No answer'
+      : !h.printers.length
+        ? 'Not added'
+        : low.length
+          ? low.map(i => i.name).join(', ') + ' low'
+          : 'Ink is fine',
+    !h || low.length
+  );
   $('printer').replaceChildren(
     ...(!h
       ? [down(p.house, 'Home Assistant')]
@@ -1158,7 +1278,11 @@ function showPrinter(p) {
 // Memory, disks and processor of the Proxmox host.
 function showServer(p) {
   const s = p.server.data;
-  if (!s) return $('server').replaceChildren(down(p.server, 'Proxmox'));
+  if (!s) return (sum('server', 'No answer', true), $('server').replaceChildren(down(p.server, 'Proxmox')));
+  const full = [s.memory, ...s.disks, ...s.others.filter(h => h.up).flatMap(h => [h.memory, ...h.disks])].some(
+    x => x.used / x.of >= 0.9
+  );
+  sum('server', `Memory ${Math.round((100 * s.memory.used) / s.memory.of)}%`, full || s.others.some(h => !h.up));
   const numbers = h =>
     el(
       'ul',
@@ -1338,7 +1462,8 @@ async function showLive() {
     printer: showPrinter
   };
   for (const id of Object.keys(parts).filter($)) parts[id](p); // a module that is off has no place on the page
-  settle();
+  known.live = p;
+  showTodo();
 }
 
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
@@ -1648,6 +1773,7 @@ $('theme').onchange = () => {
   if ($('theme').value) document.documentElement.dataset.theme = $('theme').value;
   else delete document.documentElement.dataset.theme;
 };
+$('job-search').oninput = () => state && showJobs();
 $('logout').onclick = async () => {
   await api('/api/logout', {});
   location.reload();
@@ -1662,6 +1788,14 @@ const ready = refresh()
     showLive();
     showPage();
     showAlerts();
+    if ($('roadmap'))
+      api('/api/plans').then(
+        plans => {
+          known.plans = plans;
+          showTodo();
+        },
+        () => {} // the Roadmap tab says what is wrong
+      );
     return showUpdates();
   })
   .then(busy => busy && waitUpdates());

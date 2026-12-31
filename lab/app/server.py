@@ -247,7 +247,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "/api/firewall": self.lab.firewall_view,
             "/api/tailscale": self.lab.tailscale_view,
             "/api/wifi": self.lab.wifi_view,
-            "/api/plans": self.lab.plans_list,
+            "/api/plans": self.lab.plans_view,
             "/api/page": lambda: upgrade.news(self.lab.context()),
             "/api/code": lambda: source.files(self.lab.root),
         }

@@ -2,14 +2,14 @@
 
 One page to see and run a homelab, with the settings behind it kept as code.
 
-- **Home** follows your network from the internet to the house, so the first red stop is where to look. It links to every app and shows whether each one answers. What Home Assistant only remembers is listed there too, with a button that removes what nothing uses.
+- **Home** follows your network from the internet to the house, so the first red stop is where to look. It links to every app and shows whether each one answers. Under **Needs you** are the updates, low ink, silent devices and your next step, each with its button. What is fine takes one line that opens.
 - **Jobs** make the common changes: publish a website, add an IoT device, unblock a site, update a container. Each shows what it will do, waits for you, checks the result, and stops at the first problem. Most can undo what they did.
 - **Containers** are built from code in one job, with Debian updated and Docker set up. A link opens any container's shell in Proxmox.
 - **Network** draws a map of what is plugged into what, and shows your DNS names and Wi-Fi as they are now. It lists the firewall rules in plain words, and can add, change, move and delete them. The same goes for Tailscale's access rules.
 - **Dashboards** edits Home Assistant dashboards card by card or as YAML, suggests what is missing, and publishes when you are ready.
-- **Roadmap** holds your plans, and **Guides** your own how-to steps.
+- **Roadmap** holds your plans, and **Guides** your own how-to steps. A step ticks itself when the page sees it is done, if it is written like `Delete VM 203`, `Remove OISD Big`, `Move the remaining sites`, `Delete the old certificates` or `Set "homepage" to false`.
 - **Every night** it checks that nothing important changed, such as "Guest is isolated" or "Nothing is open to the internet", and can alert your phone.
-- **Every ten minutes** it looks for old backups, full or failing disks, stopped servers, websites that don't answer and access points that are down. A problem that is still there the next time goes to your phone too. Turn that on at the top of **Jobs**, on each device that should hear about it. On an iPhone or iPad, first add the page to the Home Screen and open it from there. Alerts travel through Apple, Google, Mozilla or Microsoft, encrypted, so they arrive anywhere. Nothing can arrive while your internet or the page itself is down.
+- **Every ten minutes** it looks for old backups, full or failing disks, stopped servers, websites that don't answer and access points that are down. A problem that is still there the next time goes to your phone too. Turn that on at the end of **Jobs**, on each device that should hear about it. On an iPhone or iPad, first add the page to the Home Screen and open it from there. Alerts travel through Apple, Google, Mozilla or Microsoft, encrypted, so they arrive anywhere. Nothing can arrive while your internet or the page itself is down.
 
 It is also a small, real example of infrastructure as code. See [Learn from it](#learn-from-it).
 

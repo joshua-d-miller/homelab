@@ -1089,7 +1089,13 @@ function planForm(plan) {
     { className: 'fields' },
     el('div', {}, el('label', { htmlFor: 'plan-title' }, 'Plan'), title),
     el('div', {}, el('label', { htmlFor: 'plan-why' }, 'Notes (optional)'), why),
-    el('div', {}, el('label', { htmlFor: 'plan-steps' }, 'Steps, one per line (optional)'), list),
+    el(
+      'div',
+      {},
+      el('label', { htmlFor: 'plan-steps' }, 'Steps, one per line (optional)'),
+      list,
+      el('small', {}, 'A step like "Delete VM 203" ticks itself once the page sees it.')
+    ),
     el('div', {}, el('label', { htmlFor: 'plan-where' }, 'When'), where),
     problem,
     el(
@@ -1125,7 +1131,7 @@ function planForm(plan) {
 // ------------ //
 // One plan on the roadmap.
 function planCard(p) {
-  const done = p.steps.filter(s => s.done).length;
+  const done = p.steps.filter(ticked).length;
   const tick = (s, i) =>
     el(
       'li',
@@ -1135,35 +1141,29 @@ function planCard(p) {
         {},
         el('input', {
           type: 'checkbox',
-          checked: s.done,
+          checked: ticked(s),
+          disabled: !s.done && ticked(s), // the page sees it, so there is nothing to take back
           onchange: e =>
             savePlan({ ...p, steps: p.steps.map((x, n) => (n === i ? { ...x, done: e.target.checked } : x)) })
         }),
-        el('span', {}, s.text)
+        el('span', {}, s.text, s.seen && s.seen.note && !s.done ? el('small', {}, s.seen.note) : null)
       )
     );
-  const ticks = want => p.steps.map((s, i) => (s.done === want ? tick(s, i) : null)).filter(Boolean);
-  const move = el(
-    'select',
-    { ariaLabel: `Move ${p.title}`, onchange: e => savePlan({ ...p, status: e.target.value }) },
-    PLACES.map(([v, t]) => el('option', { value: v, selected: v === p.status }, t))
-  );
+  const ticks = want => p.steps.map((s, i) => (ticked(s) === want ? tick(s, i) : null)).filter(Boolean);
   return el(
     'article',
     { className: 'plan-card' },
-    el('b', {}, p.title),
+    el(
+      'div',
+      { className: 'row head' },
+      el('b', {}, p.title),
+      button('Edit', () => planForm(p), 'plain')
+    ),
     p.why ? el('p', {}, rich(p.why)) : null,
     done < p.steps.length ? el('ul', { className: 'ticks' }, ticks(false)) : null,
     done
       ? fold('done-' + p.id, `${done} of ${p.steps.length} done`, '', el('ul', { className: 'ticks' }, ticks(true)))
-      : null,
-    el(
-      'div',
-      { className: 'row' },
-      p.steps.length && !done ? el('small', {}, many(p.steps.length, 'step')) : null,
-      move,
-      button('Edit', () => planForm(p), 'plain')
-    )
+      : null
   );
 }
 
@@ -1179,6 +1179,7 @@ async function showPlans(given) {
   } catch (x) {
     return $('roadmap').replaceChildren(el('h2', {}, 'Roadmap'), el('p', { className: 'down' }, x.message));
   }
+  known.plans = plans;
   const group = ([status, name]) => {
     const list = plans.filter(p => p.status === status);
     return list.length ? [name, status, el('div', { className: 'plans' }, list.map(planCard)), list.length] : null;
@@ -1194,8 +1195,8 @@ async function showPlans(given) {
       ? PLACES.map(group)
           .filter(Boolean)
           .map(([name, status, cards, n]) =>
-            status === 'done'
-              ? fold('plans-done', `Done (${n})`, '', cards)
+            !['now', 'next'].includes(status)
+              ? fold('plans-' + status, `${name} (${n})`, '', cards)
               : el('div', { className: 'part' }, el('h3', {}, name), cards)
           )
       : [el('p', { className: 'lead' }, 'No plans yet. Add the first one.')])
@@ -1464,7 +1465,6 @@ const SHOW = {
   code: showCode,
   network: async () => {
     await Promise.all([showRules(), $('airwaves') && showWifi(), $('access') && showAccess()]);
-    settle();
   }
 };
 // The Reserve buttons in the list of addresses.

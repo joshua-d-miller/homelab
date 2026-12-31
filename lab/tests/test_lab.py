@@ -4209,6 +4209,44 @@ class Written(unittest.TestCase):
         for p in json.loads((HERE.parent / "roadmap.json").read_text()):
             roadmap.clean(p, p)
 
+    def test_steps_the_page_can_see(self):
+        f = good()
+        f["proxmox"]["guests"] = [{"id": 104, "name": "dns"}, {"id": 206, "name": "calendar"}]
+        cert = lambda n, *d: {"name": n, "domains": d, "expires": "2099-01-01"}
+        site = lambda n, c: {"names": [n], "certificate_id": c, "enabled": True}
+        f["npm"] = {
+            "certificates": {"1": cert("One", "a.example.net"), "2": cert("All", "*.example.net")},
+            "sites": [site("a.example.net", 1), site("b.example.net", 2)],
+        }
+        f["opnsense"]["blocklists"] = [{"enabled": True, "types": ["sb"], "urls": []}]
+        s = {**SETTINGS, "homepage": False}
+        see = lambda step: roadmap.seen(step, f, s, jobs.KNOWN)
+        for step, want in {
+            "Delete VM 203": (True, "It is gone"),
+            "Delete LXC 104": (False, "dns is still there"),
+            "Rename the container: pct set 206 --hostname calendar": (
+                True,
+                "It is called calendar",
+            ),
+            'Set "homepage" to false in settings.json': (True, "It is false"),
+            "Remove Steven Black": (False, "It is still used"),
+            "Wait a few days, then remove OISD Big": (True, "It is not used"),
+            "Move the remaining sites, the proxy itself last": (False, "Left: a.example.net"),
+            "Delete the old certificates": (False, "Left: a.example.net"),
+            "Delete VM 203 and its website": None,
+            "Remove the old TVs": None,
+        }.items():
+            self.assertEqual(see(step), want, step)
+        f["npm"]["sites"][0]["certificate_id"] = 2
+        self.assertEqual(see("Delete the old certificates"), (False, "Not used: One"))
+        del f["npm"]["certificates"]["1"]
+        self.assertTrue(see("Delete the old certificates")[0])
+        f = {}  # nothing was read, so nothing is claimed
+        for step in ("Delete VM 203", "Remove OISD Big", "Delete the old certificates"):
+            self.assertIsNone(see(step))
+        plan = {"id": "a", "steps": [{"text": "Buy it", "done": False}]}
+        self.assertEqual(roadmap.look([plan], f, s, jobs.KNOWN), [plan])
+
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###
 ### | Numbers | ###

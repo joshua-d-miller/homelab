@@ -1475,7 +1475,7 @@ JOBS = {
             "phone-alerts",
             "Alerts through Home Assistant",
             "Home Assistant",
-            "Sends them with its app too. For alerts from the page itself, see the top of Jobs.",
+            "Sends them with its app too. For alerts from the page itself, see the end of Jobs.",
             phone_alerts,
             (
                 Field(
