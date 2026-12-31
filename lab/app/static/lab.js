@@ -1505,6 +1505,23 @@ const closer = (text = 'Close') =>
 
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
 // ----------- //
+// | workOut | //
+// ----------- //
+// Asks what a job would do. Nothing when something else was opened meanwhile.
+async function workOut(job, filled, mine) {
+  const { preview } = await api('/api/jobs/' + job.id, filled);
+  let p;
+  do {
+    await pause(700);
+    if (mine !== watching) return null;
+    p = await api('/api/previews/' + preview);
+  } while (p.state === 'working');
+  if (p.state === 'error') throw new Error(p.error);
+  return p;
+}
+
+// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
+// ----------- //
 // | openJob | //
 // ----------- //
 // The form of a job. With now, nothing has to be filled in, and it goes
@@ -1548,17 +1565,12 @@ function openJob(job, values = {}, error = '', now = false) {
               });
     if (f.kind === 'switch') return el('label', { className: 'switch' }, input, f.label);
     if (f.kind === 'hidden') return input;
-    if (f.kind === 'textarea') input.setSelectionRange(0, 0);
     if (f.kind !== 'select') input.setAttribute('autocapitalize', 'off');
     if (f.hint) input.setAttribute('aria-describedby', id + '-hint');
     return el(
       'div',
       {},
-      el(
-        'label',
-        { htmlFor: id },
-        ((f.kind === 'textarea' && values.file) || f.label) + (f.optional ? ' (optional)' : '')
-      ),
+      el('label', { htmlFor: id }, f.label + (f.optional ? ' (optional)' : '')),
       input,
       f.hint ? el('span', { className: 'hint', id: id + '-hint' }, f.hint) : null
     );
@@ -1590,15 +1602,8 @@ function openJob(job, values = {}, error = '', now = false) {
     go.disabled = true;
     go.textContent = 'Working it out…';
     try {
-      const { preview } = await api('/api/jobs/' + job.id, filled);
-      let p;
-      do {
-        await pause(700);
-        if (mine !== watching) return;
-        p = await api('/api/previews/' + preview);
-      } while (p.state === 'working');
-      if (p.state === 'error') throw new Error(p.error);
-      showPreview(job, p, filled);
+      const p = await workOut(job, filled, mine);
+      if (p) showPreview(job, p, () => openJob(job, filled));
     } catch (x) {
       if (mine === watching) openJob(job, filled, x.message);
     }
@@ -1612,7 +1617,7 @@ function openJob(job, values = {}, error = '', now = false) {
 // | showPreview | //
 // --------------- //
 // What a job is about to do. Nothing has changed yet.
-function showPreview(job, p, values) {
+function showPreview(job, p, back) {
   const apply = el('button', { type: 'button' }, 'Apply');
   const problem = el('p', { className: 'error', role: 'alert' });
   apply.onclick = async () => {
@@ -1659,7 +1664,7 @@ function showPreview(job, p, values) {
       'div',
       { className: 'row' },
       apply,
-      el('button', { type: 'button', className: 'quiet', onclick: () => openJob(job, values) }, 'Back'),
+      el('button', { type: 'button', className: 'quiet', onclick: back }, 'Back'),
       closer('Cancel')
     )
   );

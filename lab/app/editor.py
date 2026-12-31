@@ -24,8 +24,9 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import hashlib, json, re, yaml
 
-import byhand, firewall, house, lists, source, wifi
+import byhand, firewall, house, lists, source, tailnet, wifi
 from adopt import KINDS, SYSTEMS
+from clients import ApiError
 from jobkit import Field, Job, Plan, Step, Stop
 
 LISTS = ("sites", "reservations", "blocklists", "allowed", "rules", "lists")
@@ -73,7 +74,10 @@ def files(root):
 ### --------- ###
 # Stops when OpenTofu code is more than settings of the kinds the page knows.
 def plain(part, text):
-    bad = lambda why: Stop(f"This file may only hold plain settings: {why}. Nothing was changed")
+    def bad(why, at=None):
+        line = "" if at is None else f"Line {bare.count(chr(10), 0, at) + 1}: "
+        return Stop(f"{line}This file may only hold plain settings: {why}")
+
     bare = re.sub(
         r'"((?:[^"\\\n]|\\.)*)"|#.*|//.*',
         # a comment leaves nothing, or it could hide what stands around it
@@ -85,9 +89,9 @@ def plain(part, text):
     if '"' in bare or "<<" in bare or "/*" in bare:
         raise bad("no ${ } or %{ } in a text, no block comments and no texts of several lines")
     if m := re.search(r"[A-Za-z_][\w-]*\s*[.\[]|[\w-]*\s*\(", bare):
-        raise bad(f"'{m[0].strip()}' is a function or points at something else")
+        raise bad(f"'{m[0].strip()}' is a function or points at something else", m.start())
     if m := re.search(r"(?m)^\s*(provisioner|connection|dynamic)\b", bare):
-        raise bad(f"no {m[1]} block")
+        raise bad(f"no {m[1]} block", m.start(1))
     kinds = {k for k, _, _ in KINDS[part]}
     for line in re.findall(r"(?m)^[^\s}#/].*", text):
         m = re.fullmatch(r'resource "(\w+)" "[\w-]+" \{', line.rstrip())
@@ -96,31 +100,72 @@ def plain(part, text):
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------- ###
+### | once | ###
+### -------- ###
+# JSON keeps only the last of two entries with one name, so the first would
+# go without a word.
+def once(pairs):
+    names = [k for k, _ in pairs]
+    if twice := next((k for k in names if names.count(k) > 1), None):
+        raise Stop(f'"{twice}" is in there twice')
+    return dict(pairs)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
 ### | read | ###
 ### -------- ###
 # What was typed, as the file will hold it.
 def read(ctx, file, text):
-    text = text.replace("\r\n", "\n").strip() + "\n"
+    text = text.replace("\r\n", "\n").rstrip() + "\n"
     if file.endswith(".json"):
         try:
-            new = json.loads(text)
-        except ValueError as e:
-            raise Stop(f"That is not right JSON yet: {e}") from None
+            new = json.loads(text, object_pairs_hook=once)
+        except json.JSONDecodeError as e:
+            raise Stop(f"Line {e.lineno}: {e.msg}") from None
         if type(new) is not type(ctx.code.read(file)):
             raise Stop("The outer brackets of this file have to stay the same kind")
         return new
     if file.endswith(".tf"):
         part = file.split("/")[0]
-        text = ctx.code.neat(part, text)
-        plain(part, text)
-    elif not file.startswith(house.FILES + "/"):
         try:
-            same = isinstance(yaml.safe_load(text), dict)
+            text = ctx.code.neat(part, text)
+        except ApiError as e:
+            what, line = re.search(r"Error: (.+?)(?: on <stdin>|\n|$)", str(e)), re.search(
+                r"line (\d+)", str(e)
+            )
+            if not what or not line:
+                raise
+            raise Stop(f"Line {line[1]}: {what[1].strip()}") from None
+        plain(part, text)
+    elif file.endswith(".hujson"):
+        tailnet.parse(text)
+    elif file.endswith((".yaml", ".yml")):
+        try:  # only its form: Home Assistant has tags of its own, such as !include
+            top = yaml.compose(text)
         except yaml.YAMLError as e:
-            raise Stop(f"That is not right YAML yet: {e}") from None
-        if not same:
+            at = getattr(e, "problem_mark", None)
+            raise Stop(
+                (f"Line {at.line + 1}: " if at else "") + (getattr(e, "problem", "") or str(e))
+            ) from None
+        if not file.startswith(house.FILES + "/") and not isinstance(top, yaml.MappingNode):
             raise Stop("Every entry in this file needs its ID or name in front")
     return text
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | check | ###
+### --------- ###
+# What is wrong with a text while it is being typed, or nothing. Reads only.
+def check(ctx, v):
+    file, text = str(v.get("file", "")), str(v.get("text", ""))
+    if not any(f["path"] == file and f["job"] for f in files(ctx.root)["files"]):
+        raise Stop("This file can't be edited here")
+    try:
+        read(ctx, file, text)
+    except Stop as e:
+        line = re.match(r"Line (\d+)", str(e))
+        return {"error": str(e), "line": int(line[1]) if line else 0}
+    return {"error": "", "line": 0}
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------- ###

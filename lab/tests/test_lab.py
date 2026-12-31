@@ -2661,6 +2661,44 @@ class ByHand(unittest.TestCase):
         ):
             self.assertRaises(jobs.Stop, editor.plain, "opnsense", self.TF + block)
 
+    def test_the_check_while_typing_names_the_line(self):
+        yaml_file = "homeassistant/config/packages/fan.yaml"
+        names = (
+            "opnsense/sites.json",
+            "opnsense/settings.tf",
+            "tailscale/policy.hujson",
+            yaml_file,
+        )
+        ctx = self.ctx(**{"opnsense/sites.json": {}})
+        shown = {"files": [{"path": f, "job": "edit-code"} for f in names]}
+        shown["files"].append({"path": "opnsense/main.tf", "job": ""})
+        with mock.patch.object(editor, "files", return_value=shown):
+            check = lambda file, text: editor.check(ctx, {"file": file, "text": text})
+            for file, text, line, says in (
+                (names[0], '{"a": 1}', 0, "^$"),
+                (names[0], '{\n  "a": 1\n  "b": 2\n}', 3, "delimiter"),
+                (names[0], '{"a": 1, "a": 2}', 0, '"a" is in there twice'),
+                (names[0], "[]", 0, "same kind"),
+                (names[1], self.TF, 0, "^$"),
+                (names[1], self.TF.replace('"B"', 'file("x")'), 7, "plain settings"),
+                (names[2], '{ // fine\n  "a": 1,\n}', 0, "^$"),
+                (names[2], '{\n  "a" 1\n}', 2, "expected a :"),
+                (names[3], "a: !include b.yaml\n", 0, "^$"),
+                (names[3], "a:\n  - b\n c: d\n", 3, "expected"),
+            ):
+                with self.subTest(text):
+                    x = check(file, text)
+                    self.assertRegex(x["error"], says)
+                    self.assertEqual(x["line"], line)
+            ctx.code.neat = mock.Mock(
+                side_effect=clients.ApiError(
+                    "OpenTofu stopped: Error: Not closed on <stdin> line 9, x"
+                )
+            )
+            self.assertEqual(check(names[1], "x"), {"error": "Line 9: Not closed", "line": 9})
+            for file in ("opnsense/main.tf", "../secrets.json"):
+                self.assertRaisesRegex(jobs.Stop, "can't be edited", check, file, "{}")
+
     def test_only_your_own_files_can_be_edited(self):
         self.assertEqual(editor.which("opnsense/settings.tf", True), "edit-code")
         self.assertEqual(editor.which("tailscale/policy.hujson", True), "edit-policy")

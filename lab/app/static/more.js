@@ -564,7 +564,10 @@ async function showAccess() {
             'div',
             { className: 'row' },
             button('Add a rule', () => run('add-access'), ''),
-            button('Edit the whole file', () => run('edit-policy', { text: t.text }))
+            button('Edit the whole file', () => {
+              draft = { path: 'tailscale/policy.hujson', text: t.text };
+              location.hash = '#code/' + draft.path;
+            })
           )
         : null,
       t.names.length
@@ -1389,6 +1392,115 @@ const colored = text =>
 
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
 // ------------ //
+// | editFile | //
+// ------------ //
+// The open file, ready to type in. The server reads along, so what it says
+// here is what the preview would say. What was typed stays until it is saved
+// or canceled, also on another tab.
+let draft = null;
+function editFile(box, f) {
+  const mine = draft,
+    input = el('textarea', { className: 'source', spellcheck: false, ariaLabel: f.path, value: mine.text }),
+    said = el('span', { className: 'said', role: 'status' }),
+    go = button('Preview', null, ''),
+    changed = () => mine.text !== f.text;
+  mine.was ??= f.text;
+  let asked = 0,
+    timer;
+  input.setAttribute('autocapitalize', 'off');
+  const tell = (text, look = '', line = 0) => {
+    said.className = 'said ' + look;
+    said.replaceChildren(
+      line
+        ? button(
+            text,
+            () => {
+              const lines = input.value.split('\n'),
+                start = lines.slice(0, line - 1).join('\n').length + (line > 1);
+              input.focus({ preventScroll: true });
+              input.setSelectionRange(start, start + (lines[line - 1] || '').length);
+              const top = input.getBoundingClientRect().top + scrollY;
+              scrollTo(0, top + (input.offsetHeight * (line - 1)) / lines.length - innerHeight / 3);
+            },
+            'plain'
+          )
+        : text
+    );
+  };
+  const check = async () => {
+    const turn = ++asked;
+    try {
+      const x = await api('/api/code', { file: f.path, text: mine.text });
+      if (turn !== asked) return;
+      go.disabled = !!x.error || !changed();
+      if (x.error) tell(x.error, 'error', x.line);
+      else tell(changed() ? 'Looks right' : 'No changes yet', changed() ? 'fine' : '');
+    } catch (x) {
+      if (turn === asked) tell(x.message, 'error');
+    }
+  };
+  const fit = () => {
+    input.rows = input.value.split('\n').length + 1;
+  };
+  input.oninput = () => {
+    mine.text = input.value;
+    asked += 1; // an answer about the text before is no use now
+    go.disabled = true;
+    tell('Checking…');
+    fit();
+    clearTimeout(timer);
+    timer = setTimeout(check, 350);
+  };
+  go.onclick = async () => {
+    const job = jobNamed(f.job),
+      turn = ++watching,
+      values = f.job === 'edit-code' ? { file: f.path, mark: mine.mark, text: mine.text } : { text: mine.text };
+    if (!job) return tell('This can not be changed right now', 'error');
+    go.disabled = input.readOnly = true;
+    go.textContent = 'Working it out…';
+    try {
+      const p = await workOut(job, values, turn);
+      if (p) {
+        mine.sent = true;
+        showPreview(job, p, () => dialog.close());
+      }
+      tell('Looks right', 'fine');
+    } catch (x) {
+      tell(x.message, 'error', Number((x.message.match(/^Line (\d+)/) || [])[1] || 0));
+    }
+    go.disabled = input.readOnly = false;
+    go.textContent = 'Preview';
+  };
+  box.replaceChildren(
+    el('p', {}, el('a', { href: '#code' }, 'All files')),
+    el('h2', {}, f.path),
+    el('p', { className: 'lead' }, tag('Local'), ' ' + f.about),
+    el(
+      'div',
+      { className: 'row editing' },
+      go,
+      button('Cancel', () => {
+        if (changed() && !confirm('Throw away what you typed?')) return;
+        draft = null;
+        showCode();
+      }),
+      said
+    ),
+    input
+  );
+  fit();
+  go.parentNode.style.top = document.querySelector('.bar').offsetHeight + 'px'; // stays in view below the tabs
+  go.disabled = true;
+  input.setSelectionRange(0, 0);
+  input.focus({ preventScroll: true });
+  check();
+}
+addEventListener('beforeunload', e => {
+  if (draft && draft.text !== draft.was) e.preventDefault();
+});
+
+// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
+// ------------ //
 // | showCode | //
 // ------------ //
 // The OpenTofu files, and the one that is open.
@@ -1402,6 +1514,11 @@ async function showCode() {
   }
   const f = c.files.find(x => x.path === location.hash.slice(6));
   if (f) {
+    if (draft && draft.path === f.path && f.job) {
+      draft.mark ??= f.mark;
+      if (draft.mark === f.mark || !draft.sent) return editFile(box, f);
+      draft = null; // it was saved
+    }
     const text = el('pre', { className: 'source', tabIndex: 0 }, f.path.endsWith('.json') ? f.text : colored(f.text));
     return box.replaceChildren(
       el('p', {}, el('a', { href: '#code' }, 'All files')),
@@ -1411,7 +1528,14 @@ async function showCode() {
         ? el(
             'div',
             { className: 'row' },
-            button('Edit', () => run(f.job, { file: f.path, mark: f.mark, text: f.text }), '')
+            button(
+              'Edit',
+              () => {
+                draft = { path: f.path, mark: f.mark, text: f.text };
+                editFile(box, f);
+              },
+              ''
+            )
           )
         : f.local
           ? null

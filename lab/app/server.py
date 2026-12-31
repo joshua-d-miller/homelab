@@ -325,6 +325,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(200, {})
             if path == "/api/plans":
                 return self.send(200, self.lab.change_plan(body))
+            if path == "/api/code":
+                return self.send(200, editor.check(self.lab.context(), body))
             if path == "/api/updates":
                 self.lab.look_later()
                 return self.send(200, {})

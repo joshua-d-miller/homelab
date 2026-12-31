@@ -184,7 +184,7 @@ The page runs from a git repository on your own server, in `/opt/homelab-private
 
 Logins are in neither. They are in `/etc/lab/secrets.json`, outside git and outside the backup. The state of OpenTofu is encrypted and outside git too.
 
-The **Code** tab shows the OpenTofu files, each marked Public or Local. **Edit** on a local one changes it here: the preview shows what it does to the real system, and nothing is saved before you press Apply. `settings.tf` may only hold plain settings, so nobody can use it to read a login or run a program.
+The **Code** tab shows the OpenTofu files, each marked Public or Local. **Edit** on a local one makes it ready to type in, and checks the text while you type: JSON, YAML and OpenTofu. The preview shows what it does to the real system, and nothing is saved before you press Apply. `settings.tf` may only hold plain settings, so nobody can use it to read a login or run a program.
 
 If you change a public file by hand, the next update shows your change and replaces it. To keep something of your own, put it in `local/`.
 
