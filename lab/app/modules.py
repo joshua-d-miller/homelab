@@ -34,6 +34,7 @@ class Module:
     live: tuple = ()  # parts in live.py
     show: tuple = ()  # ids of what it fills on the page: a tab, a section or a part of Home
     login: str = "-"  # what its login names start with
+    asked: bool = False  # off until you turn it on or give it settings of its own
 
 MODULES = {
     "omada": Module(
@@ -87,6 +88,14 @@ MODULES = {
         ("worlds",),
         "crafty_",
     ),
+    "kellex": Module(
+        "Minecraft worlds and players",
+        "Kellex Server Manager",
+        (),
+        ("switch-world", "stop-world", "allow-player", "refuse-player", "update-kellex"),
+        login="kellex_",
+        asked=True,
+    ),
     "speed": Module("Internet speed", "a test every night", (), (), (), ("speed",), ("speed",)),
 }
 
@@ -94,9 +103,11 @@ MODULES = {
 ### ------ ###
 ### | on | ###
 ### ------ ###
-# Whether a module is on. One the settings don't mention is.
+# Whether a module is on. One the settings don't mention is, unless it waits
+# to be asked for.
 def on(settings, name):
-    return bool(settings.get("modules", {}).get(name, True))
+    waits = name in MODULES and MODULES[name].asked and name not in settings
+    return bool(settings.get("modules", {}).get(name, not waits))
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------- ###

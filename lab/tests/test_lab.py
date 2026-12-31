@@ -48,6 +48,7 @@ import lab as labs, lists, live, modules, netmap, page, push, rebuild, roadmap, 
 import speed, tailnet, updates, upgrade, watch, wifi
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
 
+kellex = sys.modules["local_kellex"]
 subprocess.run(["git", "init", "-q", "-b", "main", TMP / "repo"], check=True)
 subprocess.run(
     [
@@ -2052,7 +2053,8 @@ class Modules(unittest.TestCase):
             {j.area for j in left.values()},
             {"DNS", "Firewall", "Containers", "Updates", "This page"},
         )
-        self.assertEqual(modules.jobs(SETTINGS, jobs.JOBS), jobs.JOBS)
+        self.assertEqual(modules.jobs({**SETTINGS, "kellex": {}}, jobs.JOBS), jobs.JOBS)
+        self.assertNotIn("update-kellex", modules.jobs(SETTINGS, jobs.JOBS))  # not asked for yet
         self.assertFalse(
             {"main-wifi", "bridges", "certificates"}
             & {r["id"] for r in rules.run(good(), self.ALL_OFF)}
@@ -2141,7 +2143,7 @@ class Modules(unittest.TestCase):
         )
         job, now = jobs.JOBS["set-up-page"], {
             "title": SETTINGS["title"],
-            **{k: "on" for k in modules.MODULES},
+            **{k: "on" if modules.on(SETTINGS, k) else "off" for k in modules.MODULES},
         }
         self.assertRaisesRegex(
             jobs.Stop, "Nothing is different", job.plan, ctx, jobs.clean(job, now, ctx)
@@ -2472,7 +2474,8 @@ class Addons(unittest.TestCase):
                 mock.patch.object(addons, "MODULES", addons.load()),
             ):
                 self.assertEqual(
-                    (addons.every("COMMON"), addons.merged("JOB_ICONS")), (["x"], {"x": "box"})
+                    (addons.every("COMMON"), addons.merged("JOB_ICONS")["x"]),
+                    (["allow-player", "x"], "box"),
                 )
                 site = {"names": ["mine.home.example.com"], "target": "http://127.0.0.1:1"}
                 shown = live.apps(
@@ -4505,6 +4508,231 @@ class Numbers(unittest.TestCase):
         ):
             self.assertIn("error", speed.measure(TMP / "state"))
         self.assertEqual(len(speed.read(TMP / "state")), 2)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | Kellex | ###
+### ---------- ###
+# The page against made-up answers from Kellex.
+class Kellex(unittest.TestCase):
+    def setUp(self):
+        base = {
+            "type": "bedrock",
+            "version": "1.26.71.1",
+            "max_players": "10",
+            "port": "19142",
+            "players": [],
+            "busy": None,
+            "last_job": None,
+        }
+        self.servers = {
+            "a": {**base, "id": "a", "name": "Survival", "running": True, "players": ["Sam"]},
+            "b": {**base, "id": "b", "name": "The Workshop", "running": False, "port": "19144"},
+            "j": {**base, "id": "j", "name": "Mods", "type": "java-fabric", "running": False},
+        }
+        self.lists, self.said, self.works = {"a": ["Sam"], "b": []}, [], True
+        self.mode = {"one_at_a_time": True}
+        self.ctx = mock.Mock(
+            settings={
+                **SETTINGS,
+                "kellex": {"url": "https://k"},
+                "minecraft_worlds": {"Survival": 19142, "Creative": 19144},
+                "minecraft_join": {"Survival": "play", "Creative": "build"},
+            },
+            secrets={"kellex_key": "ksm_x"},
+        )
+        for p in (
+            mock.patch.object(kellex, "request", self.request),
+            mock.patch.object(kellex.time, "sleep", lambda s: None),
+            mock.patch.dict(kellex._seen, until=0),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def request(self, name, method, url, headers=None, body=None, timeout=0):
+        self.assertEqual(headers, {"Authorization": "Bearer ksm_x"})
+        path = url.removeprefix("https://k/api/v1/servers").strip("/").split("/")
+        if method == "GET":
+            return (
+                {"servers": list(self.servers.values()), **self.mode}
+                if path == [""]
+                else (
+                    {"players": self.lists[path[0]]}
+                    if path[1:]
+                    else {"server": self.servers[path[0]]}
+                )
+            )
+        self.said.append(("/".join(path), body))
+        if path[1] == "switch":
+            for x in self.servers.values():
+                x["running"] = x["id"] == path[0] and self.works
+            self.servers[path[0]]["last_job"] = {
+                "ok": self.works,
+                "said": "Switched" if self.works else "no room",
+            }
+        if path[1] == "stop":
+            self.servers[path[0]]["running"] = not self.works
+        return {}
+
+    def test_switching(self):
+        self.assertEqual(kellex.choices(self.ctx, "worlds")[0], ("a", "Survival (on now)"))
+        plan = kellex.switch(self.ctx, {"world": "b"})
+        self.assertEqual(plan.lines, ["Save and stop Survival", "Start The Workshop"])
+        self.assertIn("Sam", plan.warning)
+        self.assertEqual(plan.steps[0].do(), "The Workshop is on")
+        self.assertEqual(self.said, [("b/switch", {"warning_minutes": 1})])
+        self.assertRaisesRegex(jobs.Stop, "already on", kellex.switch, self.ctx, {"world": "b"})
+        self.works = False
+        self.assertRaisesRegex(
+            clients.ApiError, "no room", kellex.switch(self.ctx, {"world": "a"}).steps[0].do
+        )
+
+    def test_two_addresses_two_worlds(self):
+        self.mode = {"one_at_a_time": False}
+        plan = kellex.switch(self.ctx, {"world": "b"})
+        self.assertEqual(
+            (plan.lines, plan.warning), (["Start The Workshop", "Survival stays on"], "")
+        )
+        self.servers["b"].update(running=True, players=["Kim"])
+        self.servers["c"] = {**self.servers["b"], "id": "c", "name": "Castle", "running": False}
+        plan = kellex.switch(self.ctx, {"world": "c"})
+        self.assertEqual(
+            plan.lines, ["Save and stop The Workshop", "Start Castle", "Survival stays on"]
+        )
+        self.assertIn("Kim", plan.warning)
+        self.assertNotIn("Sam", plan.warning)
+        self.servers["j"]["port"] = "25565"
+        plan = kellex.switch(self.ctx, {"world": "j"})
+        self.assertEqual(
+            (plan.lines[0], plan.warning),
+            ("Start Mods", "2 others stay on. That may be more than the memory holds."),
+        )
+
+    def test_stopping(self):
+        plan = kellex.stop(self.ctx, {"world": "a"})
+        self.assertIn("Sam", plan.warning)
+        self.assertEqual(plan.steps[0].do(), "Survival is off")
+        self.assertEqual(self.said, [("a/stop", None)])
+        self.assertRaisesRegex(jobs.Stop, "already off", kellex.stop, self.ctx, {"world": "a"})
+        self.assertRaisesRegex(jobs.Stop, "no such world", kellex.stop, self.ctx, {"world": "zz"})
+        self.servers["a"]["running"], self.works = True, False
+        self.assertRaisesRegex(
+            clients.ApiError, "still stopping", kellex.stop(self.ctx, {"world": "a"}).steps[0].do
+        )
+
+    def test_letting_a_player_in(self):
+        plan = kellex.allow(self.ctx, {"player": "sam"})
+        self.assertEqual(plan.lines, ["Let sam into The Workshop"])
+        plan.steps[0].do(), plan.steps[0].undo()
+        self.assertEqual([p for p, _ in self.said], ["b/allowlist/add", "b/allowlist/remove"])
+        self.lists["b"] = ["SAM"]
+        self.assertEqual(
+            kellex.choices(self.ctx, "players"), [("Sam", "Sam: Survival, The Workshop")]
+        )
+        self.said.clear()
+        plan = kellex.refuse(self.ctx, {"player": "Sam"})
+        self.assertIn("playing now", plan.warning)
+        [x.do() for x in plan.steps], plan.steps[0].undo()
+        self.assertEqual(
+            [p for p, _ in self.said],
+            ["a/allowlist/remove", "b/allowlist/remove", "a/allowlist/add"],
+        )
+        self.assertRaisesRegex(
+            jobs.Stop, "not on any list", kellex.refuse, self.ctx, {"player": "Kim"}
+        )
+        self.assertRaisesRegex(jobs.Stop, "already", kellex.allow, self.ctx, {"player": "Sam"})
+
+    def test_without_a_key_or_an_answer_the_page_still_works(self):
+        with mock.patch.object(kellex, "request", side_effect=clients.ApiError("down")):
+            self.assertEqual(kellex.choices(self.ctx, "worlds"), [])
+        self.assertEqual(kellex.choices(mock.Mock(settings=SETTINGS, secrets={}), "worlds"), [])
+        self.assertRaisesRegex(
+            jobs.Stop,
+            "lab setup",
+            kellex.allow,
+            mock.Mock(settings=SETTINGS, secrets={}),
+            {"player": "Sam"},
+        )
+
+    def test_what_the_page_shows(self):
+        self.servers["a"]["last_backup"] = "2026-01-02T03:04:05"
+        got = live.shown("minecraft", live.minecraft, self.ctx.settings, self.ctx.secrets, {})
+        self.assertEqual(
+            [
+                (w["name"], w["saved"] > 0, w["jobs"][0]["id"], w["jobs"][0]["values"])
+                for w in got["worlds"]
+            ],
+            [
+                ("Survival", True, "stop-world", {"world": "a"}),
+                ("Mods", False, "switch-world", {"world": "j"}),
+                ("The Workshop", False, "switch-world", {"world": "b"}),
+            ],
+        )
+        self.assertFalse({"switch-world", "stop-world"} & set(kellex.COMMON))
+        got = live.shown("minecraft", live.minecraft, self.ctx.settings, self.ctx.secrets, {})
+        self.assertEqual(
+            [(w["name"], w["up"], w["who"], w["join"]) for w in got["worlds"]],
+            [
+                ("Survival", True, ["Sam"], "play"),
+                ("Mods", False, [], ""),
+                ("The Workshop", False, [], "build"),
+            ],
+        )
+
+    def test_it_can_be_off_or_at_another_address(self):
+        s = self.ctx.settings
+        off = {**s, "modules": {"kellex": False}}
+        self.assertIsNone(kellex.worlds(off, self.ctx.secrets, {}))
+        self.assertIsNone(kellex.worlds(s, {}, {}))
+        self.assertNotIn("allow-player", modules.jobs(off, jobs.JOBS))
+        self.assertIn("allow-player", modules.jobs(s, jobs.JOBS))
+        self.assertFalse(modules.asks(off, "kellex_key"))
+        self.assertEqual(kellex.url({"domain": "example.net"}), "https://kellex.example.net")
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------------- ###
+### | KellexUpdate | ###
+### ---------------- ###
+# Keeping Kellex up to date, against a repository made here.
+class KellexUpdate(unittest.TestCase):
+    def test_it_gets_what_is_new(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            git = lambda *a: subprocess.run(
+                ["git", "-C", d / "theirs", "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            (d / "theirs").mkdir()
+            git("init", "-q", "-b", "main")
+            git("commit", "-q", "--allow-empty", "-m", "Start")
+            runs = [git("rev-parse", "HEAD")]
+            asked = []
+            ctx = mock.Mock(state=d, secrets={}, settings=SETTINGS)
+            files = {"rebuild/recipes.json": {"kellex": {"id": 205}}, "rebuild/kellex.sh": "x"}
+            ctx.code.read = files.get
+            self.enterContext(mock.patch.object(kellex, "SOURCE", str(d / "theirs")))
+            ctx.remote.run = lambda where, what, stdin="", timeout=0: asked.append(what) or (
+                runs[0] if what.endswith("version") else "fine"
+            )
+            self.assertRaisesRegex(jobs.Stop, "already runs", kellex.update, ctx, {})
+            self.assertEqual(kellex.row(ctx)["latest"], "")
+            git("commit", "-q", "--allow-empty", "-m", "Add hats")
+            new = git("rev-parse", "HEAD")
+            self.assertEqual(kellex.row(ctx), {"version": runs[0][:7], "latest": new[:7]})
+            plan = kellex.update(ctx, {})
+            self.assertEqual(plan.lines[0], "Add hats")
+            asked.clear()
+            for s in plan.steps:
+                s.do()
+            self.assertEqual(asked, ["recipe 205 update", "recipe 205 check"])
+            git("checkout", "-q", "--orphan", "again")
+            git("commit", "-q", "--allow-empty", "-m", "Rewritten")
+            git("branch", "-M", "main")
+            self.assertEqual(kellex.update(ctx, {}).lines[0], "Rewritten")
+            files["rebuild/recipes.json"].clear()
+            self.assertRaisesRegex(clients.ApiError, "which container", kellex.row, ctx)
 
 if __name__ == "__main__":
     unittest.main()

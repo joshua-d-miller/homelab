@@ -32,6 +32,7 @@ ABOUT = {
     "chalkboard": "Family Chalk Planner, the calendar on the wall",
     "dns": "BIND and dns-sync, the names of the smart home devices",
     "homekit-provisioner": "hk-provision, which sets up Meross devices again after a reset",
+    "kellex": "Kellex Server Manager, which runs the Minecraft servers",
     "nginxproxymanager": "Nginx Proxy Manager, which every page in the house goes through",
     "omada": "Omada, which runs the Wi-Fi and the switches",
     "syncthing": "Syncthing, with the offsite backup and the shared folders",

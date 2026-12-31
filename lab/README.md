@@ -53,7 +53,8 @@ Save each in your password manager. Press Enter at a prompt to skip one for now.
 | Omada, jobs, optional | The same place | A second app in client mode with the **Admin** role, for this site only. Without it the page can look but not change |
 | Nginx Proxy Manager | Users → Add User: `lab` | Not an administrator. Item visibility *All*, Proxy Hosts *Manage*, Access Lists *View*, SSL Certificates *View*, the rest *Hidden* |
 | Home Assistant | Your profile → Security | A long-lived access token. Jobs like restart need an administrator |
-| Crafty, optional | Crafty → your user → API Keys | Shows Minecraft versions and players |
+| Kellex, optional | Kellex → Settings → Sign-in → Keys for other programs | One that can **Manage**. Shows Minecraft worlds and players, starts and stops worlds, and lets players in |
+| Crafty, optional | Crafty → your user → API Keys | Shows Minecraft versions and players, as long as there is no Kellex key |
 | Tailscale, optional | Settings → OAuth clients | A new client with only *Policy File: Write* |
 | State passphrase | You make it up | 16 characters or more. **Without it a backup can't be restored** |
 | The page | You make it up | 12 characters or more |
@@ -143,6 +144,7 @@ OPNsense and Proxmox are always on. Turn on the rest as you need it, with the jo
 | `devices` | [dns-sync](../dns) on a DNS container | Adding, naming and renaming devices |
 | `tailscale` | Tailscale | The access rules, their jobs and check |
 | `minecraft` | Your own Minecraft servers | Worlds on Home, the check that keeps them behind the proxy |
+| `kellex` | [Kellex Server Manager](https://github.com/Kellex01/kellex-minecraft-manager) and `minecraft` | Start and stop worlds, let players in, update Kellex |
 | `speed` | Nothing | An internet speed test every night |
 
 A module that is off is never contacted, and `lab setup` doesn't ask for its login. After you turn one on, run `lab setup` in the container.
@@ -159,7 +161,8 @@ These go in `config/settings.json` inside the container:
 | `"network": {"extra": [{"name": "Garage switch", "under": "Main switch", "note": "unmanaged"}]}` | Adds something to the map that no system reports |
 | `"backup_folders": {"HomeAssistant": "Home Assistant copy"}` | Folders under `/srv/syncthing` in the Syncthing container to show under Backups |
 | `"hidden_apps": ["old-site"]` | Leaves a website off Home. It keeps working |
-| `"crafty": "https://crafty.example.net"` | Where the Minecraft panel is |
+| `"crafty": "https://crafty.example.net"` | Where Crafty is, if you use it for Minecraft |
+| `"kellex": {"url": "https://mc.example.net"}` | Where Kellex is, if not at `kellex.` in your domain |
 | `"homepage": false` | No Homepage tiles |
 | `notify`, inside `home_assistant`: `"mobile_app_my_phone"` | Sends alerts through Home Assistant's app too. The job **Alerts through Home Assistant** sets it |
 
@@ -210,9 +213,9 @@ The page asks each of those places for its newest backup every six hours, shows 
 
 Keep three things outside your home, in a password manager for example: Restic's password, the login of your cloud, and the state passphrase. Without the first, nobody can open the backup, including you.
 
-The same script keeps the data of each container that has a recipe in `rebuild/`, encrypted with the state passphrase. **Rebuild from git** follows the recipe and puts the data back. While the real container exists it works on a copy, checks it, lists what the copy lacks, and deletes it. When the real one is gone, it builds that. There are recipes for [dns-sync](../dns) with BIND, Nginx Proxy Manager, Omada, Tailscale, Syncthing with Backrest and Samba, [hk-provision](../homekit), and [Family Chalk Planner](https://github.com/joshua-d-miller/family-chalk-planner), the wall calendar. The proxy and Omada use the installers of community-scripts.org, the calendar its own.
+The same script keeps the data of each container that has a recipe in `rebuild/`, encrypted with the state passphrase. **Rebuild from git** follows the recipe and puts the data back. While the real container exists it works on a copy, checks it, lists what the copy lacks, and deletes it. When the real one is gone, it builds that. There are recipes for [dns-sync](../dns) with BIND, Nginx Proxy Manager, Omada, Tailscale, Syncthing with Backrest and Samba, [hk-provision](../homekit), [Family Chalk Planner](https://github.com/joshua-d-miller/family-chalk-planner), the wall calendar, and [Kellex Server Manager](https://github.com/Kellex01/kellex-minecraft-manager) for Minecraft. The proxy and Omada use the installers of community-scripts.org, the calendar and Kellex their own. Kellex has no need for a backup: without one, **Rebuild from git** makes a new, empty one at the number and address in `rebuild/recipes.json`.
 
-`rebuild/recipes.json` holds the number, address and size of your own containers. The nightly backup fills it by itself: it adds every container that has a recipe and the same name, and never changes one that is in there. The names are `dns`, `nginxproxymanager`, `omada`, `chalkboard`, `homekit-provisioner`, `syncthing` and `tailscale`. A container that gets its address from the router needs a reservation in OPNsense, or it is left out: **Keep a container's address** makes one outside the DHCP range, with a DNS name. One that you made by hand stays, and gets the name. **Copy settings into the code** takes the ones made by hand into the code. The list under **Network → Addressing** shows every address, who has it, and whether Proxmox sets it, the router reserves it or it can change. A rebuilt one has that address as its own.
+`rebuild/recipes.json` holds the number, address and size of your own containers. The nightly backup fills it by itself: it adds every container that has a recipe and the same name, and never changes one that is in there. The names are `dns`, `nginxproxymanager`, `omada`, `chalkboard`, `homekit-provisioner`, `kellex`, `syncthing` and `tailscale`. A container that gets its address from the router needs a reservation in OPNsense, or it is left out: **Keep a container's address** makes one outside the DHCP range, with a DNS name. One that you made by hand stays, and gets the name. **Copy settings into the code** takes the ones made by hand into the code. The list under **Network → Addressing** shows every address, who has it, and whether Proxmox sets it, the router reserves it or it can change. A rebuilt one has that address as its own.
 
 **Home Assistant is a VM, and is built from its own image.** Give the page the key from Home Assistant's backup emergency kit with `lab setup`, and copy the containers into the code. From then on every nightly backup also takes the newest file from Syncthing's `HomeAssistant` folder, and the settings of its network cards, which Home Assistant leaves out of its backups. **Rebuild from git** makes an empty copy, gives it the backup and checks that your key opens it. It never loads the backup there, because two of them would switch the same lights. When the real VM is gone, it builds that one, loads the backup, and puts the network settings back. Whole copies of it that are older than two weeks are deleted then.
 
@@ -362,4 +365,4 @@ An app in another container updates in its own way. To add one that brought an `
 
 ## Licence
 
-AGPL-3.0-or-later, like the rest of this repo. See [`LICENSE`](../LICENSE). The line icons are from [Lucide](https://lucide.dev) (ISC, `app/static/icons-LICENSE.txt`) and the logos from [Simple Icons](https://simpleicons.org) (CC0). Each logo is a trademark of its owner.
+AGPL-3.0-or-later, like the rest of this repo. See [`LICENSE`](../LICENSE). The line icons are from [Lucide](https://lucide.dev) (ISC, `app/static/icons-LICENSE.txt`) and the logos from [Simple Icons](https://simpleicons.org) (CC0). Each logo is a trademark of its owner. Kellex's icon is from Kellex Server Manager (GPL-3.0).

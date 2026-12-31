@@ -14,7 +14,7 @@
 #              containers in rebuild/: their keys, zones and lists. That part
 #              is encrypted with the state passphrase before it is written
 #              anywhere. The same goes for the settings of the Proxmox hosts,
-#              Omada, Tailscale and Syncthing.
+#              Omada, Tailscale, Syncthing and Kellex.
 #
 #   Runs as:   root, on the Proxmox host, nightly before Restic's 2:00 AM job.
 #              install.sh puts it in /usr/local/sbin/infra-backup.
@@ -205,6 +205,32 @@ $(pct exec "$SYNCTHING_CTID" -- find /usr/local -type f -size +1024k 2>/dev/null
     /var/lib/syncthing /etc/samba /etc/exports /etc/systemd/system /etc/cron.d /etc/crontab \
     /var/spool/cron /usr/local/bin /usr/local/sbin /var/lib/samba/private /root/accounts \
     /root/restic.env
+
+# Kellex, the Minecraft servers: its settings and accounts here, and its own newest zip of each
+# world as a file in the folder. A world nobody played keeps its zip, so Restic stores it once.
+worlds() {
+    local zip to
+    pct exec 205 -- sh -c 'for d in /data/Kellex/profiles/*/backups; do
+        ls -t "$d"/*.zip 2>/dev/null | head -n 1
+    done' </dev/null >"$TMP/zips"
+    while IFS= read -r zip <&3; do
+        to="$DEST/kellex$zip"
+        ! pct exec "$SYNCTHING_CTID" -- test -e "$to" </dev/null || continue
+        pct exec 205 -- cat "$zip" </dev/null | pct exec "$SYNCTHING_CTID" -- sh -c \
+            'mkdir -p "${1%/*}" && cat > "$1.new"' sh "$to" || return 1
+        [ "$(pct exec 205 -- stat -c %s "$zip" </dev/null)" = \
+            "$(pct exec "$SYNCTHING_CTID" -- stat -c %s "$to.new" </dev/null)" ] || return 1
+        pct exec "$SYNCTHING_CTID" -- sh -c \
+            'mv "$1.new" "$1" && find "${1%/*}" -type f ! -name "${1##*/}" -delete' \
+            sh "$to" </dev/null || return 1
+    done 3<"$TMP/zips"
+}
+if pct exec 205 -- test -e /data/Kellex 2>/dev/null; then
+    SKIP=$'data/Kellex/profiles/*/server*\ndata/Kellex/profiles/*/backups' \
+        data kellex 205 /data/.config /data/Kellex /etc/cloudflared /etc/playit \
+        /etc/systemd/system/cloudflared{.service,-update.service,-update.timer} && worlds ||
+        failed "The data of kellex (205) was not backed up whole. Yesterday's copy stays."
+fi
 
 # The Proxmox hosts: guests, network, storage, backup jobs, schedules. The keys in /etc/pve/priv
 # stay out. A new host makes its own.

@@ -9,7 +9,9 @@
 #   Updated:   2026-12-27
 #
 #   Purpose:   Loads your own additions: Python files in local/. They stay
-#              with you, and an update of the page never touches them.
+#              with you, and an update of the page never touches them. Kellex
+#              is one that comes with the page. Your own local/kellex.py goes
+#              before it.
 #
 #   CHANGELOG
 #   | Version | Date       | Author        | Description                     |
@@ -26,11 +28,12 @@ problems = {}
 ### -------- ###
 ### | load | ###
 ### -------- ###
-# Loads every Python file in local/, except its tests. One that does not
-# load is noted in `problems`, and the page carries on without it.
+# Loads Kellex and every Python file in local/, except its tests. One that
+# does not load is noted in `problems`, and the page carries on without it.
 def load():
     found = []
-    for path in sorted((ROOT / "local").glob("*.py")):
+    files = [pathlib.Path(__file__).with_name("kellex.py"), *sorted((ROOT / "local").glob("*.py"))]
+    for path in {p.name: p for p in files}.values():
         if path.name.startswith("test_"):
             continue
         spec = importlib.util.spec_from_file_location(f"local_{path.stem}", path)
@@ -38,7 +41,9 @@ def load():
         try:
             spec.loader.exec_module(module)
         except Exception as e:  # one broken addition must not take the page down
-            problems[path.name] = f"local/{path.name} could not be loaded ({type(e).__name__}: {e})"
+            problems[path.name] = (
+                f"{path.parent.name}/{path.name} could not be loaded ({type(e).__name__}: {e})"
+            )
             traceback.print_exc()
             continue
         sys.modules[spec.name] = module
