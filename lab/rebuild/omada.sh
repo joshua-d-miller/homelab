@@ -63,13 +63,15 @@ start)
     chown -R omada:omada "$DATA"
     # A copy is the same controller to the switches. They must never see two, so it gets no network.
     [ "$2" = real ] || ip link set eth0 down
-    tpeap start >/dev/null || true   # it gives up waiting before a slow computer is ready
+    # It waits up to 40 minutes for itself on a slow computer, so it does that alone. check waits here.
+    setsid tpeap start >/root/start.log 2>&1 </dev/null &
     ;;
 check)
     python3 -I - <<'PY'
 import json, ssl, sys, time, urllib.request
 own = ssl._create_unverified_context()  # its own certificate, on this computer
-for _ in range(100):
+end = time.time() + 25 * 60
+while time.time() < end:
     try:
         with urllib.request.urlopen("https://127.0.0.1:8043/api/info", context=own, timeout=5) as r:
             info = json.load(r)["result"]

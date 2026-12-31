@@ -378,7 +378,7 @@ def rebuild(ctx, v):
         return tf.apply()
 
     def check():
-        said = ask(f"recipe {number} check", script)
+        said = ask(f"recipe {number} check", script, 1800)
         half(False)
         missing = "" if real else extras(ask(f"contents {recipe['id']}"), ask(f"contents {number}"))
         return said + (
