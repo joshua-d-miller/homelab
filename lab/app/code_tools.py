@@ -124,7 +124,8 @@ class Code:
 
     # Plan with the edited files, then put them back. expect: {address:
     # action}; None accepts anything. only: look at this address and nothing else.
-    def plan(self, part, edits=None, expect=None, only=None):
+    # deletes: it may delete what is in settings.tf. The caller shows that then.
+    def plan(self, part, edits=None, expect=None, only=None, deletes=False):
         edits = edits or {}
         before = {f: self.maybe(f) for f in edits}
         (self.state / "plans").mkdir(mode=0o700, exist_ok=True)
@@ -153,10 +154,15 @@ class Code:
         plan.found = {
             c["address"]: c["change"]["before"] for c in shown.get("resource_changes", [])
         }
+        # and how it will be
+        plan.after = {
+            c["address"]: c["change"].get("after") for c in shown.get("resource_changes", [])
+        }
+        plan.deletes = deletes
         # What is in settings.tf has no key in brackets. prevent_destroy there
         # does nothing once the whole block is gone from the file.
         gone = [a for a, x in changes.items() if "delete" in x and "[" not in a]
-        if gone:
+        if gone and not deletes:
             plan.discard()
             raise ApiError(
                 f"this would delete {', '.join(gone)}, which was made by hand. Put it back in "
@@ -234,7 +240,7 @@ class Code:
             return made.read_text()
 
     def neat(self, part, text):
-        return self.tofu(part, "fmt", "-", stdin=text).stdout
+        return self.tofu(part, "fmt", "-no-color", "-", stdin=text).stdout
 
     def differs(self, part):
         return (
@@ -286,7 +292,7 @@ class Plan:
     # Apply the lists as they were. Covers a failed apply too, which may
     # have done part of the work.
     def undo(self):
-        plan = self.code.plan(self.part, self.before)
+        plan = self.code.plan(self.part, self.before, deletes=self.deletes)
         if set(plan.changes) - set(self.changes):
             plan.discard()
             raise ApiError("undoing would change more than this job did, so nothing was undone")

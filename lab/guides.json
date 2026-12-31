@@ -108,7 +108,7 @@
       "Both kinds are in one git repository on your own server: `/opt/homelab-private` in the page's container. Nothing here sends it to GitHub.",
       "`bootstrap/local.txt` lists which files are local.",
       "The nightly backup keeps the repository with its whole history.",
-      "The Code tab shows the OpenTofu files, each marked Public or Local."
+      "The Code tab shows the OpenTofu files, each marked Public or Local. Edit changes a local one, with a preview first."
      ]
     },
     {

@@ -130,11 +130,42 @@ function showView() {
 const FIX = { code: 'match-all', certificates: 'use-wildcard' }; // checks that one job can put right
 
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
+// ---------- //
+// | byHand | //
+// ---------- //
+// One change made outside the code, with a choice. Something new can only be
+// kept here, because putting it back would mean deleting it.
+function byHand(x) {
+  const start = (id, label) => {
+    const job = state.jobs.find(j => j.id === id);
+    return el(
+      'button',
+      {
+        type: 'button',
+        className: 'quiet',
+        ariaLabel: `${label}: ${x.text}`,
+        onclick: () => openJob(job, { change: x.key }, '', true)
+      },
+      label
+    );
+  };
+  const fresh = x.key.split('|')[1].startsWith('+');
+  return el(
+    'div',
+    { className: 'by-hand' },
+    el('span', {}, `${x.text} (${x.how})`),
+    start('keep-change', 'Keep it'),
+    fresh ? null : start('undo-change', 'Put it back')
+  );
+}
+
+// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
 // ----------- //
 // | problem | //
 // ----------- //
 // One check that did not pass, with a button when a job can put it right.
 function problem(r) {
+  const changes = (r.id === 'code' && r.outcome === 'fail' && state.status.byhand) || [];
   const job =
     r.outcome === 'fail' &&
     state.jobs.find(
@@ -145,8 +176,12 @@ function problem(r) {
     'li',
     {},
     pill(r.outcome),
-    el('span', {}, el('b', {}, r.name), r.detail.replaceAll('.' + state.domain, '')),
-    job ? el('button', { type: 'button', className: 'quiet', onclick: () => openJob(job) }, job.title) : null
+    changes.length
+      ? el('span', {}, el('b', {}, r.name), 'Changed by hand. Is it right?', changes.map(byHand))
+      : el('span', {}, el('b', {}, r.name), r.detail.replaceAll('.' + state.domain, '')),
+    job && !changes.length
+      ? el('button', { type: 'button', className: 'quiet', onclick: () => openJob(job) }, job.title)
+      : null
   );
 }
 
@@ -1522,12 +1557,18 @@ function openJob(job, values = {}, error = '', now = false) {
                 spellcheck: false
               });
     if (f.kind === 'switch') return el('label', { className: 'switch' }, input, f.label);
+    if (f.kind === 'hidden') return input;
+    if (f.kind === 'textarea') input.setSelectionRange(0, 0);
     if (f.kind !== 'select') input.setAttribute('autocapitalize', 'off');
     if (f.hint) input.setAttribute('aria-describedby', id + '-hint');
     return el(
       'div',
       {},
-      el('label', { htmlFor: id }, f.label + (f.optional ? ' (optional)' : '')),
+      el(
+        'label',
+        { htmlFor: id },
+        ((f.kind === 'textarea' && values.file) || f.label) + (f.optional ? ' (optional)' : '')
+      ),
       input,
       f.hint ? el('span', { className: 'hint', id: id + '-hint' }, f.hint) : null
     );
@@ -1757,11 +1798,12 @@ $('check').onclick = async () => {
     $('checked').textContent = x.message;
     return;
   }
-  do {
-    await refresh();
+  await refresh();
+  while (state && state.checking) {
     await pause(2500);
-  } while (state && state.checking);
-  location.reload();
+    await refresh();
+  }
+  if (!dialog.open) location.reload();
 };
 $('theme').value = document.documentElement.dataset.theme || '';
 $('theme').onchange = () => {

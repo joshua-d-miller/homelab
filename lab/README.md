@@ -123,7 +123,7 @@ Terraform and OpenTofu work the same way at home as they do at work, whether the
 | **Desired state.** The code says how things should be, not the steps to get there | Read `opnsense/main.tf` beside `opnsense/sites.json`. One block covers every site in the list |
 | **Plan, then apply.** See the change before it happens | `lab opnsense plan`. It should say "No changes" |
 | **Import.** Take over something that already exists | Read the `import` block in `opnsense/main.tf`, then run `lab import-blocklists` and plan again. Your settings came in, and nothing changed |
-| **Generated code.** OpenTofu can write the code for what exists | Run **Copy settings into the code** and read `opnsense/settings.tf`. Change a description there, plan, then run **Check everything against the code** |
+| **Generated code.** OpenTofu can write the code for what exists | Run **Copy settings into the code** and read `opnsense/settings.tf`. Press **Edit** on it under Code, change a description and read the preview |
 | **State.** What the tool believes it made | `lab opnsense state list`. The file is encrypted, and never in git |
 | **Drift.** Someone changed it by hand | Edit the description of a published site's DNS override in OPNsense. Run `lab check` and see it fail, then `lab job match-all` to put it back |
 | **Guard rails.** Some things should never be deleted by accident | Find `prevent_destroy`. Remove a policy from `blocklists.json`, plan, read the refusal, then put it back |
@@ -184,7 +184,7 @@ The page runs from a git repository on your own server, in `/opt/homelab-private
 
 Logins are in neither. They are in `/etc/lab/secrets.json`, outside git and outside the backup. The state of OpenTofu is encrypted and outside git too.
 
-The **Code** tab shows the OpenTofu files, each marked Public or Local.
+The **Code** tab shows the OpenTofu files, each marked Public or Local. **Edit** on a local one changes it here: the preview shows what it does to the real system, and nothing is saved before you press Apply. `settings.tf` may only hold plain settings, so nobody can use it to read a login or run a program.
 
 If you change a public file by hand, the next update shows your change and replaces it. To keep something of your own, put it in `local/`.
 
@@ -288,6 +288,7 @@ The page has no name until Nginx Proxy Manager is back, so use `pct exec <infra 
 
 The code holds what you want, the backups hold what can't be written down. These jobs keep them together:
 
+- **Changed by hand.** The nightly check names everything in OPNsense and Proxmox that is not as the code says, and what is new there. **Keep it** copies that one change into the code. **Put it back** undoes it in the real system. The Wi-Fi, Firewall and Tailscale pages ask the same for theirs.
 - **Copy settings into the code** lets OpenTofu write `settings.tf` from what a system has now. From OPNsense: VLANs, DHCP ranges, DNS settings, names and forwards, outbound NAT and port forwards. From Proxmox: backup jobs and storage. It only goes in if OpenTofu then sees nothing to change. From Home Assistant it copies the automations, scripts and scenes made in its editor, what each HomeKit bridge shows in Apple Home, and the names of the Meross devices, into `homeassistant/`. It also takes `configuration.yaml`, your packages and Python scripts as they are, but never `secrets.yaml`, nor a file with a login written in it. Putting files back restarts Home Assistant, and if it does not accept them, the old ones return at once. What it can't write down exactly is left out, and the job says why.
 - **Copy settings into the code** with **Containers** writes down the number, address and size of each container that a recipe can build. The nightly backup does this by itself too.
 - **Copy Omada into the code** does the same for the Wi-Fi networks, the access points and switches, and what each switch port does. It also writes down everything else Omada shows about access points and switches: which networks ask RADIUS and which server, radios, port profiles, networks, rules, filters and schedules. Passwords and the RADIUS secret are left out. The check says when one of those is different, but only Omada itself can change them. To get all of it back at once, passwords included, **Rebuild from git** puts Omada's nightly backup back.

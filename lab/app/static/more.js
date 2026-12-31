@@ -1407,6 +1407,15 @@ async function showCode() {
       el('p', {}, el('a', { href: '#code' }, 'All files')),
       el('h2', {}, f.path),
       el('p', { className: 'lead' }, origin(f), ' ' + f.about),
+      f.job
+        ? el(
+            'div',
+            { className: 'row' },
+            button('Edit', () => run(f.job, { file: f.path, mark: f.mark, text: f.text }), '')
+          )
+        : f.local
+          ? null
+          : el('p', { className: 'hint' }, 'The same for everyone, so an update would undo a change made here.'),
       text
     );
   }

@@ -19,8 +19,8 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import datetime, ipaddress, json, re, socket, ssl, time
 
-import addons, adopt, boards, collect, containers, firewall, house, lists, modules, netmap, rebuild
-import tailnet, updates, upgrade, wifi
+import addons, adopt, boards, byhand, collect, containers, editor, firewall, house, lists
+import modules, netmap, rebuild, tailnet, updates, upgrade, wifi
 from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox, Remote, Tailscale, tls
 from code_tools import Code, reservation
 from jobkit import Field, Job, Plan, Step, Stop, snapshot, together
@@ -1541,6 +1541,8 @@ JOBS = {
         *rebuild.JOBS,
         *house.JOBS,
         *adopt.JOBS,
+        *byhand.JOBS,
+        *editor.JOBS,
         *upgrade.JOBS,
         *addons.every("JOBS"),
         *firewall.JOBS,

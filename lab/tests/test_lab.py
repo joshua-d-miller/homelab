@@ -43,7 +43,8 @@ sys.path[:0] = [str(TMP / "repo/app"), str(HERE)]
 from unittest import mock
 
 # noqa: E402
-import addons, adopt, house, boards, cli, clients, collect, containers, firewall, icon, jobs
+import addons, adopt, house, boards, byhand, cli, clients, collect, containers, editor, firewall
+import icon, jobs
 import lab as labs, lists, live, modules, netmap, page, push, rebuild, roadmap, rules, server, source
 import speed, tailnet, updates, upgrade, watch, wifi
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
@@ -2497,6 +2498,198 @@ class Source(unittest.TestCase):
             self.assertNotIn("opnsense/secret.tfstate", got)
             self.assertIn("resource", got["opnsense/main.tf"]["text"])
             self.assertEqual([p for p, f in got.items() if not f["about"]], [])
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | ByHand | ###
+### ---------- ###
+# Changes made outside the code, and files edited on the page.
+class ByHand(unittest.TestCase):
+    NAME = "opnsense_unbound_host_override"
+    TF = (
+        f'# Mine\nresource "{NAME}" "a" {{\n  description = "A"\n}}\n\n'
+        f'resource "{NAME}" "b" {{\n  description = "B"\n}}\n'
+    )
+
+    def ctx(self, **files):
+        files = {f.replace("__", "/"): x for f, x in files.items()}
+        code = mock.Mock(maybe=files.get, write=files.__setitem__, neat=lambda part, text: text)
+        code.read = lambda f: copy.deepcopy(files[f])
+        code.named.return_value = {self.NAME: {"1": "a", "2": "b"}, "listed": {"3"}}
+        return mock.Mock(code=code, files=files)
+
+    def tofu(self, changes, found=None, after=None):
+        return mock.Mock(changes=changes, found=found or {}, after=after or {}, text="plan")
+
+    def test_the_check_names_what_changed_and_what_is_new(self):
+        ctx = self.ctx(**{lists.FILE: {}, firewall.FILE: {}})
+        a = self.NAME + ".a"
+        ctx.code.plan.return_value = self.tofu({a: "update", self.NAME + ".b": "create"})
+        rows = [{"uuid": c * 36, "hostname": f"n{c}"} for c in "45"]
+        ctx.opnsense.call.return_value = {"rows": rows}
+        ctx.code.named.return_value = {self.NAME: {"4" * 36: "a"}, "listed": set()}
+        items, unread = byhand.look(ctx, {})
+        self.assertEqual(
+            [(x["text"], x["how"]) for x in items],
+            [
+                ("OPNsense: DNS name a", "changed"),
+                ("OPNsense: DNS name b", "gone"),
+                ("OPNsense: DNS name n5", "new"),
+            ],
+        )
+        self.assertEqual(unread, [])
+        ctx.opnsense.call.side_effect = clients.ApiError("no answer")
+        self.assertEqual(byhand.look(ctx, {})[1], ["OPNsense, DNS name: no answer"])
+
+    def test_keep_changes_one_block_and_leaves_the_rest(self):
+        new = self.TF.replace('"A"', '"New"')
+        ctx, a = self.ctx(**{"opnsense/settings.tf": self.TF, lists.FILE: {}, firewall.FILE: {}}), (
+            self.NAME + ".a"
+        )
+        b = self.NAME + ".b"
+        there = {a: {"id": "1", "description": "New"}}
+        ctx.code.written.return_value = (
+            f'resource "{self.NAME}" "a" {{\n  description = "New"\n}}\n'
+        )
+        ctx.code.plan.side_effect = [
+            self.tofu({a: "update", b: "update"}, there, {a: {"description": "A"}}),
+            self.tofu({b: "update"}),
+        ]
+        plan = byhand.keep(ctx, {"change": "opnsense|" + a})
+        self.assertIn('description: "New" in OPNsense, "A" in the code', plan.lines)
+        plan.steps[0].do()
+        text = ctx.files["opnsense/settings.tf"]
+        self.assertTrue(text.startswith("# Mine\n"))
+        self.assertIn('"New"', text)
+        self.assertNotIn('"A"', text)
+        self.assertIn('  description = "B"', text)
+        plan.steps[0].undo()
+        self.assertEqual(ctx.files["opnsense/settings.tf"], self.TF)
+        # not exactly the same in the code: nothing goes in
+        ctx.code.plan.side_effect = [self.tofu({a: "update"}, there), self.tofu({a: "update"})]
+        self.assertRaisesRegex(jobs.Stop, "exactly", byhand.keep, ctx, {"change": "opnsense|" + a})
+        self.assertNotIn('"b"', byhand.swap(new, self.NAME, "b", ""))
+
+    def test_keep_in_the_lists(self):
+        mac = "02:00:00:00:00:77"
+        lamp = {"address": "10.0.20.77", "name": "Lamp", "subnet": "s", "host": "lamp"}
+        ctx = self.ctx(
+            opnsense__x="",
+            **{
+                "opnsense/reservations.json": {mac: lamp},
+                "opnsense/blocklists.json": {"p": {"type": ["b", "a"], "allowlists": []}},
+                "opnsense/allowed.json": {"hour.example.com": {}},
+            },
+        )
+        now = {"ip_address": "10.0.20.78", "description": "Lava", "subnet_id": "s"}
+        self.assertEqual(
+            byhand.row(ctx, "device", mac, now)[1][mac],
+            {**lamp, "address": "10.0.20.78", "name": "Lava"},
+        )
+        self.assertEqual(byhand.row(ctx, "device", mac, None)[1], {})
+        self.assertNotIn("host", byhand.row(ctx, "device", "lamp", None)[1][mac])
+        now = {"type": ["a", "b"], "allowlists": ["ok.example.com", "hour.example.com"], "id": "p"}
+        self.assertEqual(
+            byhand.row(ctx, "policy", "p", now)[1]["p"],
+            {"type": ["b", "a"], "allowlists": ["ok.example.com"]},
+        )
+
+    def test_put_back_touches_one_thing(self):
+        ctx, a = self.ctx(**{lists.FILE: {}, firewall.FILE: {}}), self.NAME + ".a"
+        ctx.code.plan.return_value = self.tofu({a: "update"})
+        plan = byhand.put_back(ctx, {"change": "opnsense|" + a})
+        self.assertEqual(ctx.code.plan.call_args.kwargs["only"], a)
+        self.assertEqual(plan.lines, ["Put DNS name a back"])
+        self.assertRaisesRegex(
+            jobs.Stop, "delete it in OPNsense", byhand.put_back, ctx, {"change": "opnsense|+x|1"}
+        )
+        ctx.code.plan.return_value = self.tofu({})
+        self.assertRaisesRegex(
+            jobs.Stop, "as the code says again", byhand.put_back, ctx, {"change": "opnsense|" + a}
+        )
+
+    def test_settings_can_not_hold_a_program(self):
+        editor.plain("opnsense", self.TF + "# a comment (with this) and var.x\n")
+        editor.plain("opnsense", self.TF.replace('"A"', '"a (b) var.x # 1.5 $${x}"'))
+        editor.plain("opnsense", self.TF.replace('"A"', '["a", "b"]\n  n = 1.5'))
+        for bad in (
+            "var.state_passphrase",
+            '"${var.x}"',
+            '"a%{ if true }b%{ endif }"',
+            'file("/etc/x")',
+            "(var #x\n.state_passphrase)",
+            "(var/* */.x)",
+            'var["x"]',
+            "<<A\nx\nA",
+            '"A"\n  provisioner "local-exec" {\n    command = "id"\n  }',
+        ):
+            with self.subTest(bad):
+                self.assertRaises(jobs.Stop, editor.plain, "opnsense", self.TF.replace('"A"', bad))
+        for block in (
+            'resource "terraform_data" "x" {\n}\n',
+            "locals {\n}\n",
+            'data "x" "y" {\n}\n',
+        ):
+            self.assertRaises(jobs.Stop, editor.plain, "opnsense", self.TF + block)
+
+    def test_only_your_own_files_can_be_edited(self):
+        self.assertEqual(editor.which("opnsense/settings.tf", True), "edit-code")
+        self.assertEqual(editor.which("tailscale/policy.hujson", True), "edit-policy")
+        self.assertEqual(editor.which("homeassistant/config/packages/fan.yaml", True), "edit-code")
+        for path, local in (
+            ("opnsense/main.tf", False),
+            ("opnsense/rules.json", False),
+            ("opnsense/adopt.json", True),
+            ("opnsense/versions.tf", True),
+            ("omada/settings.json", True),
+        ):
+            self.assertEqual(editor.which(path, local), "", path)
+
+    def test_an_edit_shows_first_and_saves_after(self):
+        root = TMP / "edit"
+        (root / "opnsense").mkdir(parents=True)
+        self.addCleanup(shutil.rmtree, root)
+        file = "opnsense/settings.tf"
+        (root / file).write_text(self.TF)
+        ctx = self.ctx(**{file: self.TF, lists.FILE: {}, firewall.FILE: {}})
+        ctx.root = root
+        go = lambda text, mark=editor.mark(self.TF): editor.edit(
+            ctx, {"file": file, "mark": mark, "text": text}
+        )
+        self.assertRaisesRegex(jobs.Stop, "since you opened it", go, "x", "0" * 16)
+        self.assertRaisesRegex(jobs.Stop, "Nothing is different", go, self.TF.strip())
+        ctx.code.differs.return_value = True
+        new = self.TF.replace('"A"', '"New"')
+        self.assertRaisesRegex(jobs.Stop, "not as the code says yet", go, new)
+        ctx.code.differs.return_value = False
+        ctx.code.plan.return_value = self.tofu({self.NAME + ".a": "delete"})
+        plan = go(new)
+        self.assertIn("OPNsense: Delete DNS name a", plan.lines)
+        self.assertIn("deleted", plan.warning)
+        self.assertEqual(ctx.files[file], self.TF)
+        ctx.code.plan.return_value = self.tofu({'module.container["x"].y': "delete"})
+        self.assertRaisesRegex(jobs.Stop, "delete a container", go, new)
+        ctx.code.plan.return_value = self.tofu({})
+        plan = go(new)
+        self.assertIn("Nothing in OPNsense changes", plan.lines)
+        plan.steps[0].do()
+        self.assertEqual(ctx.files[file], new)
+
+    def test_a_file_of_our_own_jobs_is_only_there_while_it_is_read(self):
+        ctx, seen = self.ctx(**{"omada/wifi.json": {"a": 1}}), []
+
+        def job(ctx, v):
+            seen.append(ctx.code.read("omada/wifi.json"))
+            return jobs.Plan(["Change it"], [jobs.Step("Send", lambda: None)])
+
+        plan = editor.other(ctx, job, {"omada/wifi.json": {"a": 2}}, ["Change omada/wifi.json"])
+        self.assertEqual((seen, ctx.files["omada/wifi.json"]), ([{"a": 2}], {"a": 1}))
+        self.assertEqual([s.label for s in plan.steps], ["Save it in the code", "Send"])
+        for said, fails in (("Omada already matches the code", False), ("No such network", True)):
+            job = mock.Mock(side_effect=jobs.Stop(said))
+            go = lambda: editor.other(ctx, job, {"omada/wifi.json": {"a": 3}}, [])
+            self.assertRaises(jobs.Stop, go) if fails else self.assertEqual(len(go().steps), 1)
+            self.assertEqual(ctx.files["omada/wifi.json"], {"a": 1})
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------- ###

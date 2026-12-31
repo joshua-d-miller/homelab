@@ -20,7 +20,7 @@
 import contextlib, datetime, fcntl, json, os, pathlib, secrets as random, subprocess
 import threading, time
 
-import collect, firewall, jobs, lists, modules, push, roadmap, rules, speed, tailnet
+import byhand, collect, firewall, jobs, lists, modules, push, roadmap, rules, speed, tailnet
 import updates, watch, wifi
 from clients import ApiError, HomeAssistant
 
@@ -139,6 +139,7 @@ class Lab:
                     "error": error,
                 }
         self.remember_rules()
+        self.byhand = []
         mine = (
             [("tailscale", "Tailscale matches the code", self.check_tailscale)]
             if self.code("tailscale/policy.hujson").strip()
@@ -163,6 +164,7 @@ class Lab:
                         f"{SOURCES[key]}: "
                         f"{status['sources'].get(key, {}).get('error') or 'its module is off'}"
                     )
+        status["byhand"] = self.byhand
         status["at"] = now()
         if tell:
             status["told"] = self.tell(status)
@@ -185,22 +187,17 @@ class Lab:
             status["told"] = self.tell(status, watch.IDS)
             save(STATE / "status.json", status)
 
+    # What was changed by hand stays in the status, so the page can ask about each.
     def check_code(self, facts, settings):
-        code = jobs.Code(ROOT, STATE, self.settings, self.secrets)
+        ctx = self.context()
         try:
-            differs = code.differs("opnsense")
-            if self.code("proxmox/settings.tf") and code.differs("proxmox"):
-                raise rules.Broken(
-                    "a setting of Proxmox was changed outside the code. 'Check everything against "
-                    "the code' shows what"
-                )
+            self.byhand, unread = byhand.look(ctx, facts)
         except ApiError as e:
             raise rules.Unknown(str(e)) from None
-        if differs:
-            raise rules.Broken(
-                "a setting managed here was changed somewhere else. 'Check everything "
-                "against the code' shows what"
-            )
+        if self.byhand:
+            raise rules.Broken("; ".join(f"{x['text']} ({x['how']})" for x in self.byhand))
+        if unread:
+            raise rules.Unknown("; ".join(unread))
         more = [
             n
             for n, f in (

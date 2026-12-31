@@ -120,6 +120,17 @@ label {
   align-self: start;
 }
 
+.by-hand {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 8px;
+}
+.by-hand span {
+  flex: 1 1 260px;
+}
+
 #job-search {
   max-width: 460px;
   margin-bottom: 18px;
