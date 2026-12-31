@@ -247,7 +247,12 @@ $(lsblk -dno PATH,SIZE,MODEL,TRAN | grep 'usb$' || echo "  none")"
     rm -rf "$WORK"
     sgdisk -e "$disk" >/dev/null
     sgdisk -n "0:${start}M:0" -t 0:8300 -c 0:LAB "$disk" >/dev/null
-    blockdev --rereadpt "$disk"
+    # The system looks at a changed disk by itself, and until it is done nobody else may read it again.
+    for _ in $(seq 10); do
+        udevadm settle
+        blockdev --rereadpt "$disk" 2>/dev/null && break
+        sleep 1
+    done
     udevadm settle
     part="$(lsblk -no PATH,PARTLABEL "$disk" | awk '$2 == "LAB" {print $1}')"
     [ -b "$part" ] || die "The partition for the backup was not made"
