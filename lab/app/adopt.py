@@ -153,6 +153,11 @@ def copy_settings(ctx, v):
         except ApiError as e:
             if known.get(kind):  # leaving it out now would look like deleting it
                 raise Stop(f"The {what} part can't be read, so nothing was changed. {e}") from None
+            if "Datastore.Allocate" in str(e):
+                e = (
+                    "The page isn't allowed to, on purpose: that right would also let it delete "
+                    "backups. A new Proxmox makes its standard storage by itself"
+                )
             notes.append(f"Not copied: {what}. {e}")
     old = ctx.code.maybe(file)
 

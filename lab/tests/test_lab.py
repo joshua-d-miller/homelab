@@ -3767,6 +3767,76 @@ class Wifi(unittest.TestCase):
         self.air.people = self.air.people[1:]
         self.stops("can't tell which port", "change-port", **port(4, on="no"))
 
+    # Everything else is copied without a password, compared, and never changed.
+    def test_the_rest_of_omada_is_in_the_code(self):
+        code = self.files[wifi.REST]
+        self.assertEqual(
+            code["RADIUS profiles"]["Firewall"],
+            {
+                "servers": [{"address": "10.0.10.1", "port": 1812}],
+                "accounting": False,
+                "sets_vlan": True,
+            },
+        )
+        asks = code["networks that ask RADIUS"]["networks that ask RADIUS"]
+        self.assertEqual((asks["networks"], asks["profile"]), ([MAIN], "Firewall"))
+        self.assertEqual(
+            code["port profiles"]["All"],
+            {"untagged": "Main (VLAN 1)", "tagged": ["IoT (VLAN 20)"], "also_untagged": []},
+        )
+        self.assertEqual(
+            {k: v for k, v in code["radios"].items() if k.startswith("Basement")},
+            {
+                "Basement, 2.4 GHz": {
+                    "on": True,
+                    "channel": "6",
+                    "width": "20 MHz",
+                    "power": "14 dBm",
+                },
+                "Basement, 5 GHz": {
+                    "on": True,
+                    "channel": "automatic",
+                    "width": "automatic, up to 160 MHz",
+                    "power": "automatic",
+                },
+                "Basement, 6 GHz": {"on": False},
+            },
+        )
+        self.assertEqual(code["speed limits"], {"Default": {"downLimit": 0, "name": "Default"}})
+        self.assertEqual(code["SSH"]["SSH"], {"sshEnable": False, "somePassword": "(left out)"})
+        secrets = [d["pskSetting"]["securityKey"] for d in self.air.ssids.values()]
+        text = json.dumps(self.files)
+        for word in ("SECRET", *filter(None, secrets)):
+            self.assertNotIn(word, text)
+        self.stops("already has everything", "copy-wifi")
+        # a change made from the page is no difference
+        done = [
+            self.go("edit-wifi", **self.edit(GUEST, hidden="yes")),
+            self.go("change-omada-device", device=self.AP, name="Loft", light="keep"),
+        ]
+        self.assertIn("Loft, 5 GHz", self.files[wifi.REST]["radios"])
+        self.stops("already matches", "match-wifi")
+        for p in reversed(done):
+            self.back(p)
+        self.assertEqual(self.files[wifi.REST], code)
+        self.air.calls = []
+
+        self.air.mac_auth["enable"] = False
+        self.air.radio["radioSetting2g"]["channel"] = "11"
+        self.stops("Different in Omada: networks that ask RADIUS, .* This job can't", "match-wifi")
+        self.stops(r"Different .* RADIUS, Basement, 2.4 GHz \(radios\), Upstairs", "match-wifi")
+        self.assertEqual(self.air.calls, [])
+        self.air.mac_auth = None
+        self.stops("Not checked: networks that ask RADIUS. Omada answered", "match-wifi")
+        # what can't be read is not taken for gone
+        self.air.radius, radius = None, self.air.radius
+        p = self.go("copy-wifi")
+        self.assertIn("RADIUS profiles", self.files[wifi.REST])
+        self.assertTrue(any("Changed: Basement, 2.4 GHz (radios)" in x for x in p.lines))
+        self.air.radius = radius
+        self.back(p)
+        self.assertEqual(self.files[wifi.REST], code)
+
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------------ ###
 ### | TailscaleRules | ###

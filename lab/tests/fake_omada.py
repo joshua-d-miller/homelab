@@ -171,6 +171,51 @@ class FakeOmada:
                 "apMac": "AA-00-00-00-00-02",
             },
         ]
+        self.radius = [
+            {
+                "radiusProfileId": "r1",
+                "name": "Firewall",
+                "authServer": [
+                    {
+                        "radiusServerIp": "10.0.10.1",
+                        "radiusPort": 1812,
+                        "radiusPwd": "SECRET-shared",
+                    }
+                ],
+                "radiusAccountingEnable": False,
+                "wirelessVlanAssignment": True,
+                "coaPassword": "SECRET-coa",
+            }
+        ]
+        self.mac_auth = {
+            "enable": True,
+            "ssids": [{"ssidId": "a", "ssidName": MAIN}],
+            "radiusProfileId": "r1",
+            "macFormat": 0,
+        }
+        self.radio = {
+            "radioSetting2g": {
+                "radioEnable": True,
+                "channel": "6",
+                "channelWidth": "2",
+                "txPowerLevel": 3,
+                "txPower": 14,
+            },
+            "radioSetting5g": {
+                "radioEnable": True,
+                "channel": "0",
+                "channelWidth": "8",
+                "txPowerLevel": 4,
+                "txPower": 23,
+            },
+            "radioSetting5g1": None,
+            "radioSetting6g": {"radioEnable": False},
+        }
+        self.settings = {
+            "/roaming": {"roaming": {"fastRoaming": True}},
+            "/rate-limit-profiles": [{"name": "Default", "downLimit": 0, "nextExecute": 5}],
+            "/ssh": {"sshEnable": False, "somePassword": "SECRET-ssh"},
+        }
         self.lights, self.calls, self.ignore, self.adopt_error, self.next_address = (
             {},
             [],
@@ -188,7 +233,15 @@ class FakeOmada:
         if end.endswith("/ssids"):
             return [{"ssidId": k, "name": s["name"]} for k, s in self.ssids.items()]
         if end == "/lan-profiles":
-            return [{"id": k, "name": n} for k, n in self.names.items()]
+            return [
+                {"id": k, "name": n, "nativeNetworkId": "n1", "tagNetworkIds": ["n2"]}
+                for k, n in self.names.items()
+            ]
+        if end == "/lan-networks":
+            return [
+                {"id": "n1", "name": "Main", "vlan": 1},
+                {"id": "n2", "name": "IoT", "vlan": 20},
+            ]
         if end == "/clients":
             return copy.deepcopy(self.people)
         raise ApiError("Omada said: not faked " + path)
@@ -210,6 +263,14 @@ class FakeOmada:
         if end.endswith("/general-config"):
             mac = end.split("/")[-2]
             return {"name": self.rows[mac]["name"], "ledSetting": self.lights.get(mac, 2)}
+        if end == "/profiles/radius":
+            return copy.deepcopy(self.radius)
+        if end == "/mac-auth":
+            return copy.deepcopy(self.mac_auth)
+        if end.endswith("/radio-config"):
+            return copy.deepcopy(self.radio)
+        if end in self.settings:
+            return copy.deepcopy(self.settings[end])
         if end.endswith("/adopt-result"):
             return {"adoptErrorCode": self.adopt_error}
         raise ApiError("Omada said: not faked " + path)

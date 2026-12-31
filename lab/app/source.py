@@ -42,6 +42,7 @@ ABOUT = {
     "adopt-lists.json": "The same, for the named lists",
     "wifi.json": "The Wi-Fi networks, without their passwords",
     "devices.json": "The access points and switches, and what each port does",
+    "settings.json": "All other Omada settings, such as RADIUS and radios, without passwords",
     "automations.yaml": "The automations made in Home Assistant's editor",
     "scripts.yaml": "The scripts made there",
     "scenes.yaml": "The scenes made there",

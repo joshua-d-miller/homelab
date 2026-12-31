@@ -25,6 +25,7 @@ from code_tools import reservation
 from jobkit import Field, Job, Plan, Step, Stop
 
 FILE, GEAR = "omada/wifi.json", "omada/devices.json"
+REST = "omada/settings.json"  # what is only compared, see rest()
 BANDS = {"2.4": 1, "5": 2, "6": 4}
 # name, Omada's version, protected frames
 SECURITY = {"wpa2": ("WPA2 only (older smart devices)", 2, 3), "wpa23": ("WPA2 and WPA3", 4, 2)}
@@ -364,10 +365,21 @@ def took(ctx, want):
 ### | keep | ###
 ### -------- ###
 # The step that saves the networks in the code.
-def keep(ctx, old, new):
-    return Step(
-        "Save it in the code", lambda: ctx.code.write(FILE, new), lambda: ctx.code.write(FILE, old)
-    )
+def keep(ctx, old, new, parts=("Wi-Fi details", "networks that ask RADIUS")):
+    was = ctx.code.maybe(REST)
+
+    # What else Omada now says about it goes along, or a check would find it different.
+    def save():
+        ctx.code.write(FILE, new)
+        if was is not None and parts:
+            ctx.code.write(REST, {**was, **rest(ctx, ctx.fresh("omada"), parts)[0]})
+
+    def back():
+        ctx.code.write(FILE, old)
+        if was is not None:
+            ctx.code.write(REST, was)
+
+    return Step("Save it in the code", save, back)
 
 STILL = (
     "Is your phone back on the Wi-Fi, and does a website open? If you lose this page, wait "
@@ -595,6 +607,245 @@ def gear(ctx, facts):
     return out
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | rest | ###
+### -------- ###
+# Everything else Omada is set to, which a job here can't change but the code
+# should know. RADIUS answers hold the shared secret, so its fields are picked
+# by name. The rest goes through plain(). Also returns {part: why Omada
+# didn't show it}. only: just these parts.
+def rest(ctx, facts, only=()):
+    api, out, unread = ctx.omada, {}, {}
+
+    def radius():
+        return {
+            r["name"]: {
+                "servers": [
+                    {"address": x.get("radiusServerIp"), "port": x.get("radiusPort")}
+                    for x in r.get("authServer") or []
+                ],
+                "accounting": bool(r.get("radiusAccountingEnable")),
+                "sets_vlan": bool(r.get("wirelessVlanAssignment")),
+            }
+            for r in api.get(api.site + "/profiles/radius")
+        }
+
+    def asks():
+        r = api.get(api.site + "/mac-auth")
+        if not r.get("enable"):
+            return {"networks that ask RADIUS": {"on": False}}
+        name = {x["radiusProfileId"]: x["name"] for x in api.get(api.site + "/profiles/radius")}
+        return {
+            "networks that ask RADIUS": {
+                "on": True,
+                "networks": sorted(x["ssidName"] for x in r.get("ssids") or []),
+                "profile": name.get(r.get("radiusProfileId"), ""),
+                "mac_format": r.get("macFormat"),
+                "empty_password": bool(r.get("emptyPwdEnable")),
+            }
+        }
+
+    def port_profiles():
+        nets = {
+            n["id"]: f"{n['name']} (VLAN {n.get('vlan')})"
+            for n in api.pages(api.site + "/lan-networks")
+        }
+        named = lambda ids: sorted(nets.get(i, "?") for i in ids or [])
+        return {
+            r["name"]: {
+                "untagged": nets.get(r.get("nativeNetworkId"), ""),
+                "tagged": named(r.get("tagNetworkIds")),
+                "also_untagged": named(r.get("untagNetworkIds")),
+            }
+            for r in api.pages(api.site + "/lan-profiles")
+        }
+
+    def radios():
+        return {
+            f"{d['name']}, {band} GHz": radio(r)
+            for d in facts["devices"]
+            if d["type"] == "ap"
+            for found in [api.get(f"{api.site}/aps/{d['mac']}/radio-config")]
+            for key, band in RADIOS.items()
+            if (r := found.get(key))
+        }
+
+    def other(path, label):
+        end = api.site + "/" + path.removesuffix("*")
+        got = api.pages(end) if path.endswith("*") else api.get(end)
+        if not isinstance(got, list):
+            return {label: plain(got)}
+        return {
+            f"{r.get('name') or r.get('description') or n}": plain(r) for n, r in enumerate(got, 1)
+        }
+
+    def per_ap(path):
+        return {
+            d["name"]: plain(api.get(f"{api.site}/aps/{d['mac']}/{path}"))
+            for d in facts["devices"]
+            if d["type"] == "ap"
+        }
+
+    for part, read in (
+        ("RADIUS profiles", radius),
+        ("networks that ask RADIUS", asks),
+        ("port profiles", port_profiles),
+        ("radios", radios),
+        ("Wi-Fi details", lambda: {n: plain(d) for n, d in Air(ctx).found.items()}),
+        *(
+            (label, lambda path=path, label=label: other(path, label))
+            for path, label in OF_SITE.items()
+        ),
+        *((label, lambda path=path: per_ap(path)) for path, label in OF_AP.items()),
+    ):
+        if only and part not in only:
+            continue
+        try:
+            out[part] = read()
+        except ApiError as e:
+            unread[part] = str(e)
+        except (AttributeError, KeyError, TypeError):
+            unread[part] = "Omada answered in a way this page doesn't know"
+    return out, unread
+
+RADIOS = {
+    "radioSetting2g": "2.4",
+    "radioSetting5g": "5",
+    "radioSetting5g1": "5 (first)",
+    "radioSetting5g2": "5 (second)",
+    "radioSetting6g": "6",
+}
+WIDTHS = {
+    "2": "20 MHz",
+    "3": "40 MHz",
+    "4": "automatic, up to 40 MHz",
+    "5": "80 MHz",
+    "6": "automatic, up to 80 MHz",
+    "7": "160 MHz",
+    "8": "automatic, up to 160 MHz",
+    "9": "240 MHz",
+    "10": "320 MHz",
+}
+# Settings of the whole site. A * is a list that comes in pages. Left out on
+# purpose: the login for the devices, SNMP, mail and RADIUS users.
+OF_SITE = {
+    "lan-networks*": "networks",
+    "profiles/groups": "address groups",
+    "acls/eap-acls*": "access point rules",
+    "acls/osw-acls*": "switch rules",
+    "mac-filter": "MAC filter",
+    "mac-filters/allow*": "MAC filter, allowed",
+    "mac-filters/deny*": "MAC filter, blocked",
+    "dot1x": "802.1X on switches",
+    "dot1x/eap": "802.1X on access points",
+    "roaming": "fast roaming",
+    "band-steering": "band steering",
+    "beacon-control": "beacons and airtime",
+    "multicast-rate-limit": "multicast limit",
+    "channel-limit": "outdoor channel limit",
+    "rfPlanning": "Wi-Fi optimization",
+    "rrm/config": "automatic radio management",
+    "mesh": "mesh",
+    "network-security/wireless-ids": "Wi-Fi attack detection",
+    "network-security/wireless-ips": "Wi-Fi attack prevention",
+    "rate-limit-profiles": "speed limits",
+    "time-range-profiles": "time ranges",
+    "reboot-schedules": "restart schedules",
+    "poe-schedules*": "PoE schedules",
+    "port-schedules*": "port schedules",
+    "ap-groups*": "access point groups",
+    "ap-oui-rules*": "VLAN by brand, access points",
+    "switch-oui-rules*": "VLAN by brand, switches",
+    "url-filters/eap*": "website filters",
+    "setting/service/mdns*": "mDNS rules",
+    "switch-qos/qos-rule*": "switch priorities",
+    "led": "lights",
+    "lldp": "LLDP",
+    "jumbo": "jumbo frames",
+    "lag-hash-alg": "link groups",
+    "remember-device": "remembered devices",
+    "ssh": "SSH",
+}
+OF_AP = {
+    "ip-setting": "address of access points",
+    "load-balance": "load balancing",
+    "ofdma": "OFDMA",
+    "qos": "priorities on access points",
+    "trunk-setting": "trunk",
+    "power-saving": "power saving",
+    "lldp": "LLDP on access points",
+}
+SECRET = re.compile(r"(?i)pass|pwd|psk|secret|key|token|community|private|account")
+MOVES = {"nextExecute", "remainingBinding", "interTimeStamp", "apNum"}  # change by themselves
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | plain | ###
+### --------- ###
+# An answer from Omada without anything that could be a login, and without
+# what changes by itself. Switches and numbers with such a name may stay.
+def plain(x, hide=False):
+    if isinstance(x, dict):
+        return {
+            k: plain(v, hide or bool(SECRET.search(k)))
+            for k, v in sorted(x.items())
+            if v is not None and k not in MOVES
+        }
+    if isinstance(x, list):
+        return [plain(v, hide) for v in x]
+    return "(left out)" if hide and isinstance(x, str) and x else x
+
+POWER = {0: "low", 1: "medium", 2: "high", 4: "automatic"}
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------- ###
+### | radio | ###
+### --------- ###
+# One radio in words. Its power in dBm only counts when it was set by hand.
+def radio(r):
+    if not r.get("radioEnable"):
+        return {"on": False}
+    channel, width, level = (
+        str(r.get("channel") or 0),
+        str(r.get("channelWidth")),
+        r.get("txPowerLevel"),
+    )
+    return {
+        "on": True,
+        "channel": "automatic" if channel == "0" else channel,
+        "width": WIDTHS.get(width, width),
+        "power": POWER.get(level, f"{r.get('txPower')} dBm"),
+    }
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | refused | ###
+### ----------- ###
+# One note for the parts Omada didn't show, by reason. An older controller or
+# a small switch doesn't have all of them.
+def refused(what, unread):
+    return [
+        f"{what}: {', '.join(p for p, w in unread.items() if w == why)}. {why}"
+        for why in dict.fromkeys(unread.values())
+    ]
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ----------- ###
+### | differs | ###
+### ----------- ###
+# One line for each thing in rest() that is not the same any more. A part
+# that couldn't be read is left out.
+def differs(was, now):
+    out = []
+    for part, rows in now.items():
+        old = was.get(part, {})
+        for name in sorted(old.keys() | rows.keys()):
+            if old.get(name) != rows.get(name):
+                verb = "New" if name not in old else "Gone" if name not in rows else "Changed"
+                out.append((verb, name if name == part else f"{name} ({part})"))
+    return out
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------- ###
 ### | keep_gear | ###
 ### ------------- ###
@@ -615,13 +866,21 @@ def keep_gear(ctx, mac, new, port=None):
         }
     else:
         rows = {**old, mac: {**d, **new}}
-    return [
-        Step(
-            "Save it in the code",
-            lambda: ctx.code.write(GEAR, rows),
-            lambda: ctx.code.write(GEAR, old),
-        )
-    ]
+    was = ctx.code.maybe(REST)
+
+    # Radios and the like are kept by the name of the access point.
+    def save():
+        ctx.code.write(GEAR, rows)
+        if was is not None and not port:
+            now = rest(ctx, ctx.fresh("omada"), ("radios", *OF_AP.values()))[0]
+            ctx.code.write(REST, {**was, **now})
+
+    def back():
+        ctx.code.write(GEAR, old)
+        if was is not None:
+            ctx.code.write(REST, was)
+
+    return [Step("Save it in the code", save, back)]
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------------- ###
@@ -695,8 +954,12 @@ def copy_wifi(ctx, v):
     has = gear(ctx, facts)
     if not new:
         raise Stop("Omada has no Wi-Fi networks")
-    if new == old and has == had:
-        raise Stop("The code already has everything as it is in Omada")
+    was = ctx.code.maybe(REST)
+    more, unread = rest(ctx, facts)
+    more = {**(was or {}), **more}  # what can't be read stays as it is in the code
+    notes = refused("Not copied", unread)
+    if new == old and has == had and more == (was or {}):
+        raise Stop(". ".join(["The code already has everything as it is in Omada", *notes]))
     changes = (
         [f"New: {n}" for n in new if n not in old]
         + [f"Gone: {n}" for n in old if n not in new]
@@ -708,19 +971,30 @@ def copy_wifi(ctx, v):
         + [f"New: {d['name']}" for m, d in has.items() if m not in had]
         + [f"Gone: {d['name']}" for m, d in had.items() if m not in has]
         + [f"Changed: {d['name']}" for m, d in has.items() if had.get(m, d) != d]
+        + (
+            [f"New: all other settings, such as {', '.join([*more][:4])}"]
+            if was is None and more
+            else [f"{verb}: {what}" for verb, what in differs(was or {}, more)]
+        )
+        + notes
     )
     return Plan(
         [
             f"Copy {len(new)} Wi-Fi networks and {len(has)} devices from Omada into the code. "
-            "Nothing in Omada changes, and passwords are left out",
+            "Nothing in Omada changes. Passwords and the RADIUS secret are left out",
             *changes,
         ],
         [
-            keep(ctx, old, new),
+            keep(ctx, old, new, ()),
             Step(
                 "Save the devices in the code",
                 lambda: ctx.code.write(GEAR, has),
                 lambda: ctx.code.write(GEAR, had),
+            ),
+            Step(
+                "Save all other settings in the code",
+                lambda: ctx.code.write(REST, more),
+                lambda: ctx.code.write(REST, was),
             ),
         ],
     )
@@ -741,6 +1015,14 @@ def match_wifi(ctx, v):
     ] + [f"{n} is new in Omada. This job leaves it alone" for n in extra]
     plans, more = match_gear(ctx)
     notes += more
+    if (was := ctx.code.maybe(REST)) is not None:
+        have, unread = rest(ctx, ctx.fresh("omada"))
+        if other := differs(was, have):
+            notes.append(
+                f"Different in Omada: {', '.join(what for _, what in other)}. This job can't change "
+                "those. Change them in Omada, or copy Omada into the code if they are right"
+            )
+        notes += refused("Not checked", {p: why for p, why in unread.items() if p in was})
     if not wrong and not plans:
         raise Stop(". ".join(notes) or "Omada already matches the code")
     new = {**now, **{n: code[n] for n in wrong}}
