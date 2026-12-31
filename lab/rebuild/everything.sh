@@ -170,8 +170,10 @@ fi
 if pct status "$SYNCTHING_CTID" 2>/dev/null | grep running >/dev/null; then
     step "Putting this backup back in $SYNCTHING_CTID"
     pct exec "$SYNCTHING_CTID" -- mkdir -p "$DEST"
+    # The cat takes the padding at the end, or the first tar can fail on a closed pipe.
     tar -cf - --exclude=./homelab-private . |
-        pct exec "$SYNCTHING_CTID" -- tar -C "$DEST" --no-same-owner --skip-old-files -xf -
+        pct exec "$SYNCTHING_CTID" -- sh -c \
+            'tar -C "$1" --no-same-owner --skip-old-files -xf - && cat > /dev/null' sh "$DEST"
 fi
 
 step "Everything else, from the code"

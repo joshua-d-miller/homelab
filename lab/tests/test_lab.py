@@ -1401,6 +1401,25 @@ esac
         self.assertIn(f"cat {d}/.config/backrest/config.json", asked)
         self.assertNotIn("it's", "".join(asked))  # no password on a command line
 
+    def test_copy_into_a_container(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        (d / "from").mkdir()
+        (d / "from/file").write_text("x")
+        (d / "to").mkdir()
+        (d / "pct").write_text('#!/bin/sh\nshift 3\nexec "$@"\n')
+        (d / "pct").chmod(0o755)
+        loader = importlib.machinery.SourceFileLoader("remote", str(TMP / "repo/remote/lab-remote"))
+        remote = importlib.util.module_from_spec(importlib.util.spec_from_loader("remote", loader))
+        loader.exec_module(remote)
+        # So much padding that the sender fails if nobody reads it.
+        send = ["tar", "-b", "400", "-C", str(d / "from"), "-cf", "-", "file"]
+        with mock.patch.dict(os.environ, {"PATH": f"{d}:{os.environ['PATH']}"}):
+            self.assertEqual(remote.stream(send, "1", "tar", "-C", d / "to", "-xvf", "-"), "file\n")
+            for bad, get in ((["false"], "cat"), (send, "false"), (["echo", "x"], "tar")):
+                with self.assertRaises(SystemExit):
+                    remote.stream(bad, "1", get, *(["-xf", "-"] if get == "tar" else []))
+        self.assertEqual((d / "to/file").read_text(), "x")
+
     def test_the_usb_sticks_of_a_host(self):
         loader = importlib.machinery.SourceFileLoader("remote", str(TMP / "repo/remote/lab-remote"))
         remote = importlib.util.module_from_spec(importlib.util.spec_from_loader("remote", loader))

@@ -466,7 +466,8 @@ def house_put(name):
 def stream(source, ct, *cmd):
     out = subprocess.Popen(source, stdout=subprocess.PIPE)
     r = subprocess.run(
-        ["pct", "exec", ct, "--", *cmd],
+        # The cat takes tar's padding at the end, or the sender can fail on a closed pipe.
+        ["pct", "exec", ct, "--", "sh", "-c", '"$@" && cat > /dev/null', "sh", *cmd],
         stdin=out.stdout,
         text=True,
         stdout=subprocess.PIPE,
