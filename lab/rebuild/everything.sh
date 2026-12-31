@@ -34,6 +34,8 @@
 set -euo pipefail
 # So it never stops without a word.
 trap 'echo "Stopped at line $LINENO of $0" >&2' ERR
+# Ctrl+C reaches the program that is running, and this would go on with the next part.
+trap 'exit 130' INT
 
 CTID="${CTID:-106}"
 SYNCTHING_CTID="${SYNCTHING_CTID:-204}"
