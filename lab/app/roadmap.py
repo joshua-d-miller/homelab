@@ -89,7 +89,8 @@ def seen(step, facts, settings, lists):
         name = guests.get(int(m[1]))
         return (name == m[2], f"It is called {name}") if name else None
     if m := re.search(r'^set "(\w+)" to (true|false)\b', step, re.I):
-        on = settings.get(m[1], modules.on(settings, m[1]))
+        known = m[1] in modules.MODULES
+        on = modules.on(settings, m[1]) if known else settings.get(m[1], True)
         return on == (m[2].lower() == "true"), f"It is {str(on).lower()}"
     used = [b for b in (facts.get("opnsense") or {}).get("blocklists", []) if b["enabled"]]
     if m := re.search(r"\bremove (.+)$", step, re.I):

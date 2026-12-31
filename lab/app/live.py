@@ -500,7 +500,7 @@ def apps(s, k, facts):
 ### ------------- ###
 ### | minecraft | ###
 ### ------------- ###
-# Each world, from Crafty when it has a login here. Without one, only
+# Each world, from Crafty when that is on and has a login here. Otherwise only
 # whether it answers.
 def minecraft(s, k, facts):
     names, join = {p: n for n, p in s.get("minecraft_worlds", {}).items()}, s.get(
@@ -510,8 +510,9 @@ def minecraft(s, k, facts):
         {"name": n, "up": answers(s["minecraft_address"], p) is not None, "join": join.get(n, "")}
         for p, n in names.items()
     ]
-    if not k.get("crafty_token") or not s.get("crafty"):
-        return {"worlds": basic(), "detail": False, "url": s.get("crafty", "")}
+    url = s.get("crafty", "") if modules.on(s, "crafty") else ""
+    if not k.get("crafty_token") or not url:
+        return {"worlds": basic(), "detail": False, "url": url}
     try:
         c, worlds = Crafty(s, k), []
         for x in c.get("/servers"):
@@ -539,13 +540,13 @@ def minecraft(s, k, facts):
         return {
             "worlds": sorted(worlds, key=lambda w: w["name"]),
             "detail": True,
-            "url": s["crafty"],
+            "url": url,
         }
     except (ApiError, KeyError, TypeError) as e:  # Crafty being down doesn't mean the worlds are
         return {
             "worlds": basic(),
             "detail": False,
-            "url": s["crafty"],
+            "url": url,
             "problem": str(e) if isinstance(e, ApiError) else "Crafty gave an unexpected answer",
         }
 

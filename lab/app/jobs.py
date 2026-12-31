@@ -700,13 +700,21 @@ def load_site(ctx, name):
 ### --------- ###
 # Writes the list of published sites into Homepage.
 def tiles(ctx, sites):
-    if not ctx.settings.get("homepage", True):
-        return "skipped: Homepage is retired"
     data = "".join(
         f"{json.dumps(n)}\t{json.dumps(s['title'])}\t{json.dumps(s['description'])}\n"
         for n, s in sorted(sites.items())
     )
     ctx.remote.run("homepage", f"tiles {ctx.settings['domain']}", data)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------- ###
+### | tile_step | ###
+### ------------- ###
+# The step that brings Homepage up to date, if that module is on.
+def tile_step(ctx, label, new, old):
+    if not modules.on(ctx.settings, "homepage"):
+        return []
+    return [Step(label, lambda: tiles(ctx, new), lambda: tiles(ctx, old))]
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###
@@ -808,14 +816,14 @@ def publish_site(ctx, v):
             "access list",
             *(
                 [f"Homepage: a tile named {v['title']}"]
-                if ctx.settings.get("homepage", True)
+                if modules.on(ctx.settings, "homepage")
                 else []
             ),
         ],
         [
             Step("Add the DNS name", tf.apply, tf.undo),
             Step("Add the site to NPM", add, remove),
-            Step("Add the Homepage tile", lambda: tiles(ctx, new), lambda: tiles(ctx, old)),
+            *tile_step(ctx, "Add the Homepage tile", new, old),
             Step(
                 "Load it over HTTPS",
                 lambda: ctx.wait("The site loading", lambda: load_site(ctx, full), 1),
@@ -888,13 +896,14 @@ def remove_site(ctx, v):
             )
             gone.pop()
 
+    tile = "Homepage tile, " if modules.on(ctx.settings, "homepage") else ""
     return Plan(
         [
             f"Stop publishing https://{full}",
-            "Remove its Homepage tile, NPM entry and DNS name. The service itself keeps running",
+            f"Remove its {tile}NPM entry and DNS name. The service itself keeps running",
         ],
         [
-            Step("Remove the Homepage tile", lambda: tiles(ctx, new), lambda: tiles(ctx, old)),
+            *tile_step(ctx, "Remove the Homepage tile", new, old),
             Step("Remove it from NPM", remove, restore),
             Step("Remove the DNS name", tf.apply, tf.undo),
         ],
@@ -1379,7 +1388,7 @@ JOBS = {
                 Field(
                     "name", "Name", SITE, hint="lowercase letters, numbers and dashes, like photos"
                 ),
-                Field("title", "Title", NAME, hint="shown on Homepage"),
+                Field("title", "Title", NAME, hint="shown on Home"),
                 Field(
                     "scheme",
                     "Service uses",

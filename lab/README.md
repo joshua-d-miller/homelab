@@ -28,7 +28,7 @@ It was built for one house and cleaned up for sharing. It fits best if you run t
 Proxmox and OPNsense are required. The rest are [modules](#modules): turn off what you don't have, and its sections, jobs and checks disappear. Three parts are more specific:
 
 - Device names go through [`dns/`](../dns/), and the Meross jobs through [`homekit/`](../homekit/), both in this repo.
-- Published sites also get a tile in [Homepage](https://gethomepage.dev).
+- Published sites also get a tile in [Homepage](https://gethomepage.dev), if you turn that module on.
 - The container numbers for those are at the top of `remote/lab-remote`, and the backup's are in `bootstrap/infra-backup.sh`. Change them to yours.
 
 ## Keep your copy private
@@ -39,7 +39,7 @@ Logins are never in git. They are typed into hidden prompts and saved in a file 
 
 ## Install
 
-Snapshot OPNsense and your Homepage container first.
+Snapshot OPNsense first, and your Homepage container if you use that module.
 
 ### 1. Make the logins
 
@@ -54,7 +54,7 @@ Save each in your password manager. Press Enter at a prompt to skip one for now.
 | Nginx Proxy Manager | Users → Add User: `lab` | Not an administrator. Item visibility *All*, Proxy Hosts *Manage*, Access Lists *View*, SSL Certificates *View*, the rest *Hidden* |
 | Home Assistant | Your profile → Security | A long-lived access token. Jobs like restart need an administrator |
 | Kellex, optional | Kellex → Settings → Sign-in → Keys for other programs | One that can **Manage**. Shows Minecraft worlds and players, starts and stops worlds, and lets players in |
-| Crafty, optional | Crafty → your user → API Keys | Shows Minecraft versions and players, as long as there is no Kellex key |
+| Crafty, module `crafty` | Crafty → your user → API Keys | Shows Minecraft versions and players, as long as there is no Kellex key |
 | Tailscale, optional | Settings → OAuth clients | A new client with only *Policy File: Write* |
 | State passphrase | You make it up | 16 characters or more. **Without it a backup can't be restored** |
 | The page | You make it up | 12 characters or more |
@@ -134,7 +134,7 @@ Not everything belongs in Terraform. Restarting Home Assistant is an action, not
 
 ## Modules
 
-OPNsense and Proxmox are always on. Turn on the rest as you need it, with the job **Set up this page** or under `"modules"` in the settings. The same job changes the page's name.
+OPNsense and Proxmox are always on. Turn on the rest as you need it, with **Settings** at the end of the page, which opens the job **Set up this page**, or under `"modules"` in the settings. The same job changes the page's name.
 
 | Module | What it needs | What it adds |
 |---|---|---|
@@ -145,6 +145,8 @@ OPNsense and Proxmox are always on. Turn on the rest as you need it, with the jo
 | `tailscale` | Tailscale | The access rules, their jobs and check |
 | `minecraft` | Your own Minecraft servers | Worlds on Home, the check that keeps them behind the proxy |
 | `kellex` | [Kellex Server Manager](https://github.com/Kellex01/kellex-minecraft-manager) and `minecraft` | Start and stop worlds, let players in, update Kellex |
+| `crafty` | [Crafty](https://craftycontrol.com) and `minecraft` | Versions and players of your worlds. Not needed with Kellex |
+| `homepage` | [Homepage](https://gethomepage.dev) in a container | A tile there for each website you publish |
 | `speed` | Nothing | An internet speed test every night |
 
 A module that is off is never contacted, and `lab setup` doesn't ask for its login. After you turn one on, run `lab setup` in the container.
@@ -163,7 +165,6 @@ These go in `config/settings.json` inside the container:
 | `"hidden_apps": ["old-site"]` | Leaves a website off Home. It keeps working |
 | `"crafty": "https://crafty.example.net"` | Where Crafty is, if you use it for Minecraft |
 | `"kellex": {"url": "https://mc.example.net"}` | Where Kellex is, if not at `kellex.` in your domain |
-| `"homepage": false` | No Homepage tiles |
 | `notify`, inside `home_assistant`: `"mobile_app_my_phone"` | Sends alerts through Home Assistant's app too. The job **Alerts through Home Assistant** sets it |
 
 - **Your notes** go in `guides.json` and `app/template/as-built.html`. Updates leave both alone.

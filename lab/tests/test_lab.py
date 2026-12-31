@@ -2217,6 +2217,26 @@ class Modules(unittest.TestCase):
         )
         self.assertIn("lab setup", job.plan(ctx, {**now, "title": saved["title"]}).after)
 
+    def test_crafty_and_homepage_are_only_there_when_asked_for(self):
+        plain = {k: v for k, v in SETTINGS.items() if k != "crafty"}
+        for name, old in (("crafty", "https://c"), ("homepage", True)):
+            self.assertFalse(modules.on(plain, name))
+            self.assertTrue(modules.on({**plain, name: old}, name))  # set before they were modules
+            self.assertFalse(modules.on({**plain, name: old, "modules": {name: False}}, name))
+            self.assertTrue(modules.on({**plain, "modules": {name: True}}, name))
+        self.assertFalse(modules.on({**plain, "homepage": False}, "homepage"))
+        off = {**SETTINGS, "crafty": "https://c", "modules": {"crafty": False}}
+        self.assertFalse(modules.asks(off, "crafty_token"))
+        with (
+            mock.patch.object(live, "Crafty", side_effect=AssertionError("it was asked")),
+            mock.patch.object(live, "answers", return_value=1),
+        ):
+            got = live.minecraft(off, {"crafty_token": "x"}, {})
+        self.assertEqual((got["url"], got["worlds"][0]["up"]), ("", True))
+        for on in (True, False):
+            ctx = mock.Mock(settings={**plain, "modules": {"homepage": on}})
+            self.assertEqual(len(jobs.tile_step(ctx, "Add", {}, {})), on)
+
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### --------- ###
 ### | Watch | ###

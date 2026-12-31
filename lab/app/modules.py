@@ -86,7 +86,6 @@ MODULES = {
         ("minecraft",),
         ("minecraft",),
         ("worlds",),
-        "crafty_",
     ),
     "kellex": Module(
         "Minecraft worlds and players",
@@ -96,6 +95,8 @@ MODULES = {
         login="kellex_",
         asked=True,
     ),
+    "crafty": Module("Minecraft versions and players", "Crafty", login="crafty_", asked=True),
+    "homepage": Module("A tile for each website", "Homepage", asked=True),
     "speed": Module("Internet speed", "a test every night", (), (), (), ("speed",), ("speed",)),
 }
 
@@ -106,7 +107,7 @@ MODULES = {
 # Whether a module is on. One the settings don't mention is, unless it waits
 # to be asked for.
 def on(settings, name):
-    waits = name in MODULES and MODULES[name].asked and name not in settings
+    waits = name in MODULES and MODULES[name].asked and settings.get(name) in (None, False, "")
     return bool(settings.get("modules", {}).get(name, not waits))
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #

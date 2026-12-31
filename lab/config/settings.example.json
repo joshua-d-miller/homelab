@@ -8,6 +8,8 @@
     "tailscale": false,
     "minecraft": false,
     "kellex": false,
+    "crafty": false,
+    "homepage": false,
     "speed": false
   },
   "domain": "example.net",
@@ -101,7 +103,6 @@
     "Survival": "play.example.net"
   },
   "crafty": "https://crafty.example.net",
-  "homepage": true,
   "skip_checks": [],
   "dashboard": {
     "show": [],

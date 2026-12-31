@@ -860,7 +860,7 @@ function showWorlds(p) {
       'p',
       { className: 'hint' },
       m.problem ? m.problem + ' ' : '',
-      m.detail ? '' : 'Add a Crafty API key with lab setup to see players and versions. ',
+      m.detail || !m.url ? '' : 'Add a Crafty API key with lab setup to see players and versions. ',
       m.url ? el('a', { href: m.url, target: '_blank', rel: 'noopener' }, `Open ${m.manager || 'Crafty'}`) : ''
     )
   );
@@ -1811,6 +1811,7 @@ $('theme').onchange = () => {
   else delete document.documentElement.dataset.theme;
 };
 $('job-search').oninput = () => state && showJobs();
+$('setup').onclick = () => openJob(state.jobs.find(j => j.id === 'set-up-page'));
 $('logout').onclick = async () => {
   await api('/api/logout', {});
   location.reload();

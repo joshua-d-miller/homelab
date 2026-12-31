@@ -578,7 +578,7 @@ HOME = """
 <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
 """
 
-FOOT = """<div class="foot"><select id="theme" aria-label="Colors"><option value="">Match my device</option><option value="light">Light</option><option value="dark">Dark</option></select><button id="logout" type="button" class="plain">Sign out</button></div>
+FOOT = """<div class="foot"><select id="theme" aria-label="Colors"><option value="">Match my device</option><option value="light">Light</option><option value="dark">Dark</option></select><button id="setup" type="button" class="plain">Settings</button><button id="logout" type="button" class="plain">Sign out</button></div>
 """
 
 # For a phone's Home Screen.
