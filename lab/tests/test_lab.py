@@ -1194,7 +1194,7 @@ class Adopt(unittest.TestCase):
         plan = self.match({"opnsense": [vlan, vlan], "proxmox": [clients.ApiError("off")]})
         self.assertEqual(plan.lines, ["OPNsense: create VLAN iot", "Proxmox was not checked: off"])
         self.assertEqual(plan.steps[0].do(), "applied opnsense")
-        more = {**vlan, "opnsense_kea_subnet.x": "update"}
+        more = {**vlan, "opnsense_kea_dhcpv4_subnet.x": "update"}
         plan = self.match({"opnsense": [vlan, more], "proxmox": [{}]})
         self.assertRaisesRegex(jobs.Stop, "after the preview", plan.steps[0].do)
         # a lost container is rebuilt with its data, not only created

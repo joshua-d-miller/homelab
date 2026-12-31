@@ -38,7 +38,7 @@ HEAD = """\
 KINDS = {
     "opnsense": (
         ("opnsense_interfaces_vlan", "VLAN", "interfaces/vlan_settings/searchItem"),
-        ("opnsense_kea_subnet", "DHCP range", "kea/dhcpv4/searchSubnet"),
+        ("opnsense_kea_dhcpv4_subnet", "DHCP range", "kea/dhcpv4/searchSubnet"),
         (
             "opnsense_kea_dhcpv4_reservation",
             "reserved address",
