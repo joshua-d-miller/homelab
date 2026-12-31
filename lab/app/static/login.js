@@ -16,6 +16,7 @@
 //   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
 //
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
+document.querySelector('input:not([hidden])').focus();
 document.getElementById('login').addEventListener('submit', async event => {
   event.preventDefault();
   const message = document.getElementById('message');
@@ -25,7 +26,7 @@ document.getElementById('login').addEventListener('submit', async event => {
     const r = await fetch('/api/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: box.value })
+      body: JSON.stringify({ name: document.getElementById('name').value, password: box.value })
     });
     if (r.ok) return location.reload();
     message.textContent = (await r.json()).error;

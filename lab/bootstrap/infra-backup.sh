@@ -278,7 +278,9 @@ fi
     . /usr/local/lib/lab/infra-backup-local.sh
 
 # The page's own logins, so a rebuilt page asks for nothing but the state passphrase.
-pct exec "$CTID" -- tar -C / -czf - etc/lab/secrets.json | keep logins ||
+# So do the people who may sign in to it.
+pct exec "$CTID" -- sh -c 'cd / && tar -czf - etc/lab/secrets.json $(ls var/lib/lab/people.json 2>/dev/null)' |
+    keep logins ||
     failed "The page's logins were not backed up. Yesterday's copy stays."
 
 pct exec "$CTID" -- runuser -u lab -- lab firewall-copy | keep opnsense ||

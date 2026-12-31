@@ -151,6 +151,19 @@ OPNsense and Proxmox are always on. Turn on the rest as you need it, with **Sett
 
 A module that is off is never contacted, and `lab setup` doesn't ask for its login. After you turn one on, run `lab setup` in the container.
 
+## Who may sign in
+
+The password from `lab setup` always works and may do everything. Under **Settings → People**, at the end of the page, you give others a login of their own:
+
+| | Manager | Family |
+|---|---|---|
+| Sees | Everything | Whether the internet, Wi-Fi and websites work, the lights that are on, the printer's ink and Minecraft |
+| Does | Every job | Turns lights off, starts and stops a Minecraft world, unblocks a website for an hour |
+
+The server decides this, not the page: a family login gets a smaller page, and everything that is not in the list in `app/people.py` is refused. **Recent jobs** says who ran what. When you change someone's password or remove them, they are signed out at once. Five wrong passwords for one name stop that name for five minutes.
+
+Only a hash of each password is kept, in `people.json` next to the state of OpenTofu, outside git. The nightly backup has it, encrypted with the state passphrase.
+
 ## Make it yours
 
 These go in `config/settings.json` inside the container:

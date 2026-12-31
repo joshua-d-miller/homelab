@@ -20,7 +20,7 @@
 import contextlib, datetime, fcntl, json, os, pathlib, secrets as random, subprocess
 import threading, time
 
-import byhand, collect, firewall, jobs, lists, modules, push, roadmap, rules, speed, tailnet
+import byhand, collect, firewall, jobs, lists, modules, people, push, roadmap, rules, speed, tailnet
 import updates, watch, wifi
 from clients import ApiError, HomeAssistant
 
@@ -433,29 +433,29 @@ class Lab:
     def jobs(self):
         return modules.jobs(self.settings, jobs.JOBS)
 
-    def preview(self, job_id, values):
+    def preview(self, job_id, values, by=""):
         job = self.jobs().get(job_id)
         if not job:
             raise jobs.Stop("There is no such job")
-        self.blocked()
+        self.blocked(by)
         with self.lock(wait=self.patience):
             for key in list(self.plans):
                 self.drop(key)  # one preview at a time, so an old one can't be applied by mistake
             ctx = self.context()
             plan = job.plan(ctx, jobs.clean(job, values, ctx))
             key = random.token_urlsafe(16)
-            self.plans[key] = (job, plan, now())
+            self.plans[key] = (job, plan, now(), by)
         return key, plan
 
     # Previews can take longer than a web request may, so the page asks
     # for the result.
-    def preview_later(self, job_id, values):
+    def preview_later(self, job_id, values, by=""):
         ticket = random.token_urlsafe(12)
-        self.previews = {ticket: {"state": "working"}}
+        self.previews = {ticket: {"state": "working", "by": by}}
 
         def go():
             try:
-                key, p = self.preview(job_id, values)
+                key, p = self.preview(job_id, values, by)
                 out = {
                     "state": "ready",
                     "key": key,
@@ -471,7 +471,7 @@ class Lab:
             except Exception as e:
                 out = {"state": "error", "error": self.reason(e)}
             if ticket in self.previews:
-                self.previews[ticket] = out
+                self.previews[ticket] = {**out, "by": by}
 
         threading.Thread(target=go, daemon=True).start()
         return ticket
@@ -504,30 +504,33 @@ class Lab:
     def run(self, run_id):
         return next((r for r in self.runs() if r["id"] == run_id), None)
 
-    def blocked(self):
+    def blocked(self, by=""):
         open_run = next(
             (r for r in self.runs() if r["state"] in ("failed", "undo failed", "interrupted")), None
         )
+        if open_run and people.login_of(self, by)[0] != "manager" and open_run.get("by") != by:
+            raise jobs.Stop("Another job did not finish. Whoever looks after this page has to look")
         if open_run:
             raise jobs.Stop(
                 f"'{open_run['title']}' did not finish. Undo it or mark it as dealt with first"
             )
 
-    def start(self, key):
+    def start(self, key, by=""):
         found = self.plans.get(key)
-        if not found or found[2] < now() - 900:
+        if not found or found[2] < now() - 900 or found[3] != by:
             raise jobs.Stop(
                 "That preview is more than 15 minutes old or was replaced. Preview it again"
             )
-        self.blocked()
+        self.blocked(by)
         lock = self.lock(wait=self.patience)
         lock.__enter__()  # held until the job ends, in its own thread
         try:
-            job, plan, _ = self.plans.pop(key)
+            job, plan, *_ = self.plans.pop(key)
             run = {
                 "id": datetime.datetime.now().strftime("%Y%m%d-%H%M%S-") + random.token_hex(2),
                 "job": job.id,
                 "title": job.title,
+                "by": by,
                 "at": now(),
                 "state": "running",
                 "lines": plan.lines,

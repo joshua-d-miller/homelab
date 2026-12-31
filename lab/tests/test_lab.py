@@ -44,7 +44,7 @@ from unittest import mock
 
 # noqa: E402
 import addons, adopt, house, boards, byhand, cli, clients, collect, containers, editor, firewall
-import icon, jobs, logos, words
+import icon, jobs, logos, people, words
 import lab as labs, lists, live, modules, netmap, page, push, rebuild, roadmap, rules, server, source
 import speed, tailnet, updates, upgrade, watch, wifi
 from fake_omada import GUEST, IOT, MAIN, FakeOmada  # noqa: E402
@@ -1620,7 +1620,7 @@ class Page(unittest.TestCase):
         s["page"].update(allow_from=["127.0.0.1"])
         (TMP / "repo/config/settings.json").write_text(json.dumps(s))
         (TMP / "secrets.json").write_text(
-            json.dumps({"page_password": server.hash_password("correct horse battery")})
+            json.dumps({"page_password": people.hash_password("correct horse battery")})
         )
         for k, v in good().items():
             (TMP / f"repo/facts/{k}.json").parent.mkdir(exist_ok=True)
@@ -1649,7 +1649,7 @@ class Page(unittest.TestCase):
         return r.status, r.read().decode(), r.headers
 
     def sign_in(self):
-        server.failures.clear()
+        people.failures.clear()
         cookie = self.call("POST", "/api/login", {"password": "correct horse battery"})[2][
             "Set-Cookie"
         ]
@@ -1710,6 +1710,132 @@ class Page(unittest.TestCase):
         )
         self.call("POST", "/api/logout", {}, **ok)
         self.assertEqual(self.call("GET", "/api/state", **ok)[0], 401)
+
+    # Someone with a login of their own, and signed in with it.
+    def person(self, name, kind):
+        lab = server.Handler.lab
+        self.addCleanup(people.write, lab.state, people.read(lab.state))
+        ctx, job = lab.context(), jobs.JOBS["set-person"]
+        v = {"person": name, "kind": kind, "password": f"{name} has a password"}
+        for step in job.plan(ctx, jobs.clean(job, v, ctx)).steps:
+            step.do()
+        people.failures.clear()
+        said = self.call("POST", "/api/login", {"name": name.upper(), "password": v["password"]})
+        cookie = said[2]["Set-Cookie"].split(";")[0]
+        page = self.call("GET", "/", Cookie=cookie)[1]
+        return {
+            "Cookie": cookie,
+            "X-Csrf": page.split('name="csrf" content="')[1].split('"')[0],
+        }, page
+
+    def test_family_gets_nothing_but_its_own_list(self):
+        ok, page = self.person("Anna", "family")
+        for hidden in ("10.0", "job-list", "set-up", "Settings", "more.js"):
+            self.assertNotIn(hidden, page)
+        source = (HERE.parent / "app/server.py").read_text()
+        every = set(re.findall(r'"(/api/[a-z/]+)"', source))
+        self.assertGreater(len(every), 20)
+        may = {"/api/state", "/api/live", "/api/previews/", "/api/runs/"}
+        for path in every - may | {"/api/dashboards/x", "/api/nothing"}:
+            self.assertEqual(self.call("GET", path, **ok)[0], 403, path)
+        may = {"/api/login", "/api/logout", "/api/lights/off", "/api/apply"}
+        for path in every - may | {"/api/dashboards/x", "/api/runs/x/undo"}:
+            self.assertEqual(self.call("POST", path, {}, **ok)[0], 403, path)
+        self.assertEqual(self.call("POST", "/api/apply", {"key": "guess"}, **ok)[0], 409)
+        for job in jobs.JOBS.keys() - people.JOBS.keys():
+            self.assertEqual(self.call("POST", f"/api/jobs/{job}", {}, **ok)[0], 403, job)
+        state = json.loads(self.call("GET", "/api/state", **ok)[1])
+        self.assertEqual(set(state), {"jobs", "runs", "extra"})
+        self.assertLessEqual({j["id"] for j in state["jobs"]}, set(people.JOBS))
+        unblock = next(j for j in state["jobs"] if j["id"] == "unblock")
+        self.assertEqual([f["name"] for f in unblock["fields"]], ["domain"])
+        lab, asked = server.Handler.lab, []
+        with mock.patch.object(lab, "preview_later", lambda *a: asked.append(a) or "t"):
+            v = {"domain": "a.example.com", "how_long": "good"}
+            self.assertEqual(self.call("POST", "/api/jobs/unblock", v, **ok)[0], 200)
+        self.assertEqual(asked, [("unblock", {**v, "how_long": "hour"}, "Anna")])
+
+    def test_family_sees_only_its_own_jobs(self):
+        ok, _ = self.person("Anna", "family")
+        lab = server.Handler.lab
+        run = {"title": "x", "at": 1, "state": "failed", "lines": [], "steps": [], "job": "x"}
+        for i, by in (("20260101-000000-aa", "Anna"), ("20260101-000000-bb", "")):
+            lab.save_run({**run, "id": i, "by": by})
+            self.addCleanup((lab.state / f"runs/{i}.json").unlink)
+        self.assertEqual(self.call("GET", "/api/runs/20260101-000000-aa", **ok)[0], 200)
+        self.assertEqual(self.call("GET", "/api/runs/20260101-000000-bb", **ok)[0], 404)
+        self.assertEqual(
+            self.call("POST", "/api/runs/20260101-000000-bb/dismiss", {}, **ok)[0], 403
+        )
+        state = json.loads(self.call("GET", "/api/state", **ok)[1])
+        self.assertEqual([r["by"] for r in state["runs"]], ["Anna"])
+        lab.previews = {"mine": {"state": "ready", "by": "Anna", "detail": "all of it"}}
+        self.assertEqual(json.loads(self.call("GET", "/api/previews/mine", **ok)[1])["detail"], "")
+        lab.previews = {"other": {"state": "ready", "by": ""}}
+        self.assertIn("replaced", self.call("GET", "/api/previews/other", **ok)[1])
+        lab.plans["k"] = (mock.Mock(), mock.Mock(), labs.now(), "")
+        self.addCleanup(lab.plans.clear)
+        self.assertIn("replaced", self.call("POST", "/api/apply", {"key": "k"}, **ok)[1])
+
+    def test_a_removed_or_changed_login_ends_at_once(self):
+        ok, page = self.person("Ben", "manager")
+        self.assertIn('id="setup"', page)
+        self.assertEqual(json.loads(self.call("GET", "/api/people", **ok)[1])[-1]["name"], "Ben")
+        self.assertNotIn("password", self.call("GET", "/api/people", **ok)[1])
+        ctx = server.Handler.lab.context()
+        plan = people.set_person(ctx, {"person": "ben", "kind": "family", "password": ""})
+        self.assertEqual(plan.lines[0], "Change the login of Ben")
+        plan.steps[0].do()
+        self.assertEqual(self.call("GET", "/api/people", **ok)[0], 403)  # without signing in again
+        new = {"person": "Ben", "kind": "family", "password": "another password"}
+        change = people.set_person(ctx, new).steps[0]
+        change.do()
+        self.assertEqual(self.call("GET", "/api/state", **ok)[0], 401)
+        change.undo()
+        self.assertEqual(self.call("GET", "/api/state", **ok)[0], 200)
+        people.remove_person(ctx, {"person": "Ben"}).steps[0].do()
+        self.assertEqual(self.call("GET", "/api/state", **ok)[0], 401)
+        file = server.Handler.lab.state / "people.json"
+        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        for name in ("lab", "Manager"):
+            self.assertRaises(jobs.Stop, people.set_person, ctx, {**new, "person": name})
+        self.assertRaises(jobs.Stop, people.set_person, ctx, {**new, "password": ""})
+
+    def test_wrong_guesses_for_one_name_do_not_lock_the_others(self):
+        self.person("Anna", "family")
+        for name in ("Anna", "Nobody"):
+            for _ in range(5):
+                said = self.call("POST", "/api/login", {"name": name, "password": "wrong"})[1]
+                self.assertIn("Wrong name or password", said)
+            said = self.call("POST", "/api/login", {"name": name, "password": "x"})[1]
+            self.assertIn("five minutes", said)
+        said = self.call("POST", "/api/login", {"name": "", "password": "correct horse battery"})
+        self.assertEqual(said[0], 200)
+
+    def test_the_family_numbers_have_no_secrets(self):
+        parts = {
+            "internet": {"data": {"ms": 9}},
+            "firewall": {"error": "secret reason"},
+            "wifi": {
+                "data": {
+                    **dict.fromkeys(("wireless", "wired", "six"), 1),
+                    "clients": ["secret"],
+                    "load": ["secret"],
+                    "devices": [{"name": "Attic", "up": True, "mac": "secret"}],
+                }
+            },
+            "house": {"data": {"lights": [], "printers": [], "doors": ["secret"], "silent": []}},
+            "minecraft": {"data": {"worlds": [], "detail": True, "url": "secret"}},
+            "apps": {"data": [{"title": "secret", "up": False}, {"title": "secret", "up": True}]},
+            "server": {"data": "secret"},
+            "map": {"data": "secret"},
+            "backups": {"data": "secret"},
+        }
+        got = people.only_family(parts)
+        self.assertNotIn("secret", json.dumps(got))
+        self.assertEqual(got["sites"], {"data": {"down": 1}})
+        self.assertEqual(got["wifi"]["data"]["devices"], [{"name": "Attic", "up": True}])
+        self.assertEqual(people.only_family({"wifi": {"off": True}})["wifi"], {"off": True})
 
     def test_names_from_devices_cannot_become_code(self):
         f = good()["opnsense"]

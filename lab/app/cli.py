@@ -93,7 +93,7 @@ def write_secrets(data):
 # lab setup: asks for each login without showing it, or takes some from the
 # installer. Only new values are changed.
 def setup(args):
-    from server import hash_password
+    from people import hash_password
 
     data = load(SECRETS, {})
     if args == ["--ready"]:

@@ -287,11 +287,16 @@ pveum acl modify /sdn/zones/localnetwork/vmbr0 --users labbuild@pve --roles PVES
 # The ones from the backup, if the passphrase is here. A new host makes its own tokens.
 if [ -n "$RESTORE" ] && [ -n "${STATE_PASSPHRASE:-}" ] &&
     tar -xzOf "$RESTORE" data/logins.tgz.enc > "$TMP/logins" 2>/dev/null; then
-    openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:STATE_PASSPHRASE -in "$TMP/logins" |
-        tar -xzO etc/lab/secrets.json |
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:STATE_PASSPHRASE -in "$TMP/logins" \
+        -out "$TMP/logins.tgz"
+    tar -xzOf "$TMP/logins.tgz" etc/lab/secrets.json |
         python3 -Ic 'import json, sys
 print(json.dumps({k: v for k, v in json.load(sys.stdin).items() if not k.startswith("proxmox_")}))' |
         pct exec "$CTID" -- lab setup --stdin
+    if tar -xzOf "$TMP/logins.tgz" var/lib/lab/people.json > "$TMP/people.json" 2>/dev/null; then
+        pct exec "$CTID" -- runuser -u lab -- sh -c 'umask 077 && cat > /var/lib/lab/people.json' \
+            < "$TMP/people.json"
+    fi
 fi
 if ! pct exec "$CTID" -- grep -qs proxmox_build_token /etc/lab/secrets.json; then
     # Makes a new token for a user and prints it.

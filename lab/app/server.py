@@ -19,10 +19,9 @@
 #   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-import collections, hashlib, hmac, http.server, json, os, re, secrets, signal
-import threading, time, traceback, urllib.parse
+import hmac, http.server, json, os, re, signal, threading, time, traceback, urllib.parse
 
-import addons, boards, editor, icon, jobs, live, logos, modules, page, push, roadmap, updates, upgrade
+import addons, boards, editor, icon, jobs, live, logos, modules, page, people, push, roadmap, updates, upgrade
 from clients import ApiError
 from lab import Busy, Lab, ROOT
 
@@ -42,57 +41,22 @@ CSP = (
     "connect-src 'self'; manifest-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'; "
     "frame-ancestors 'none'"
 )
-HOURS = 12
-sessions, failures, guard = {}, collections.deque(maxlen=5), threading.Lock()
-
-# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-### ----------------- ###
-### | hash_password | ###
-### ----------------- ###
-# Salts and hashes a password with scrypt.
-def hash_password(password, salt=None):
-    salt = salt or secrets.token_hex(16)
-    return (
-        salt
-        + "$"
-        + hashlib.scrypt(
-            password.encode(), salt=bytes.fromhex(salt), n=2**15, r=8, p=1, maxmem=2**26
-        ).hex()
-    )
-
-# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-### ----------- ###
-### | sign_in | ###
-### ----------- ###
-# Returns a session, or raises Stop.
-def sign_in(lab, password):
-    with guard:  # one guess at a time
-        if len(failures) == 5 and time.time() - failures[0] < 300:
-            raise jobs.Stop("Too many wrong passwords. Wait five minutes")
-        stored = lab.secrets.get("page_password", "")
-        if not stored or not hmac.compare_digest(
-            hash_password(password, stored.split("$")[0]), stored
-        ):
-            failures.append(time.time())
-            print("sign-in: wrong password", flush=True)
-            raise jobs.Stop("Wrong password")
-        failures.clear()
-        for k in [k for k, s in sessions.items() if s["until"] < time.time()]:
-            del sessions[k]
-        key = secrets.token_urlsafe(32)
-        sessions[key] = {"until": time.time() + HOURS * 3600, "csrf": secrets.token_urlsafe(24)}
-        return key
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------ ###
 ### | job_list | ###
 ### ------------ ###
-# The jobs with their fields and choices, for the page.
-def job_list(lab):
+# The jobs with their fields and choices, for the page. With only, just
+# those jobs, without the answers that are fixed.
+def job_list(lab, only=None):
     ctx, out = lab.context(), []
     for j in lab.jobs().values():
+        if only is not None and j.id not in only:
+            continue
         fields, unavailable = [], ""
         for f in j.fields:
+            if only and f.name in only[j.id]:
+                continue
             choices = [list(c) for c in f.choices(ctx)] if f.choices else None
             if f.skip_one and len(choices) < 2:
                 continue
@@ -157,9 +121,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def session(self):
-        m = re.search(r"(?:^|;\s*)lab=([\w-]+)", self.headers.get("Cookie", ""))
-        s = sessions.get(m[1]) if m else None
-        return s if s and s["until"] > time.time() else None
+        return people.session(self.lab, self.headers.get("Cookie", ""))
+
+    # Whether this login may ask for that. Says no itself.
+    def may(self, s, path):
+        if people.may(s, self.command, path):
+            return True
+        self.send(403, {"error": "This login can't do that"})
+        return False
 
     def allowed(self):
         p = self.lab.settings["page"]
@@ -205,9 +174,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/sw.js":  # here, because it may only act for pages next to it or below
             return self.send(200, (APP / "static/sw.js").read_bytes(), "text/javascript")
         s = self.session()
+        if s and not self.may(s, path):
+            return
         if path == "/":
             if not s:
-                return self.send(200, page.login(self.lab.settings), "text/html")
+                return self.send(
+                    200, page.login(self.lab.settings, people.read(self.lab.state)), "text/html"
+                )
+            if s["family"]:
+                return self.send(200, page.family(self.lab, s["csrf"], s["name"]), "text/html")
             return self.send(
                 200,
                 page.build((APP / "template/as-built.html").read_text(), self.lab, s["csrf"]),
@@ -218,6 +193,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/local/icons.svg":  # your own pictures, only for who is signed in
             own = ROOT / "local/icons.svg"
             return self.send(200, own.read_bytes() if own.exists() else b"<svg/>", "image/svg+xml")
+        if path == "/api/state" and s["family"]:
+            return self.send(
+                200,
+                {
+                    "jobs": job_list(self.lab, people.JOBS),
+                    "runs": [r for r in self.lab.runs() if r.get("by") == s["name"]],
+                    "extra": {"icons": addons.merged("JOB_ICONS")},
+                },
+            )
         if path == "/api/state":
             return self.send(
                 200,
@@ -240,8 +224,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 },
             )
         if path == "/api/live":
-            return self.send(200, live.read(self.lab.settings, self.lab.secrets, self.lab.facts()))
+            now = live.read(self.lab.settings, self.lab.secrets, self.lab.facts())
+            return self.send(200, people.only_family(now) if s["family"] else now)
         views = {
+            "/api/people": lambda: [
+                {"name": n, "kind": p["kind"]} for n, p in people.read(self.lab.state).items()
+            ],
             "/api/push": self.lab.phones,
             "/api/firewall": self.lab.firewall_view,
             "/api/tailscale": self.lab.tailscale_view,
@@ -265,13 +253,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/guides":
             return self.send(200, (self.lab.root / "guides.json").read_bytes())
         if path.startswith("/api/previews/"):
-            return self.send(
-                200,
-                self.lab.previews.get(path[14:])
-                or {"state": "error", "error": "That preview was replaced by a newer one"},
-            )
-        if path.startswith("/api/runs/") and self.lab.run(path[10:]):
-            r = self.lab.run(path[10:])
+            found = self.lab.previews.get(path[14:])
+            if not found or found.get("by", "") != s["name"]:
+                found = {"state": "error", "error": "That preview was replaced by a newer one"}
+            return self.send(200, {**found, "detail": ""} if s["family"] else found)
+        r = self.lab.run(path[10:]) if path.startswith("/api/runs/") else None
+        if r and (not s["family"] or r.get("by") == s["name"]):
             return self.send(200, {**r, "left": max(0, int(r.get("ask_until", 0) - time.time()))})
         self.send(404, {"error": "Not found"})
 
@@ -294,14 +281,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         try:
             if path == "/api/login":
-                key = sign_in(self.lab, str(body.get("password", "")))
+                key = people.sign_in(
+                    self.lab, str(body.get("name", "")), str(body.get("password", ""))
+                )
                 return self.send(
                     200,
                     {},
                     headers=[
                         (
                             "Set-Cookie",
-                            f"lab={key}; Path=/; Max-Age={HOURS * 3600}; HttpOnly; Secure; "
+                            f"lab={key}; Path=/; Max-Age={people.HOURS * 3600}; HttpOnly; Secure; "
                             "SameSite=Strict",
                         )
                     ],
@@ -311,6 +300,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send(401, {"error": "Sign in again"})
             if not hmac.compare_digest(self.headers.get("X-Csrf", "").encode(), s["csrf"].encode()):
                 return self.send(403, {"error": "Reload the page and try again"})
+            if not self.may(s, path):
+                return
             if path == "/api/logout":
                 s["until"] = 0
                 return self.send(200, {})
@@ -342,12 +333,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.lab.measure_later()
                 return self.send(200, {})
             if path == "/api/apply":
-                return self.send(200, {"run": self.lab.start(str(body.get("key", "")))})
+                return self.send(200, {"run": self.lab.start(str(body.get("key", "")), s["name"])})
             m = re.fullmatch(r"/api/jobs/([a-z-]+)", path)
             if m:
-                return self.send(200, {"preview": self.lab.preview_later(m[1], body)})
+                if s["family"]:
+                    if m[1] not in people.JOBS:
+                        return self.send(403, {"error": "This login can't do that"})
+                    body.update(people.JOBS[m[1]])
+                return self.send(200, {"preview": self.lab.preview_later(m[1], body, s["name"])})
             m = re.fullmatch(r"/api/runs/([0-9a-f-]+)/(undo|dismiss|keep|revert)", path)
             if m:
+                r = self.lab.run(m[1])
+                if s["family"] and not (r and r.get("by") == s["name"]):
+                    return self.send(403, {"error": "This login can't do that"})
                 getattr(self.lab, m[2])(m[1])
                 return self.send(200, {})
             self.send(404, {"error": "Not found"})

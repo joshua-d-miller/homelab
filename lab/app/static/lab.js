@@ -75,6 +75,9 @@ async function api(path, body) {
   return out;
 }
 
+// A family login: the server sends less, and has a smaller page.
+const FAMILY = !!document.querySelector('meta[name=kind]');
+
 const pause = ms => new Promise(ok => setTimeout(ok, ms));
 const time = t =>
   t
@@ -111,7 +114,7 @@ function showView() {
   const first = location.hash.slice(1).split('/')[0],
     target = $(first),
     view =
-      VIEWS.find(v => first === v) ||
+      (!FAMILY && VIEWS.find(v => first === v)) ||
       ((target && target.closest('[data-view]')) || { dataset: {} }).dataset.view ||
       'home';
   document.body.dataset.view = view;
@@ -226,7 +229,15 @@ function showStatus() {
       )
     );
   $('results').replaceChildren(...out);
+  showOpen();
+}
 
+// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
+// ------------ //
+// | showOpen | //
+// ------------ //
+// A job that is still going, or did not finish.
+function showOpen() {
   const open = state.runs.find(r => ['failed', 'undo failed', 'interrupted', 'running', 'undoing'].includes(r.state));
   $('open-run').replaceChildren(
     ...(open
@@ -372,7 +383,12 @@ function showJobs() {
             'ul',
             { className: 'checks' },
             state.runs.map(r =>
-              el('li', {}, pill(r.state), el('span', {}, el('b', {}, r.title), `${time(r.at)}. ${r.lines[0] || ''}`))
+              el(
+                'li',
+                {},
+                pill(r.state),
+                el('span', {}, el('b', {}, r.title), `${time(r.at)}${r.by ? ', ' + r.by : ''}. ${r.lines[0] || ''}`)
+              )
             )
           )
         ]
@@ -390,6 +406,11 @@ async function refresh() {
     state = await api('/api/state');
   } catch (x) {
     $('checked').textContent = 'This page could not be reached.';
+    return;
+  }
+  if (FAMILY) {
+    showOpen();
+    $('common').replaceChildren(...state.jobs.filter(j => !j.hidden && !/-world$/.test(j.id)).map(jobButton));
     return;
   }
   showStatus();
@@ -565,14 +586,14 @@ function showPath(p) {
       p.house,
       () => [
         h.lights.length ? many(h.lights.length, 'light') + ' on' : 'Lights off',
-        h.updates ? many(h.updates, 'update') + ' waiting' : 'up to date'
+        h.updates == null ? '' : h.updates ? many(h.updates, 'update') + ' waiting' : 'up to date'
       ]
     ]
   ];
   const pictures = { Internet: 'globe', Firewall: 'shield', 'Wi-Fi': 'wifi', Server: 'server', House: 'house' };
   $('path').replaceChildren(
     ...stops
-      .filter(([, , part]) => !part.off)
+      .filter(([, , part]) => part && !part.off)
       .map(([name, href, part, say]) => {
         const [main, note] = part.error ? ['Problem', part.error] : say(part.data);
         return el(
@@ -580,7 +601,7 @@ function showPath(p) {
           { className: part.error ? 'broken' : 'ok' },
           el(
             'a',
-            { href },
+            FAMILY ? {} : { href },
             el('i', { className: 'stop' }, icon(pictures[name])),
             el('span', {}, name),
             el('b', {}, main),
@@ -786,7 +807,7 @@ function showHouse(p) {
           )
         ),
         h.show.map(x => row(x.name, said(x.value))),
-        row('TVs on', h.tvs.length ? h.tvs.join(', ') : 'None', '', 'tv')
+        h.tvs ? row('TVs on', h.tvs.length ? h.tvs.join(', ') : 'None', '', 'tv') : null
       )
     );
   if (h) out.push(...lightsOn(h.lights));
@@ -1445,6 +1466,26 @@ function showMap(p) {
 }
 
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
+// -------------- //
+// | showFamily | //
+// -------------- //
+// The verdict of a family login, from the live numbers.
+function showFamily(p) {
+  const wrong = [
+    [p.internet.error, 'The internet is down'],
+    [p.firewall.error, 'The firewall does not answer'],
+    [p.wifi.error || (p.wifi.data && p.wifi.data.devices.some(d => !d.up)), 'Part of the Wi-Fi is off'],
+    [p.house.error, 'Home Assistant does not answer'],
+    [p.minecraft.error, 'Minecraft does not answer'],
+    [p.sites.data && p.sites.data.down, 'A website at home does not answer']
+  ].filter(([is]) => is);
+  $('verdict').textContent =
+    wrong.length > 1 ? `${wrong.length} things don't work` : wrong.length ? wrong[0][1] : 'Everything works';
+  $('verdict').className = wrong.length ? 'look' : '';
+  $('checked').textContent = wrong.length > 1 ? wrong.map(([, text]) => text).join('. ') + '.' : '';
+}
+
+// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
 // ------------ //
 // | showLive | //
 // ------------ //
@@ -1487,6 +1528,7 @@ async function showLive() {
     printer: showPrinter
   };
   for (const id of Object.keys(parts).filter($)) parts[id](p); // a module that is off has no place on the page
+  if (FAMILY) return showFamily(p);
   known.live = p;
   showTodo();
 }
@@ -1518,6 +1560,59 @@ async function workOut(job, filled, mine) {
   } while (p.state === 'working');
   if (p.state === 'error') throw new Error(p.error);
   return p;
+}
+
+// ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
+// ---------------- //
+// | showSettings | //
+// ---------------- //
+// The name of the page, its modules, and who may sign in.
+async function showSettings() {
+  const press = (text, id, values, label = text, now = false) =>
+    el(
+      'button',
+      {
+        type: 'button',
+        className: 'quiet',
+        ariaLabel: label,
+        onclick: () =>
+          openJob(
+            state.jobs.find(j => j.id === id),
+            values,
+            '',
+            now
+          )
+      },
+      text
+    );
+  let list;
+  try {
+    list = (await api('/api/people')).map(p =>
+      el(
+        'li',
+        {},
+        el('span', {}, p.name, el('small', {}, p.kind === 'family' ? 'Family' : 'Manager')),
+        press('Change', 'set-person', { person: p.name, kind: p.kind }, `Change the login of ${p.name}`),
+        press('Remove', 'remove-person', { person: p.name }, `Remove the login of ${p.name}`, true)
+      )
+    );
+  } catch (x) {
+    list = [el('li', { className: 'error' }, x.message)];
+  }
+  show(
+    'Settings',
+    el('h3', {}, 'This page'),
+    el('p', { className: 'lead' }, 'What it is called, and which parts are on.'),
+    el('div', { className: 'row' }, press('Name and modules', 'set-up-page')),
+    el('h3', {}, 'People'),
+    el(
+      'p',
+      { className: 'lead' },
+      'The main password always works and may do everything. Give others their own login.'
+    ),
+    list.length ? el('ul', { className: 'people' }, list) : null,
+    el('div', { className: 'row' }, press('Add someone', 'set-person'), closer())
+  );
 }
 
 // ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: //
@@ -1786,20 +1881,21 @@ function showRun(r) {
 dialog.addEventListener('close', () => {
   watching += 1;
 });
-$('check').onclick = async () => {
-  try {
-    await api('/api/check', {});
-  } catch (x) {
-    $('checked').textContent = x.message;
-    return;
-  }
-  await refresh();
-  while (state && state.checking) {
-    await pause(2500);
+if (!FAMILY)
+  $('check').onclick = async () => {
+    try {
+      await api('/api/check', {});
+    } catch (x) {
+      $('checked').textContent = x.message;
+      return;
+    }
     await refresh();
-  }
-  if (!dialog.open) location.reload();
-};
+    while (state && state.checking) {
+      await pause(2500);
+      await refresh();
+    }
+    if (!dialog.open) location.reload();
+  };
 $('theme').value = document.documentElement.dataset.theme || '';
 $('theme').onchange = () => {
   try {
@@ -1810,8 +1906,10 @@ $('theme').onchange = () => {
   if ($('theme').value) document.documentElement.dataset.theme = $('theme').value;
   else delete document.documentElement.dataset.theme;
 };
-$('job-search').oninput = () => state && showJobs();
-$('setup').onclick = () => openJob(state.jobs.find(j => j.id === 'set-up-page'));
+if (!FAMILY) {
+  $('job-search').oninput = () => state && showJobs();
+  $('setup').onclick = showSettings;
+}
 $('logout').onclick = async () => {
   await api('/api/logout', {});
   location.reload();
@@ -1824,6 +1922,7 @@ showView();
 const ready = refresh()
   .then(() => {
     showLive();
+    if (FAMILY) return null;
     showPage();
     showAlerts();
     if ($('roadmap'))
@@ -1837,11 +1936,11 @@ const ready = refresh()
     return showUpdates();
   })
   .then(busy => busy && waitUpdates());
-addEventListener('changed', () => waitUpdates());
+addEventListener('changed', () => (FAMILY ? showLive() : waitUpdates()));
 setInterval(showLive, 30000);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     showLive();
-    if (!dialog.open) refresh().then(() => showPage());
+    if (!dialog.open) refresh().then(() => FAMILY || showPage());
   }
 });

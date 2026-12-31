@@ -20,7 +20,7 @@
 import datetime, ipaddress, json, re, socket, ssl, time
 
 import addons, adopt, boards, byhand, collect, containers, editor, firewall, house, lists
-import modules, netmap, rebuild, tailnet, updates, upgrade, wifi
+import modules, netmap, people, rebuild, tailnet, updates, upgrade, wifi
 from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox, Remote, Tailscale, tls
 from code_tools import Code, reservation
 from jobkit import Field, Job, Plan, Step, Stop, snapshot, together
@@ -1477,6 +1477,46 @@ JOBS = {
                         default=lambda c, k=k: "on" if modules.on(c.settings, k) else "off",
                     )
                     for k, m in modules.MODULES.items()
+                ),
+            ),
+        ),
+        Job(
+            "set-person",
+            "Add someone, or change their login",
+            "This page",
+            "Their own name and password, and what they may see and do.",
+            people.set_person,
+            (
+                Field("person", "Name", NAME, hint="letters and numbers, like Anna"),
+                Field(
+                    "kind",
+                    "May see and do",
+                    kind="select",
+                    choices=lambda c: list(people.KINDS.items()),
+                    default="family",
+                ),
+                Field(
+                    "password",
+                    "Password",
+                    r".{10,200}",
+                    kind="password",
+                    hint="10 characters or more. Leave it empty to keep the one they have",
+                    optional=True,
+                ),
+            ),
+        ),
+        Job(
+            "remove-person",
+            "Remove someone's login",
+            "This page",
+            "Signs them out at once.",
+            people.remove_person,
+            (
+                Field(
+                    "person",
+                    "Name",
+                    kind="select",
+                    choices=lambda c: [(n, n) for n in people.read(c.state)],
                 ),
             ),
         ),

@@ -306,6 +306,10 @@ body.login {
   margin: 0;
   color: light-dark(#b83737, #e36a6a);
 }
+.login .hint {
+  color: var(--muted);
+  margin-top: 0;
+}
 
 #open-run:empty {
   display: none;
@@ -1917,6 +1921,23 @@ textarea.source:focus-visible {
 #roadmap .part + .fold,
 #roadmap .fold {
   margin-top: 6px;
+}
+.people {
+  padding: 0;
+  list-style: none;
+}
+.people li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+}
+.people span {
+  flex: 1;
+}
+.people small {
+  display: block;
+  color: var(--muted);
 }
 .foot {
   display: flex;

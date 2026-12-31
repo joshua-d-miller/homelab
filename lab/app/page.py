@@ -73,9 +73,13 @@ def manifest(settings):
 ### --------- ###
 ### | login | ###
 ### --------- ###
-# The sign-in page.
-def login(settings):
-    return LOGIN.replace("PHONE", phone(settings)).replace("TITLE", e(title(settings)))
+# The sign-in page. It asks for a name once someone has a login of their own.
+def login(settings, people=()):
+    return (
+        LOGIN.replace("WHO", NAME if people else NO_NAME)
+        .replace("PHONE", phone(settings))
+        .replace("TITLE", e(title(settings)))
+    )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------- ###
@@ -493,13 +497,59 @@ def build(template, lab, csrf):
             flags=re.S,
         )
     return (
-        '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta '
-        'name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
-        f"{phone(lab.settings)}"
-        f'<meta name="csrf" content="{e(csrf)}">\n<script src="/static/theme.js"></script>\n'
+        f"{head(lab.settings, csrf)}"
         '<script src="/static/lab.js" defer></script>\n'
         '<script src="/static/suggest.js" defer></script>\n<script src="/static/more.js" defer>'
         '</script>\n' + page + "\n</html>\n"
+    )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | head | ###
+### -------- ###
+# The start of every page after signing in.
+def head(settings, csrf):
+    return (
+        '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<meta '
+        'name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">\n'
+        f"{phone(settings)}"
+        f'<meta name="csrf" content="{e(csrf)}">\n<script src="/static/theme.js"></script>\n'
+    )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | family | ###
+### ---------- ###
+# The page of a family login. It has nothing of the network in it, and
+# people.only_family picks the numbers.
+def family(lab, csrf, name):
+    settings, gone = lab.settings, modules.off(lab.settings, "show")
+    style = re.search(
+        r"<style>.*?</style>", (lab.root / "app/template/as-built.html").read_text(), re.S
+    )[0]
+    parts = "".join(
+        f'<div class="part {place}"><h2>{label}</h2><div id="{x}"{extra}></div></div>'
+        for x, label, place, extra in (
+            ("worlds", "Minecraft", "first", ' class="worlds"'),
+            ("house", "Lights", "second", ""),
+            ("printer", "Printer", "last", ""),
+            ("common", "Do something", "last", ""),
+        )
+        if x not in gone
+    )
+    bar = re.sub(r"  <nav.*?</nav>", f'<span class="hint">{e(name)}</span>', BAR, flags=re.S)
+    return (
+        f"{head(settings, csrf)}"
+        '<meta name="kind" content="family">\n<script src="/static/lab.js" defer></script>\n'
+        f"<title>{e(title(settings))}</title>\n{style}\n"
+        '<link rel="stylesheet" href="/static/lab.css">\n</head>\n<body data-view="home">\n'
+        f'{bar.replace("TITLE", e(title(settings)))}<div class="shell"><main>'
+        '<div id="open-run"></div>\n<section id="home" data-view="home">'
+        '<div class="verdict"><h1 id="verdict">Checking…</h1><p id="checked"></p></div>'
+        '<ol id="path" class="path" aria-label="From the internet to the house"></ol>'
+        f'<div class="cols board">{parts}</div></section>'
+        '<dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>'
+        f"{FOOT.replace(SETUP, '')}</main></div>\n</body>\n</html>\n"
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -578,6 +628,7 @@ HOME = """
 <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div></dialog>
 """
 
+SETUP = '<button id="setup" type="button" class="plain">Settings</button>'
 FOOT = """<div class="foot"><select id="theme" aria-label="Colors"><option value="">Match my device</option><option value="light">Light</option><option value="dark">Dark</option></select><button id="setup" type="button" class="plain">Settings</button><button id="logout" type="button" class="plain">Sign out</button></div>
 """
 
@@ -589,11 +640,17 @@ PHONE = (
     '<meta name="apple-mobile-web-app-title" content="SHORT">'
     '<meta name="apple-mobile-web-app-capable" content="yes">\n'
 )
+NO_NAME = '<input id="name" type="text" name="username" autocomplete="username" value="lab" hidden>'
+NAME = (
+    '<label for="name">Name</label><input id="name" type="text" name="username" '
+    'autocomplete="username" autocapitalize="off" aria-describedby="name-hint">'
+    '<p class="hint" id="name-hint">Empty for the main password</p>'
+)
 LOGIN = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 PHONE<title>TITLE</title><script src="/static/theme.js"></script><link rel="stylesheet" href="/static/lab.css"><script src="/static/login.js" defer></script></head>
 <body class="login"><form id="login"><h1>TITLE</h1>
-<input type="text" name="username" autocomplete="username" value="lab" hidden>
-<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+WHO
+<label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required>
 <button type="submit">Sign in</button><p id="message" role="alert"></p></form></body></html>
 """
