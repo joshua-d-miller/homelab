@@ -23,7 +23,7 @@ import addons, adopt, boards, collect, containers, firewall, house, lists, modul
 import tailnet, updates, upgrade, wifi
 from clients import ApiError, HomeAssistant, NPM, Omada, OPNsense, Proxmox, Remote, Tailscale, tls
 from code_tools import Code, reservation
-from jobkit import Field, Job, Plan, Step, Stop, snapshot
+from jobkit import Field, Job, Plan, Step, Stop, snapshot, together
 from house import bridge_states, ha_ready, restart
 from rules import RESTART
 
@@ -1221,6 +1221,47 @@ def update_container(ctx, v):
         "snapshot.",
     )
 
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### --------------------- ###
+### | update_containers | ###
+### --------------------- ###
+# Job: the same for every container that has updates, one after the other. It
+# stops at the first that fails, and that one is back as it was.
+def update_containers(ctx, v):
+    lines, steps, details, notes = [], [], [], []
+
+    def one(name, plan):
+        try:
+            return together(plan.steps)
+        except Exception as e:
+            raise Stop(f"{name} was put back as it was: {e}") from e
+
+    for i, name in container_choices(ctx):
+        try:
+            plan = update_container(ctx, {"container": i})
+        except Stop:
+            continue  # up to date
+        except ApiError as e:
+            notes.append(f"{name} was not checked: {e}")
+            continue
+        lines += plan.lines[:-2]
+        steps.append(Step(f"Update {name}", lambda name=name, plan=plan: one(name, plan)))
+        details.append(f"{name}\n{plan.detail}")
+    if not steps:
+        raise Stop(". ".join(notes) or "Every container is up to date")
+    return Plan(
+        [
+            *lines,
+            "Before each one, take a snapshot. Delete it once the container answers",
+            "If one fails, put it back as it was and stop there",
+            *notes,
+        ],
+        steps,
+        detail="\n\n".join(details),
+        warning="Each app is down for a few minutes, one after the other, and players on a game "
+        "server are dropped. This page can lose its connection for a moment and goes on by itself.",
+    )
+
 mac = Field("mac", "MAC address", MAC, hint="six pairs, like aa:bb:cc:dd:ee:ff")
 area = Field("area", "Area", NAME, hint="letters and numbers, like Basement")
 device = Field("device", "Device", NAME, hint="letters and numbers, like Office Lights")
@@ -1487,6 +1528,13 @@ JOBS = {
             "Snapshot, update, check, clean up.",
             update_container,
             (Field("container", "Container", kind="select", choices=container_choices),),
+        ),
+        Job(
+            "update-containers",
+            "Update all containers",
+            "Containers",
+            "One after the other, each with a snapshot.",
+            update_containers,
         ),
         *updates.JOBS,
         *containers.JOBS,

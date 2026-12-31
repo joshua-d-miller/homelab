@@ -23,7 +23,7 @@ import difflib, json, re
 
 import containers, house, lists, modules, rebuild, tailnet, wifi
 from clients import ApiError
-from jobkit import Field, Job, Plan, Step, Stop
+from jobkit import Field, Job, Plan, Step, Stop, together
 
 SYSTEMS = {"opnsense": "OPNsense", "proxmox": "Proxmox"}
 HEAD = """\
@@ -209,20 +209,11 @@ def copy_settings(ctx, v):
 ### --------- ###
 # All steps of rebuilding one container, as a single step.
 def whole(ctx, name):
-    plan, done, said = rebuild.rebuild(ctx, {"container": name}), [], ""
+    plan = rebuild.rebuild(ctx, {"container": name})
     if plan.steps[-1].label == "Delete the copy":
         plan.discard()
         return "it is back already"
-    try:
-        for step in plan.steps:
-            done.append(step)
-            said = step.do() or said
-    except BaseException:
-        for step in reversed(done):
-            if step.undo:
-                step.undo()
-        raise
-    return said
+    return together(plan.steps)
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### -------- ###

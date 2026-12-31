@@ -3093,6 +3093,30 @@ class Updates(unittest.TestCase):
                 jobs.Stop, "can't be read here", jobs.update_container, old, {"container": "101"}
             )
 
+    def test_all_containers_at_once(self):
+        ctx = self.ctx(
+            {},
+            {
+                "pending 104": "a/x\nb/x\n",
+                "pending 101": "c/x\n",
+                "status 101": "status: stopped",
+                "status 104": "status: running",
+            },
+        )
+        guest = lambda i, n: {"id": i, "name": n, "kind": "LXC", "running": True}
+        ctx.facts["proxmox"]["guests"] = [guest(104, "dns"), guest(101, "x"), guest(102, "y")]
+        ctx.settings = {**ctx.settings, "health": {}}
+        plan = jobs.update_containers(ctx, {})
+        self.assertEqual([s.label for s in plan.steps], ["Update 104 dns", "Update 101 x"])
+        self.asked.clear()
+        plan.steps[0].do()
+        self.assertEqual(self.asked, ["snapshot 104", "upgrade 104", "status 104", "keep 104"])
+        self.asked.clear()
+        self.assertRaisesRegex(jobs.Stop, "101 x was put back.*not running", plan.steps[1].do)
+        self.assertEqual(self.asked, ["snapshot 101", "upgrade 101", "status 101", "rollback 101"])
+        ctx.facts["proxmox"]["guests"] = [guest(102, "y")]
+        self.assertRaisesRegex(jobs.Stop, "Every container", jobs.update_containers, ctx, {})
+
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------- ###
 ### | Way | ###
@@ -4208,6 +4232,28 @@ class Numbers(unittest.TestCase):
                 ("Third", False, "the folder No is not there"),
             ],
         )
+
+    def test_the_data_of_every_rebuild_is_recent(self):
+        data = live.STATE / "data"
+        data.mkdir(exist_ok=True)
+        guests = lambda *names: {"proxmox": {"guests": [{"name": n} for n in names]}}
+        put = lambda n, hours: (
+            (data / f"{n}.tgz.enc").write_text(""),
+            self.addCleanup((data / f"{n}.tgz.enc").unlink),
+            os.utime(data / f"{n}.tgz.enc", (time.time() - hours * 3600,) * 2),
+        )
+        for p in data.glob("*.tgz.enc"):
+            self.fail(f"another test left {p}")
+        self.assertEqual(live.rebuilds(guests("other")), [])
+        put("dns", 5)
+        put("logins", 9)
+        put("gone", 999)  # a container that is no more bothers nobody
+        (row,) = live.rebuilds(guests("dns"))
+        self.assertEqual((row["name"], row["ok"], row["note"]), ("Data for rebuilds (2)", True, ""))
+        put("omada", 99)
+        (row,) = live.rebuilds(guests("dns", "omada", "syncthing"))
+        self.assertFalse(row["ok"])
+        self.assertRegex(row["note"], "omada was last saved on .*, syncthing was never saved")
 
     def test_every_host_has_its_own_numbers(self):
         node = lambda n, **more: {"type": "node", "node": n, "status": "online", **more}

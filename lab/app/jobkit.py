@@ -100,6 +100,25 @@ class Job:
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ------------ ###
+### | together | ###
+### ------------ ###
+# Runs the steps of a plan as one. When one fails, it puts them all back.
+# Returns the last note.
+def together(steps):
+    done, said = [], ""
+    try:
+        for step in steps:
+            done.append(step)
+            said = step.do() or said
+    except BaseException:
+        for step in reversed(done):
+            if step.undo:
+                step.undo()
+        raise
+    return said
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
 ### | snapshot | ###
 ### ------------ ###
 # The first and the last step around an update. Going back only ever uses a

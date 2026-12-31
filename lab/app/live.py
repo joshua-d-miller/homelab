@@ -611,6 +611,46 @@ def offsite():
     return out
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ------------ ###
+### | rebuilds | ###
+### ------------ ###
+# The data that a rebuild from the code puts back, saved every night: one line
+# for all of it, as old as the oldest.
+def rebuilds(facts):
+    here = {g.get("name") for g in (facts.get("proxmox") or {}).get("guests", [])}
+    code = {
+        **json.loads((addons.ROOT / "rebuild/recipes.json").read_text()),
+        **addons.recipes(addons.ROOT),
+    }
+    at = {
+        p.name.removesuffix(".tgz.enc"): int(p.stat().st_mtime)
+        for p in (STATE / "data").glob("*.tgz.enc")
+    }
+    want = [n for n, r in code.items() if n in here and not (r.get("starts_empty") and n not in at)]
+    want += [n for n in ("opnsense", "homeassistant", "logins") if n in at]
+    old = [
+        (
+            f"{n} was last saved on {time.strftime('%B %-d', time.localtime(at[n]))}"
+            if n in at
+            else f"{n} was never saved"
+        )
+        for n in want
+        if time.time() - at.get(n, 0) > 50 * 3600
+    ]
+    return (
+        [
+            {
+                "name": f"Data for rebuilds ({len(want)})",
+                "at": min(at.get(n, 0) for n in want),
+                "ok": not old,
+                "note": ", ".join(old),
+            }
+        ]
+        if want
+        else []
+    )
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###
 ### | backups | ###
 ### ----------- ###
@@ -688,6 +728,7 @@ def backups(s, k, facts):
         ("Containers and VMs", proxmox),
         *([("Home Assistant", home_assistant)] if modules.on(s, "home_assistant") else []),
         ("Copies for offsite", folders),
+        ("Data for rebuilds", lambda: rebuilds(facts)),
         ("Nightly backup", parts),
         ("Restic", offsite),
     ):

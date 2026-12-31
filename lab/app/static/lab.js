@@ -261,6 +261,7 @@ const JOB_ICONS = {
   'phone-alerts': 'triangle-alert',
   'back-up': 'database-backup',
   'update-container': 'refresh-cw',
+  'update-containers': 'refresh-cw',
   'create-container': 'box',
   'delete-container': 'trash-2',
   'rebuild-container': 'rotate-ccw',
@@ -961,8 +962,17 @@ async function showUpdates() {
     },
     u.running ? 'Looking…' : 'Look now'
   );
+  const all = state && state.jobs.find(j => j.id === 'update-containers' && !j.unavailable),
+    several = u.rows.filter(r => wants(r) && r.job === 'update-container').length > 1;
   $('updates').replaceChildren(
     ...[
+      all && several
+        ? el(
+            'button',
+            { type: 'button', className: 'quiet', onclick: () => openJob(all, {}, '', true) },
+            'Update all containers'
+          )
+        : null,
       some.length
         ? el('ul', { className: 'facts' }, some.map(line))
         : el('p', { className: 'lead' }, u.at ? 'Everything is up to date.' : 'Not looked up yet.'),

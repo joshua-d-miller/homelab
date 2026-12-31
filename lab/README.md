@@ -226,7 +226,7 @@ The same script keeps the data of each container that has a recipe in `rebuild/`
 
 **Syncthing comes back as the same device** too, with the settings, schedules and logins of Backrest, Restic and Samba. Its folders are too big for this backup, so they come from the offsite one. A full restore does that by itself. After **Rebuild from git** the page shows the command.
 
-**What else is in it.** The whole settings of OPNsense, the network, storage, backup jobs and guests of each Proxmox host, Tailscale, and Syncthing with Backrest. A container you don't have is left out. If a part fails, Home shows it under **Backups** and you get an alert.
+**What else is in it.** The whole settings of OPNsense, the network, storage, backup jobs and guests of each Proxmox host, Tailscale, and Syncthing with Backrest. A container you don't have is left out. If a part fails, Home shows it under **Backups** and you get an alert. So does **Data for rebuilds** there: it watches the saved data of every container that has a recipe, and names the ones that are older than two days.
 
 To open one of them, unpack `infra-backup.tgz` and use the state passphrase:
 
