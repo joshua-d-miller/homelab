@@ -4244,6 +4244,11 @@ class Numbers(unittest.TestCase):
         )
         for p in data.glob("*.tgz.enc"):
             self.fail(f"another test left {p}")
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        (root / "rebuild").mkdir()
+        (root / "rebuild/recipes.json").write_text('{"dns": {}, "omada": {}, "syncthing": {}}')
+        self.enterContext(mock.patch.object(live.addons, "ROOT", root))
         self.assertEqual(live.rebuilds(guests("other")), [])
         put("dns", 5)
         put("logins", 9)
