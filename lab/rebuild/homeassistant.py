@@ -38,7 +38,9 @@ import urllib.error, urllib.request
 
 USAGE = """homeassistant.py new|check|delete test|real    one step of it"""
 
-RELEASE = "https://api.github.com/repos/home-assistant/operating-system/releases/latest"
+# The version Home Assistant gives everyone. GitHub's newest can be one it still tries out.
+STABLE = "https://version.home-assistant.io/stable.json"
+RELEASE = "https://api.github.com/repos/home-assistant/operating-system/releases/tags/"
 OWN, SYNC = os.environ.get("CTID", "106"), os.environ.get("SYNCTHING_CTID", "204")
 os.environ["PATH"] = f"/usr/local/lib/lab/bin:{os.environ['PATH']}"  # also guests on other hosts
 UNFINISHED = "lab-unfinished"  # a VM without this tag is never deleted
@@ -163,7 +165,9 @@ def newest():
 def image(folder):
     disk = folder / "haos.qcow2"
     try:
-        with urllib.request.urlopen(RELEASE, timeout=60) as r:
+        with urllib.request.urlopen(STABLE, timeout=60) as r:
+            version = json.load(r)["hassos"]["ova"]
+        with urllib.request.urlopen(RELEASE + version, timeout=60) as r:
             release = json.load(r)
         name = f"haos_ova-{release['tag_name']}.qcow2.xz"
         a = next(a for a in release["assets"] if a["name"] == name)

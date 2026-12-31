@@ -283,7 +283,7 @@ def house(ctx):
     if real:
         lines = [
             f"Home Assistant is gone, so this builds VM {number} again, with the same network cards",
-            "Start from Home Assistant's own image, the newest version",
+            "Start from Home Assistant's own image, the version it recommends",
             "Load its newest backup, with all its apps and history",
             "Put the settings of its network cards back, and restart it",
         ]

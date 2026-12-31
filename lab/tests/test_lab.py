@@ -19,8 +19,8 @@
 #   | 1.0.0   | 2026-12-26 | Joshua Miller | First version.                  |
 #
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-import contextlib, copy, datetime, http.client, http.server, importlib.machinery
-import importlib.util, io, json, os, pathlib, re, shutil, socket
+import contextlib, copy, datetime, hashlib, http.client, http.server, importlib.machinery
+import importlib.util, io, json, lzma, os, pathlib, re, shutil, socket
 import ssl, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -753,6 +753,29 @@ class Containers(unittest.TestCase):
         for bad in ({"args": "-x"}, {"hookscript": "local:x"}, {"name": "a;b"}, {"net0": "$(id)"}):
             with ask(**bad):
                 self.assertRaisesRegex(SystemExit, "not allowed", ha.wanted)
+
+        # The version Home Assistant recommends, and only a file that arrived whole.
+        packed = lzma.compress(b"disk")
+        name = "haos_ova-18.4.qcow2.xz"
+        asset = {"name": name, "size": 1, "browser_download_url": "file"}
+        web = {
+            ha.STABLE: json.dumps({"hassos": {"ova": "18.4"}}).encode(),
+            "file": packed,
+        }
+        fetch = lambda url, timeout: io.BytesIO(web[url])
+        for digest, whole in ((hashlib.sha256(packed).hexdigest(), True), ("0", False)):
+            release = {"tag_name": "18.4", "assets": [{**asset, "digest": f"sha256:{digest}"}]}
+            web[ha.RELEASE + "18.4"] = json.dumps(release).encode()
+            with (
+                tempfile.TemporaryDirectory() as d,
+                mock.patch.object(ha.urllib.request, "urlopen", fetch),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                if whole:
+                    disk, version = ha.image(pathlib.Path(d))
+                    self.assertEqual((disk.read_bytes(), version), (b"disk", "18.4"))
+                else:
+                    self.assertRaisesRegex(SystemExit, "damaged", ha.image, pathlib.Path(d))
 
         # The copy gets no card with the real one's MAC, and nothing else of the house.
         done = []
