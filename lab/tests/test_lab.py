@@ -3804,7 +3804,7 @@ class Updates(unittest.TestCase):
         self.assertEqual(looked, [1])  # one waited, and the others would only repeat it
 
     def test_a_look_that_is_cut_off_keeps_what_it_found(self):
-        ctx = self.ctx({}, {"pending 104": ""})
+        ctx = self.ctx({}, {"pending 104": "\n", "host-pending": "\n"})  # nothing: an empty line
         guest = lambda i, n: {"id": i, "name": n, "kind": "LXC", "running": True, "node": "pve"}
         ctx.facts["proxmox"]["guests"] = [guest(104, "dns"), guest(102, "y")]
         row = lambda i: {"id": i, "version": "1", "waiting": 2, "latest": "", "error": ""}
@@ -3821,6 +3821,7 @@ class Updates(unittest.TestCase):
         now = updates.read(ctx.state)
         rows = {r["id"]: r["waiting"] for r in now["rows"]}
         self.assertEqual((rows["104"], rows["102"], "gone" in rows), (0, 2, False))
+        self.assertEqual(rows["proxmox"], 0)
         self.assertEqual((now["at"], now["unfinished"]), (1, True))
         ctx.remote.run = ask
         updates.look(ctx)

@@ -145,7 +145,9 @@ def proxmox_row(ctx, host=""):
     return {
         "version": ctx.proxmox.get(f"/nodes/{node}/status")["pveversion"].split("/")[1],
         "waiting": len(
-            ctx.remote.run("proxmox", f"host-pending {host}".strip(), timeout=600).splitlines()
+            ctx.remote.run("proxmox", f"host-pending {host}".strip(), timeout=600)
+            .strip()
+            .splitlines()
         ),
     }
 
@@ -174,7 +176,9 @@ def container_row(ctx, number, name):
         "unknown": name in APPS and not pair,
         "version": pair[0] if pair else "",
         "latest": pair[1] if waits(pair) else "",
-        "waiting": len(ctx.remote.run("proxmox", f"pending {number}", timeout=600).splitlines()),
+        "waiting": len(
+            ctx.remote.run("proxmox", f"pending {number}", timeout=600).strip().splitlines()
+        ),
     }
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
