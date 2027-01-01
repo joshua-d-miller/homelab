@@ -3751,6 +3751,20 @@ class Updates(unittest.TestCase):
                 jobs.Stop, "can't be read here", jobs.update_container, old, {"container": "101"}
             )
 
+    def test_a_look_after_an_update_is_not_lost(self):
+        ctx, looked = self.ctx({}), []
+        with mock.patch.object(updates, "save", lambda *a: looked.append(1)):
+            updates.running.acquire()  # one is busy
+            more = [threading.Thread(target=updates.look, args=(ctx,)) for _ in range(3)]
+            for t in more:
+                t.start()
+            time.sleep(0.2)
+            self.assertEqual(looked, [])
+            updates.running.release()
+            for t in more:
+                t.join(20)
+        self.assertEqual(looked, [1])  # one waited, and the others would only repeat it
+
     def test_all_containers_at_once(self):
         ctx = self.ctx(
             {},
@@ -3764,11 +3778,16 @@ class Updates(unittest.TestCase):
         guest = lambda i, n: {"id": i, "name": n, "kind": "LXC", "running": True, "node": "pve"}
         ctx.facts["proxmox"]["guests"] = [guest(104, "dns"), guest(101, "x"), guest(102, "y")]
         ctx.settings = {**ctx.settings, "health": {}}
+        row = lambda i: {"id": str(i), "waiting": 2, "latest": "", "error": ""}
+        updates.save(ctx.state, {"at": 1, "rows": [row(104), row(101), row(102)]})
+        waits = lambda: [r["waiting"] for r in updates.read(ctx.state)["rows"]]
         plan = jobs.update_containers(ctx, {})
+        self.assertEqual(waits(), [2, 2, 0])  # 102 turned out to be up to date
         self.assertEqual([s.label for s in plan.steps], ["Update 104 dns", "Update 101 x"])
         self.asked.clear()
         plan.steps[0].do()
         self.assertEqual(self.asked, ["snapshot 104", "upgrade 104", "status 104", "keep 104"])
+        self.assertEqual(waits(), [0, 2, 0])
         self.asked.clear()
         self.assertRaisesRegex(jobs.Stop, "101 x was put back.*not running", plan.steps[1].do)
         self.assertEqual(self.asked, ["snapshot 101", "upgrade 101", "status 101", "rollback 101"])

@@ -30,7 +30,7 @@ APPS = {
     "homepage": "https://api.github.com/repos/gethomepage/homepage/releases/latest",
     "nginxproxymanager": "https://api.github.com/repos/NginxProxyManager/nginx-proxy-manager/releases/latest",
 }
-running = threading.Lock()
+running, queued = threading.Lock(), threading.Lock()
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ----------- ###
@@ -189,6 +189,28 @@ def read(state):
         return {"at": 0, "rows": []}
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### -------- ###
+### | save | ###
+### -------- ###
+def save(state, found):
+    tmp = state / f".updates.{os.getpid()}.{threading.get_ident()}"
+    tmp.write_text(json.dumps(found))
+    os.replace(tmp, state / FILE)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
+### ---------- ###
+### | settle | ###
+### ---------- ###
+# Nothing waits any more for this one. Says so right away, because a new look
+# takes minutes.
+def settle(state, key):
+    found = read(state)
+    for row in found["rows"]:
+        if row["id"] == key:
+            row.update(waiting=0, latest="", error="")
+    save(state, found)
+
+# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------- ###
 ### | broken | ###
 ### ---------- ###
@@ -201,10 +223,13 @@ def broken(why):
 ### | look | ###
 ### -------- ###
 # Ask everything. Takes a few minutes, because each container fetches its
-# list of packages. One look at a time.
+# list of packages. One look at a time. One more waits for it, because what
+# the first saw may be from before an update.
 def look(ctx):
-    if not running.acquire(blocking=False):
+    if not queued.acquire(blocking=False):
         return
+    running.acquire()
+    queued.release()
     try:
         extra = {j.id: j for j in addons.every("JOBS")}
         hidden = set(extra) - set(modules.jobs(ctx.settings, extra))
@@ -271,9 +296,7 @@ def look(ctx):
                     else f"its answer was not as expected ({type(e).__name__}: {e})"
                 )
             rows.append(row)
-        tmp = ctx.state / f".updates.{os.getpid()}"
-        tmp.write_text(json.dumps({"at": int(time.time()), "rows": rows}))
-        os.replace(tmp, ctx.state / FILE)
+        save(ctx.state, {"at": int(time.time()), "rows": rows})
     finally:
         running.release()
 

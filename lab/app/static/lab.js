@@ -1558,7 +1558,10 @@ async function workOut(job, filled, mine) {
     if (mine !== watching) return null;
     p = await api('/api/previews/' + preview);
   } while (p.state === 'working');
-  if (p.state === 'error') throw new Error(p.error);
+  if (p.state === 'error') {
+    if (!FAMILY && job.id.startsWith('update-')) showUpdates(); // it may have found nothing to do
+    throw new Error(p.error);
+  }
   return p;
 }
 

@@ -1190,6 +1190,7 @@ def update_container(ctx, v):
     )
     app = updates.waits(pair)
     if not pending and not app:
+        updates.settle(ctx.state, i)
         raise Stop(
             f"Debian's packages in {name} are up to date. The app's own version can't be read here"
             if short in updates.APPS and not pair
@@ -1221,9 +1222,11 @@ def update_container(ctx, v):
     def check():
         if health:
             ctx.wait(f"{health} answering", answers, 10)
-            return f"{health} answers"
-        if "running" not in ctx.remote.run("proxmox", f"status {i}"):
+        elif "running" not in ctx.remote.run("proxmox", f"status {i}"):
             raise Stop("the container is not running")
+        updates.settle(ctx.state, i)
+        if health:
+            return f"{health} answers"
         return "running. No health address is set for it, so check its service yourself"
 
     def update_app():
