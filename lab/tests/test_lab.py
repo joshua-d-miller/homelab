@@ -21,7 +21,7 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import contextlib, copy, datetime, hashlib, http.client, http.server, importlib.machinery
 import importlib.util, io, json, lzma, os, pathlib, re, shutil, socket
-import ssl, subprocess, sys, tempfile, threading, time, unittest
+import ssl, subprocess, sys, tarfile, tempfile, threading, time, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 TMP = pathlib.Path(tempfile.mkdtemp())
@@ -1418,6 +1418,63 @@ class Helper(unittest.TestCase):
         self.assertTrue(said.endswith(end), said)
         self.assertTrue(ask("on-host", "two", "uname", "-r")[1].endswith("root@10.0.10.6 uname -r"))
         self.assertEqual(ask("on-host", "three", "uname"), (1, "Proxmox has no host named three"))
+
+    # A new server asks which hosts of the last backup still answer.
+    def test_knows_which_hosts_are_gone(self):
+        spec = importlib.util.spec_from_file_location("hosts", TMP / "repo/rebuild/hosts.py")
+        hosts = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hosts)
+        d = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, {"STATE_PASSPHRASE": "made-up"}))
+        both = "nodelist {\n  node {\n    name: one\n    nodeid: 1\n    quorum_votes: 2\n  }\n"
+        both += "  node {\n    name: two\n    nodeid: 2\n    quorum_votes: 1\n  }\n}\n"
+
+        def host(name, age, last, wan=False, cluster=""):
+            nets = "auto lo\niface lo inet loopback\n\nauto vmbr0\niface vmbr0 inet static\n"
+            nets += f"\taddress 10.0.10.{last}/24\n\tgateway 10.0.10.1\n"
+            nets += "\niface vmbr1 inet manual\n\tbridge-ports enp2s0\n" if wan else ""
+            files = {"etc/network/interfaces": nets, "etc/pve/corosync.conf": cluster}
+            out = io.BytesIO()
+            with tarfile.open(fileobj=out, mode="w:gz") as tar:
+                for n, text in files.items():
+                    if text:
+                        info = tarfile.TarInfo(n)
+                        info.size = len(text)
+                        tar.addfile(info, io.BytesIO(text.encode()))
+            path = d / f"proxmox-{name}.tgz.enc"
+            cipher = ["-aes-256-cbc", "-pbkdf2", "-iter", "600000", "-pass", "env:STATE_PASSPHRASE"]
+            subprocess.run(
+                ["openssl", "enc", *cipher, "-out", path], input=out.getvalue(), check=True
+            )
+            os.utime(path, (1000 - age, 1000 - age))
+
+        known = lambda: hosts.known(d, "vmbr0", "vmbr1")
+        self.assertEqual(known(), [])
+        host("one", 5, 5, wan=True)
+        one = ("one", "10.0.10.5/24", "10.0.10.1", "yes")
+        self.assertEqual(known(), [(*one, 1)])
+        # A host that left keeps its file, but the newest one says who belongs.
+        host("former", 90, 9)
+        self.assertEqual(known(), [(*one, 1)])
+        host("one", 1, 5, wan=True, cluster=both)
+        host("two", 40, 6, cluster=both)
+        self.assertEqual(known(), [(*one, 2), ("two", "10.0.10.6/24", "10.0.10.1", "no", 1)])
+
+        # Only a real answer counts: not a question, and not one from this server itself.
+        me, other = b"\2\0\0\0\0\1", b"\2\0\0\0\0\2"
+        frame = lambda op, mac, last: (
+            b"\0" * 12 + b"\x08\x06" + b"\0" * 6 + bytes([0, op]) + mac + bytes([10, 0, 10, last])
+        )
+        port = mock.MagicMock()
+        port.__enter__.return_value = port
+        port.getsockname.return_value = ("eth0", 0, 0, 0, me)
+        frames = [frame(1, other, 6), frame(2, me, 6), b"short", frame(2, other, 5)]
+        port.recv.side_effect = lambda n: frames.pop(0) if frames else time.sleep(0.01) or b""
+        fake = mock.Mock(wraps=socket, AF_PACKET=17, SOCK_RAW=3, TimeoutError=TimeoutError)
+        fake.socket = lambda *a: port
+        with mock.patch.object(hosts, "socket", fake):
+            self.assertEqual(hosts.answers("eth0", ["10.0.10.5", "10.0.10.6"], 0.2), {"10.0.10.5"})
+        self.assertEqual(len(port.send.call_args_list[0][0][0]), 42)
 
     def test_asks_every_place_restic_backs_up_to(self):
         d = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))

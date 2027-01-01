@@ -265,9 +265,11 @@ The server is dead, so there is no network and no internet. You need the new ser
 
 Set the server's own disk as the first one to start from in its firmware. If it starts from the stick after a power cut instead, it waits in a menu and erases nothing, but your house has no network until you take the stick out.
 
+With two Proxmox hosts and one of them still working, the same stick and the same steps bring back only the other one. See [below](#when-one-of-the-two-dies).
+
 **On that day:**
 
-1. Leave only the disk in the new server that Proxmox may erase. Plug in the switch and the modem.
+1. Leave only the disk in the new server that Proxmox may erase. Plug in the switch, and not the modem yet.
 2. Start it from the stick and press Enter at **Install Proxmox VE (Automated)**. It installs by itself and restarts. For a disk that is not NVMe or SATA, pick **Graphical** and answer the questions.
 3. Log in on the server itself as `root` with the password `restore-me`, and type:
 
@@ -275,7 +277,7 @@ Set the server's own disk as the first one to start from in its firmware. If it 
    restore
    ```
 
-It asks for the state passphrase, and then to pull out the modem's cable once and put it back, so it knows which port is which. It notices that by itself. It also puts back root's own password, the host's address and its networks, and the rest goes by itself. If a part fails, it says why. Fix that and type `restore` again. After a graphical install, type `mount LABEL=LAB /mnt && /mnt/go` instead.
+It asks for the state passphrase. Then it asks for the switch's cable alone, looks whether any of your Proxmox hosts still answers, and asks for the modem's cable. It notices the cables by itself, and so knows which port is which. It also puts back root's own password, the host's address and its networks, and the rest goes by itself. If a part fails, it says why. Fix that and type `restore` again. After a graphical install, type `mount LABEL=LAB /mnt && /mnt/go` instead.
 
 Without the stick, get `InfraBackup` out of the offsite backup, make both networks in Proxmox by hand, and run this in that folder:
 
@@ -347,6 +349,20 @@ While the main host is off, guests on the other keep running, but it can't start
 Nothing moves by itself, as long as you add no guests to Proxmox's own **HA**. Move them with **Migrate**. A container with snapshots on `local-lvm` has to lose those first.
 
 After joining, run `infra-update` on the main host, then press **Check again** on Home.
+
+### When one of the two dies
+
+Do the same as for [one server](#rebuild-everything-on-a-new-server): start the new one from the stick and type `restore`. It finds the host that still works by itself. Then it:
+
+1. asks for root's password on that host, and logs in there,
+2. names what was on the dead one and what still works, and waits for a typed `yes`,
+3. takes the dead one out of the cluster, and joins with its name, address and votes. What Proxmox knew about its containers and VMs is kept on the other host as `/root/<name>-settings.tgz`,
+4. takes a newer backup from the Syncthing container, if that one still runs,
+5. builds again what was on the dead one, OPNsense first. What still works is not built again. The page does compare all settings with the code at the end, and puts back what differs.
+
+**If the dead one was only switched off, don't type `yes`. Switch it on instead.** Once it is replaced, it may never come back on your network, because there would be two with the same name and address. Erase its disk first.
+
+If more than one is gone, each needs a server of its own. If both are gone, one server gets everything.
 
 ## Updates
 

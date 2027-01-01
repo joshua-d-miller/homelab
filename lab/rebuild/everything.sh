@@ -70,7 +70,9 @@ command -v pct >/dev/null || die "Run this on the Proxmox host."
 read -r FIREWALL LAN WAN < <(python3 -Ic 'import json
 v = json.load(open("rebuild/opnsense.json"))
 print(v["id"], v["lan_bridge"], v["wan_bridge"])')
-for bridge in "$LAN" "$WAN"; do
+NEED=("$LAN")
+qm status "$FIREWALL" >/dev/null 2>&1 || NEED+=("$WAN")
+for bridge in "${NEED[@]}"; do
     [ -d "/sys/class/net/$bridge/bridge" ] ||
         die "This host has no network $bridge yet. Make it under Network, press Apply Configuration, and run this again."
 done
@@ -142,6 +144,17 @@ if [ -e .infra-unfinished ] && pct status "$CTID" >/dev/null 2>&1; then
 fi
 if pct status "$CTID" >/dev/null 2>&1; then
     step "The page is there already"
+    # It still works on another host, and this is the one it does its work through.
+    MAIN="$(pct exec "$CTID" -- python3 -Ic 'import json
+print(json.load(open("/opt/homelab-private/config/settings.json"))["proxmox_host"])')"
+    if [ ! -e /usr/local/sbin/lab-remote ] && ip -4 -o addr show | grep -F " $MAIN/" >/dev/null; then
+        step "This host's part of the page"
+        rm -rf page-code
+        mkdir page-code
+        pct exec "$CTID" -- tar -C /opt/homelab-private -cf - . | tar -C page-code -xf -
+        CTID="$CTID" page-code/bootstrap/install.sh
+        rm -rf page-code
+    fi
 else
     step "The page"
     : > .infra-unfinished
@@ -208,9 +221,22 @@ rm "$SAID"
 
 if pct status "$SYNCTHING_CTID" 2>/dev/null | grep running >/dev/null; then
     step "Syncthing's folders, from the offsite backup. This can take long"
-    SSH_ORIGINAL_COMMAND="sync refill" lab-remote ||
+    # The page's helper is only on the main host.
+    HELPER=()
+    if [ ! -e /usr/local/sbin/lab-remote ]; then
+        for host in $(python3 -Ic 'import json
+print(*json.load(open("/etc/pve/.members"))["nodelist"])'); do
+            ! on-host "$host" test -e /usr/local/sbin/lab-remote </dev/null || HELPER=(on-host "$host")
+        done
+    fi
+    "${HELPER[@]}" env SSH_ORIGINAL_COMMAND="sync refill" /usr/local/sbin/lab-remote ||
         LEFT+=("Syncthing's folders are not back. Run this again")
 fi
+# What was on the lost host and is in no backup.
+while read -r id name; do
+    pct status "$id" >/dev/null 2>&1 || qm status "$id" >/dev/null 2>&1 ||
+        echo "Note: $name ($id) is not back, because the backup has neither a recipe nor a copy of it."
+done < <(cat .lost 2>/dev/null)
 if [ "${#LEFT[@]}" -gt 0 ]; then
     step "Not everything is back"
     printf '%s\n' "${LEFT[@]}"

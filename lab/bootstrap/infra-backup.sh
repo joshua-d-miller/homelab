@@ -298,6 +298,7 @@ pct exec "$CTID" -- flock -w 1200 /var/lib/lab/lock bash -c '
     runuser -u lab -- git -C /opt/homelab-private bundle create - --all \
         > "$d/homelab-private.bundle" 2>/dev/null
     cp -r /var/lib/lab/state /var/lib/lab/runs /opt/homelab-private/rebuild "$d/"
+    cp /opt/homelab-private/remote/any-host "$d/rebuild/"
     [ ! -e /var/lib/lab/data ] || cp -rp /var/lib/lab/data "$d/"
     [ ! -e /var/lib/lab/status.json ] || cp /var/lib/lab/status.json "$d/"
     # So a rebuilt page gets the same address.

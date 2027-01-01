@@ -197,6 +197,11 @@ mountpoint -q /mnt || mount LABEL=LAB /mnt || { echo "Plug in the USB stick firs
 exec /mnt/go
 GO
 chmod 755 /usr/local/sbin/restore
+# It was installed with your main server's address, and that one may still be on.
+cat > /etc/network/interfaces <<'NET'
+auto lo
+iface lo inet loopback
+NET
 printf '\nTo bring everything back, plug in the USB stick and type: restore\n\n' > /etc/motd
 TXT
     proxmox-auto-install-assistant prepare-iso "$WORK/$iso" --fetch-from iso \
