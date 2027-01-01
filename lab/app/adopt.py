@@ -292,6 +292,8 @@ def match_all(ctx, v):
 
     for part, system in SYSTEMS.items():
         try:
+            if part == "proxmox":
+                containers.follow(ctx)  # or one that was moved by hand would be built again
             tf = ctx.code.plan(part)
         except ApiError as e:
             notes.append(f"{system} was not checked: {e}")
