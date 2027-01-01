@@ -75,7 +75,9 @@ def container_addresses(pve, guests):
 # host, it is the one with the most free memory.
 class Room:
 
-    def __init__(self, ctx, memory, host=""):
+    # back: the number of a container or VM that may be lost. What was here before gets more room
+    # than something new.
+    def __init__(self, ctx, memory, host="", back=None):
         self.ctx, self.s, self.pve = ctx, ctx.settings["proxmox"], ctx.proxmox
         self.guests = self.pve.get("/cluster/resources?type=vm")
         host = host or self.s["node"]
@@ -84,10 +86,13 @@ class Room:
         self.node = max(room, key=lambda n: room[n]["total"] - room[n]["used"])
         m = room[self.node]
         self.after = 100 * (m["used"] + memory * 2**20) / m["total"]
-        if memory and self.after > self.s["max_memory_percent"]:
+        limit = self.s["max_memory_percent"]
+        if back and back not in {g["vmid"] for g in self.guests}:
+            limit = max(limit, 95)
+        if memory and self.after > limit:
             raise Stop(
                 f"This would take {self.node} to about {self.after:.0f}% of its memory. The limit "
-                f"is {self.s['max_memory_percent']}%"
+                f"is {limit}%"
             )
         self.lan = ipaddress.ip_network(ctx.settings["npm"]["address"] + "/24", strict=False)
 

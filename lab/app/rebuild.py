@@ -205,7 +205,7 @@ def firewall(ctx):
             "make one now, run the job Back up now"
         )
     # It can only be on the host with the modem's cable, the main one.
-    room = containers.Room(ctx, 2048, next(iter(hosts(ctx)), ""))
+    room = containers.Room(ctx, 2048, next(iter(hosts(ctx)), ""), back=vm["id"])
     here = {g["vmid"]: g.get("name") for g in room.guests}
     real = vm["id"] not in here
     if not real and vm["test_id"] in here:
@@ -265,7 +265,7 @@ def house(ctx):
         )
     if not ctx.secrets.get("ha_backup_key"):
         raise Stop("Home Assistant's backup key is missing. Run lab setup in infra")
-    room = containers.Room(ctx, 2048, next(iter(hosts(ctx)), ""))
+    room = containers.Room(ctx, 2048, next(iter(hosts(ctx)), ""), back=number)
     here = {g["vmid"] for g in room.guests}
     real = number not in here
     if not real and 901 in here:
@@ -329,7 +329,9 @@ def rebuild(ctx, v):
     )
     containers.follow(ctx)
     code = ctx.code.read(containers.FILE)
-    room = containers.Room(ctx, recipe["memory_mb"], code.get(name, {}).get("node"))
+    room = containers.Room(
+        ctx, recipe["memory_mb"], code.get(name, {}).get("node"), back=recipe["id"]
+    )
     here = {g["vmid"]: g.get("name") for g in room.guests}
     real = recipe["id"] not in here and name not in here.values()
     if not real and here.get(recipe["id"]) != name:
@@ -396,7 +398,7 @@ def rebuild(ctx, v):
     steps = [
         Step("Create it", create, remove),
         Step(
-            "Install Debian's updates", lambda: ask(f"setup-debian {number}", timeout=1800) and None
+            "Install Debian's updates", lambda: ask(f"setup-debian {number}", timeout=3600) and None
         ),
         *(
             [Step("Let it make a network card", lambda: ask(f"tun {number}") and None)]

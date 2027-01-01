@@ -648,6 +648,11 @@ class Containers(unittest.TestCase):
         self.assertEqual(containers.Room(ctx, 512).node, "two")  # the most free memory
         self.assertEqual(containers.Room(ctx, 512, "one").node, "one")
         self.assertRaisesRegex(jobs.Stop, "take one to", containers.Room, ctx, 9000, "one")
+        # 92% of it is too much for something new or a copy, and fine for what was lost.
+        for number in (None, 209):
+            with self.assertRaisesRegex(jobs.Stop, "limit is 85%"):
+                containers.Room(ctx, 5632, "one", back=number)
+        self.assertEqual(containers.Room(ctx, 5632, "one", back=300).node, "one")
         containers.follow(ctx)
         ctx.code.move.assert_called_once_with({209: "two", 210: "two"})  # moved, and lost
         hosts = {k: c["node"] for k, c in ctx.code.write.call_args[0][1].items()}
