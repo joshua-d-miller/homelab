@@ -1205,14 +1205,22 @@ def update_container(ctx, v):
         )
     health = ctx.settings["health"].get(i)
 
+    def answers():
+        host, port = health.rsplit(":", 1)
+        return socket.create_connection((host, int(port)), 5).close() is None
+
+    if health:
+        try:
+            answers()
+        except OSError as e:
+            raise ApiError(
+                f"{health} does not answer now, so the check after the update would fail too. "
+                f"Start the app, or correct its address under health in config/settings.json ({e})"
+            ) from None
+
     def check():
         if health:
-            host, port = health.rsplit(":", 1)
-            ctx.wait(
-                f"{health} answering",
-                lambda: socket.create_connection((host, int(port)), 5).close() is None,
-                10,
-            )
+            ctx.wait(f"{health} answering", answers, 10)
             return f"{health} answers"
         if "running" not in ctx.remote.run("proxmox", f"status {i}"):
             raise Stop("the container is not running")

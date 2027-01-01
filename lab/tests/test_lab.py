@@ -3780,6 +3780,13 @@ class Updates(unittest.TestCase):
         self.assertRegex(
             plan.lines[-1], "103 file is left out: .*may hold containers.*root disk to local"
         )
+        # One that doesn't answer before its update can't be checked after it.
+        with socket.create_server(("127.0.0.1", 0)) as door:
+            ctx.settings["health"] = {"104": "127.0.0.1:%d" % door.getsockname()[1]}
+            self.assertEqual(len(jobs.update_containers(ctx, {}).steps), 1)
+        self.assertRaisesRegex(
+            jobs.Stop, "104 dns is left out: .*does not answer now", jobs.update_containers, ctx, {}
+        )
         ctx.remote.run = lambda where, command, **k: ""
         ctx.facts["proxmox"]["guests"] = [guest(102, "y")]
         self.assertRaisesRegex(jobs.Stop, "Every container", jobs.update_containers, ctx, {})
