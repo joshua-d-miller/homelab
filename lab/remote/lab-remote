@@ -570,10 +570,10 @@ find /etc/systemd/system /etc/cron.d /usr/local /opt /root /var/spool/cron -maxd
 ### -------- ###
 ### | tool | ###
 ### -------- ###
-# Proxmox has one command for containers and one for VMs. The firewall is
-# the only VM the page may touch.
+# Proxmox has one command for containers and one for VMs. The firewall and
+# Home Assistant are the only VMs the page may touch.
 def tool(ct):
-    return "qm" if ct == FIREWALL else container(ct) and "pct"
+    return "qm" if ct in (FIREWALL, HOUSE) else container(ct) and "pct"
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 ### ---------------- ###

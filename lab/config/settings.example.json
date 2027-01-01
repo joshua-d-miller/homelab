@@ -60,7 +60,6 @@
   "home_assistant": {
     "update": "update.home_assistant_core_update",
     "notify": "",
-    "restore_tested": "",
     "tvs": [
       "media_player.living_room_tv"
     ]

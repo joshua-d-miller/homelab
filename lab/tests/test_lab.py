@@ -1340,27 +1340,29 @@ class Helper(unittest.TestCase):
         for c in ("put secrets.yaml", "put packages/../x.yaml", "drop ../x.py", "put /etc/x.py"):
             self.ask("house " + c, "x", fails=True)
 
-    def test_the_firewall_is_the_only_vm_it_may_snapshot(self):
-        for vm in ("100", "102"):
+    def test_the_only_vms_it_may_snapshot(self):
+        for vm in ("100", "102", "107"):
             (TMP / "ct/vm" / vm).mkdir(parents=True)
             (TMP / "ct/vm" / vm / "data").write_text("old")
-        data = TMP / "ct/vm/100/data"
-        self.ask("proxmox snapshot 100")
-        data.write_text("broken")
-        self.ask("proxmox rollback 100")
-        self.assertEqual(
-            (
-                data.read_text(),
-                (TMP / "ct/vm/100/snap").exists(),
-                (TMP / "ct/vm/100/down").exists(),
-            ),
-            ("old", False, False),
-        )
+        for vm in ("100", "102"):  # the firewall and Home Assistant
+            here = TMP / "ct/vm" / vm
+            self.ask(f"proxmox snapshot {vm}")
+            (here / "data").write_text("broken")
+            self.ask(f"proxmox rollback {vm}")
+            self.assertEqual(
+                (
+                    (here / "data").read_text(),
+                    (here / "snap").exists(),
+                    (here / "down").exists(),
+                ),
+                ("old", False, False),
+            )
         for c in (
-            "snapshot 102",
-            "rollback 102",
-            "keep 102",
+            "snapshot 107",
+            "rollback 107",
+            "keep 107",
             "upgrade 100",
+            "upgrade 102",
             "app-update 100",
             "opnsense new",
             "opnsense new real; id",
@@ -3645,6 +3647,40 @@ class Updates(unittest.TestCase):
                     ["snapshot 100", "keep 100"],
                 )
                 self.assertTrue(plan.alone)
+
+    def test_home_assistant_has_a_way_back(self):
+        have, done, loaded = {"v": "1"}, [], {"state": "loaded"}
+        state = lambda: {
+            "state": "on",
+            "attributes": {"installed_version": have["v"], "latest_version": "2"},
+        }
+        ha = mock.Mock()
+        ha.get = lambda path: (
+            state()
+            if "/states/" in path
+            else {"state": "RUNNING"} if path == "/api/config" else [{"title": "Lights", **loaded}]
+        )
+        ha.ws = lambda m: [{"last_completed_automatic_backup": f"2027-01-0{1 + len(done)}T01:00"}]
+
+        def service(name, data, timeout=0):
+            done.append(name)
+            if name == "update/install":
+                have["v"] = "2"
+
+        ha.service = service
+        ctx = jobs.Context(TMP / "repo", TMP / "state", SETTINGS, {}, good(), poll=0.001)
+        ctx.remote = mock.Mock(run=lambda w, c, **k: done.append(c) or "")
+        with mock.patch.object(jobs.Context, "ha", ha):
+            plan = jobs.update_ha(ctx, {})
+            for s in plan.steps:
+                s.do()
+            want = ["backup/create_automatic", "snapshot 102", "update/install", "pin", "keep 102"]
+            self.assertEqual(done, want)
+            have["v"] = "1"
+            plan = jobs.update_ha(ctx, {})
+            plan.steps[1].do()
+            plan.steps[1].undo()
+        self.assertEqual(done[-2:], ["snapshot 102", "rollback 102"])
 
     def test_goes_back_only_to_its_own_snapshot(self):
         ctx = mock.Mock()

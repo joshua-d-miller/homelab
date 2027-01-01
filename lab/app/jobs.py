@@ -120,13 +120,7 @@ def check_pins(ctx):
 # Job: backs up Home Assistant and updates it, then checks that every bridge
 # came back.
 def update_ha(ctx, v):
-    h = ctx.settings["home_assistant"]
-    if not h["restore_tested"]:
-        raise Stop(
-            "No Home Assistant restore has been tested yet, so there would be no proven way "
-            "back. Test one, then use 'I tested an HA restore'"
-        )
-    ha, entity = ctx.ha, h["update"]
+    ha, entity = ctx.ha, ctx.settings["home_assistant"]["update"]
     s = ha.get(f"/api/states/{entity}")
     if s["state"] != "on":
         raise Stop(
@@ -156,44 +150,25 @@ def update_ha(ctx, v):
             40,
         )
 
+    first, last = snapshot(ctx, ctx.settings["proxmox"].get("home_assistant_id", 102))
     return Plan(
         [
             f"Update Home Assistant from {old} to {new}",
-            "Make a full automatic backup first",
+            "Make a full automatic backup first, and a snapshot of its VM",
             f"Wait for it to restart, then check {len(before)} HomeKit entries and the accessory "
             "pins",
+            "Delete the snapshot once all of that works. If it doesn't, Undo rolls it back",
         ],
         [
             Step("Make a backup", backup),
+            first,
             Step(f"Install {new}", install),
             Step("Check HomeKit came back", lambda: ha_ready(ctx, before)),
             Step("Check accessory pins", lambda: check_pins(ctx)),
+            last,
         ],
-        warning="Home Assistant and Apple Home will be down for several minutes. There is no "
-        "automatic undo: going back means restoring the backup. "
-        "Read the release notes for breaking changes first.",
-    )
-
-# ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
-### ------------------ ###
-### | restore_tested | ###
-### ------------------ ###
-# Job: notes the day a Home Assistant restore was tested. Updates wait for
-# that.
-def restore_tested(ctx, v):
-    old = json.loads((ctx.root / "config/settings.json").read_text())
-    new = json.loads(json.dumps(old))
-    new["home_assistant"]["restore_tested"] = v["date"]
-
-    def save(data):
-        ctx.code.write("config/settings.json", data)
-
-    return Plan(
-        [
-            f"Record that a Home Assistant restore was tested on {v['date']}",
-            "This unlocks 'Update Home Assistant'",
-        ],
-        [Step("Save the date", lambda: save(new), lambda: save(old))],
+        warning="Home Assistant and Apple Home will be down for several minutes. Undo also loses "
+        "what it recorded since the snapshot. Read the release notes for breaking changes first.",
     )
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -1322,21 +1297,6 @@ JOBS = {
             "Home Assistant",
             "Backs up, updates, then checks HomeKit came back.",
             update_ha,
-        ),
-        Job(
-            "restore-tested",
-            "I tested an HA restore",
-            "Home Assistant",
-            "Unlocks the update job.",
-            restore_tested,
-            (
-                Field(
-                    "date",
-                    "Date tested",
-                    r"20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])",
-                    hint="like 2026-12-23",
-                ),
-            ),
         ),
         Job(
             "fix-no-response",

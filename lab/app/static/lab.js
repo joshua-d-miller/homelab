@@ -267,7 +267,6 @@ function showOpen() {
 const COMMON = ['unblock', 'add-device', 'create-container']; // updates come up under Needs you by themselves
 const JOB_ICONS = {
   'update-ha': 'refresh-cw',
-  'restore-tested': 'clipboard-check',
   'fix-no-response': 'wrench',
   'fix-tv': 'tv',
   'publish-dashboard': 'upload',

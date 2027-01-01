@@ -356,7 +356,7 @@ After joining, run `infra-update` on the main host, then press **Check again** o
 |---|---|
 | This page | From this repository, see below |
 | OPNsense | Through its own API, with a snapshot of the VM. If the update fails or the internet doesn't come back, it goes back to the snapshot by itself. New major versions are left to you |
-| Home Assistant | Through its own API, with its own backup |
+| Home Assistant | Through its own API, with its own backup and a snapshot of the VM. If it doesn't come back with its HomeKit bridges, **Undo** goes back to the snapshot |
 | Containers | Debian's packages, plus the app when it came from community-scripts.org (Omada, NPM, Homepage), with a snapshot |
 | Proxmox | Its own packages, without a restart. There is no undo |
 

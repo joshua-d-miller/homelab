@@ -5,9 +5,7 @@
    "group": "do",
    "title": "Restore Home Assistant",
    "about": "An example. Replace it with your own.",
-   "jobs": [
-    "restore-tested"
-   ],
+   "jobs": [],
    "parts": [
     {
      "title": "",
