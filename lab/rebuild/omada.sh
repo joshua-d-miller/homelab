@@ -70,15 +70,20 @@ check)
     python3 -I - <<'PY'
 import json, ssl, sys, time, urllib.request
 own = ssl._create_unverified_context()  # its own certificate, on this computer
-end = time.time() + 25 * 60
+end = time.time() + 50 * 60  # starting alone took 17 minutes on a slow computer
 while time.time() < end:
     try:
-        with urllib.request.urlopen("https://127.0.0.1:8043/api/info", context=own, timeout=5) as r:
+        with urllib.request.urlopen("https://127.0.0.1:8043/api/info", context=own, timeout=60) as r:
             info = json.load(r)["result"]
         break
     except (OSError, ValueError, KeyError):
         time.sleep(3)
 else:
+    try:  # the container goes after a failure, and its log with it
+        with open("/opt/tplink/EAPController/logs/server.log", errors="replace") as f:
+            print("Its log ends with:", f.read()[-1000:], file=sys.stderr)
+    except OSError as e:
+        print("It has no log:", e, file=sys.stderr)
     sys.exit("Omada does not answer")
 if not info.get("configured"):
     sys.exit("Omada answers, but it is empty: its settings did not come back")
