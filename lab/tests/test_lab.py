@@ -652,6 +652,10 @@ class Containers(unittest.TestCase):
         ctx.code.move.assert_called_once_with({209: "two", 210: "two"})  # moved, and lost
         hosts = {k: c["node"] for k, c in ctx.code.write.call_args[0][1].items()}
         self.assertEqual(hosts, {"app": "two", "lost": "two", "kept": "one"})
+        # After a host was replaced: what was on it goes there, what still runs stays.
+        containers.follow(ctx, {211: "two", 209: "one"})
+        hosts = {k: c["node"] for k, c in ctx.code.write.call_args[0][1].items()}
+        self.assertEqual(hosts, {"app": "two", "lost": "two", "kept": "two"})
         field = next(f for f in containers.JOBS[0].fields if f.name == "host")
         self.assertEqual([v for v, _ in field.choices(ctx)], ["", "one", "two"])
         ctx.settings = {**SETTINGS, "proxmox": {**SETTINGS["proxmox"], "node": "one"}}

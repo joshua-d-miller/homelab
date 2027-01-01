@@ -188,6 +188,12 @@ unhalf() {
 }
 unhalf
 
+# What was on the lost host comes back on this one, also if it was moved there just before.
+if [ -s .lost ]; then
+    # shellcheck disable=SC2046  # numbers
+    pct exec "$CTID" -- lab belongs "$(hostname -s)" $(cut -d ' ' -f 1 .lost) </dev/null
+fi
+
 # Syncthing first: the page reads what is too big for its own backup from there, and so does the
 # next backup.
 if [ -e data/syncthing.tgz.enc ] && grep -q '"syncthing"' rebuild/recipes.json &&

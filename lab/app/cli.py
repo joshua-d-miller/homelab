@@ -25,7 +25,7 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import getpass, io, json, os, pathlib, shutil, subprocess, sys, tarfile, time
 
-import addons, jobs, modules, speed, updates
+import addons, containers, jobs, modules, speed, updates
 from clients import ApiError, OPNsense
 from lab import Busy, Lab, ROOT, SECRETS, load
 
@@ -383,6 +383,11 @@ def main(argv):
         return 0
     if command == "half-built":  # only for rebuild/everything.sh
         print(lab.half_built(clear=args == ["clear"]))
+        return 0
+    if command == "belongs" and len(args) > 1:  # only for rebuild/everything.sh: host, numbers
+        with lab.lock(wait=1800):
+            containers.follow(lab.context(), {int(i): args[0] for i in args[1:]})
+            lab.commit(f"Build what was lost on {args[0]}")
         return 0
     if command == "firewall-copy":
         return firewall_copy(lab)

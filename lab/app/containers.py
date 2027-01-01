@@ -160,11 +160,13 @@ class Room:
 ### ---------- ###
 # A container can be on another host than the one it was built on: it was
 # moved in Proxmox, or the host has another name since a rebuild. The code
-# and its state follow it.
-def follow(ctx):
+# and its state follow it. lost: {number: host} of ones that are gone and have
+# to come back there.
+def follow(ctx, lost=None):
     code = ctx.code.read(FILE)
     here = {n["node"] for n in ctx.proxmox.get("/nodes")}
     on = {g["vmid"]: g["node"] for g in ctx.proxmox.get("/cluster/resources?type=vm")}
+    on = {**(lost or {}), **on}
     moved = {}
     for c in code.values():
         host = on.get(c["id"]) or (c["node"] if c["node"] in here else Room(ctx, 0).node)
