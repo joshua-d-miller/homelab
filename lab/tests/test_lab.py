@@ -3789,7 +3789,9 @@ class Updates(unittest.TestCase):
 
     def test_a_look_after_an_update_is_not_lost(self):
         ctx, looked = self.ctx({}), []
-        with mock.patch.object(updates, "save", lambda *a: looked.append(1)):
+        with mock.patch.object(
+            updates, "save", lambda _, f: f.get("unfinished") and looked.append(1)
+        ):
             updates.running.acquire()  # one is busy
             more = [threading.Thread(target=updates.look, args=(ctx,)) for _ in range(3)]
             for t in more:
@@ -3800,6 +3802,31 @@ class Updates(unittest.TestCase):
             for t in more:
                 t.join(20)
         self.assertEqual(looked, [1])  # one waited, and the others would only repeat it
+
+    def test_a_look_that_is_cut_off_keeps_what_it_found(self):
+        ctx = self.ctx({}, {"pending 104": ""})
+        guest = lambda i, n: {"id": i, "name": n, "kind": "LXC", "running": True, "node": "pve"}
+        ctx.facts["proxmox"]["guests"] = [guest(104, "dns"), guest(102, "y")]
+        row = lambda i: {"id": i, "version": "1", "waiting": 2, "latest": "", "error": ""}
+        updates.save(ctx.state, {"at": 1, "rows": [row("102"), row("104"), row("gone")]})
+        ask = ctx.remote.run
+
+        def run(where, command, **k):
+            if command == "pending 102":
+                raise SystemExit  # the page restarts
+            return ask(where, command)
+
+        ctx.remote.run = run
+        self.assertRaises(SystemExit, updates.look, ctx)
+        now = updates.read(ctx.state)
+        rows = {r["id"]: r["waiting"] for r in now["rows"]}
+        self.assertEqual((rows["104"], rows["102"], "gone" in rows), (0, 2, False))
+        self.assertEqual((now["at"], now["unfinished"]), (1, True))
+        ctx.remote.run = ask
+        updates.look(ctx)
+        now = updates.read(ctx.state)
+        self.assertEqual([r["waiting"] for r in now["rows"] if r["id"] == "102"], [0])
+        self.assertNotIn("unfinished", now)
 
     def test_all_containers_at_once(self):
         ctx = self.ctx(
@@ -3814,7 +3841,7 @@ class Updates(unittest.TestCase):
         guest = lambda i, n: {"id": i, "name": n, "kind": "LXC", "running": True, "node": "pve"}
         ctx.facts["proxmox"]["guests"] = [guest(104, "dns"), guest(101, "x"), guest(102, "y")]
         ctx.settings = {**ctx.settings, "health": {}}
-        row = lambda i: {"id": str(i), "waiting": 2, "latest": "", "error": ""}
+        row = lambda i: {"id": str(i), "version": "", "waiting": 2, "latest": "", "error": ""}
         updates.save(ctx.state, {"at": 1, "rows": [row(104), row(101), row(102)]})
         waits = lambda: [r["waiting"] for r in updates.read(ctx.state)["rows"]]
         plan = jobs.update_containers(ctx, {})

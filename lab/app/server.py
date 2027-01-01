@@ -437,6 +437,8 @@ def main():
     started = code()
     lab = Handler.lab = Lab()
     lab.recover()
+    if updates.read(lab.state).get("unfinished"):
+        lab.look_later()
     host, port = (os.environ.get("LAB_LISTEN") or lab.settings["page"]["listen"]).rsplit(":", 1)
     server = http.server.ThreadingHTTPServer((host, int(port)), Handler)
     threading.Thread(target=clock, args=(lab,), daemon=True).start()

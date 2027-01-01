@@ -633,6 +633,9 @@ class Lab:
             ).strip()
             self.save_run(run)
         if run["job"].startswith("update-"):
+            mine = [r["id"] for r in updates.read(STATE)["rows"] if r["job"] == run["job"]]
+            if len(mine) == 1 and not run["error"]:
+                updates.settle(STATE, mine[0])
             self.look_later()
 
     def undo(self, run_id):

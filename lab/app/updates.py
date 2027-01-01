@@ -207,7 +207,7 @@ def settle(state, key):
     found = read(state)
     for row in found["rows"]:
         if row["id"] == key:
-            row.update(waiting=0, latest="", error="")
+            row.update(version=row["latest"] or row["version"], waiting=0, latest="", error="")
     save(state, found)
 
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
@@ -223,8 +223,9 @@ def broken(why):
 ### | look | ###
 ### -------- ###
 # Ask everything. Takes a few minutes, because each container fetches its
-# list of packages. One look at a time. One more waits for it, because what
-# the first saw may be from before an update.
+# list of packages, so each answer is saved as it comes. One look at a time.
+# One more waits for it, because what the first saw may be from before an
+# update. The page goes on with a look that a restart cut off.
 def look(ctx):
     if not queued.acquire(blocking=False):
         return
@@ -274,14 +275,17 @@ def look(ctx):
             for g in (ctx.facts.get("proxmox") or {}).get("guests", [])
             if g["kind"] == "LXC" and g["running"] and g["id"] != ctx.settings["proxmox"]["own_id"]
         ]
-        old, rows = {r["id"]: r for r in read(ctx.state)["rows"]}, []
+        keys = [u[0] for u in every]
+        found = read(ctx.state)
+        found["rows"] = [r for r in found["rows"] if r["id"] in keys]
+        save(ctx.state, {**found, "unfinished": True})
         for key, name, job, values, ask in every:
             row = {
                 "id": key,
                 "name": name,
                 "job": job,
                 "values": values,
-                "version": old.get(key, {}).get("version", ""),
+                "version": "",
                 "latest": "",
                 "waiting": 0,
                 "error": "",
@@ -290,13 +294,18 @@ def look(ctx):
             try:
                 row.update(ask())
             except Exception as e:
+                old = {r["id"]: r for r in read(ctx.state)["rows"]}
+                row["version"] = old.get(key, {}).get("version", "")
                 row["error"] = (
                     str(e)
                     if isinstance(e, ApiError)
                     else f"its answer was not as expected ({type(e).__name__}: {e})"
                 )
-            rows.append(row)
-        save(ctx.state, {"at": int(time.time()), "rows": rows})
+            found = read(ctx.state)
+            rows = {r["id"]: r for r in found["rows"]} | {key: row}
+            found["rows"] = [rows[k] for k in keys if k in rows]
+            save(ctx.state, found)
+        save(ctx.state, {"at": int(time.time()), "rows": found["rows"]})
     finally:
         running.release()
 
