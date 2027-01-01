@@ -345,7 +345,7 @@ if [ -n "$PEER" ] && pct status "$SYNCTHING_CTID" 2>/dev/null | grep running >/d
     step "Looking for a newer backup on $PEER"
     # shellcheck disable=SC2016  # the container fills these in
     pct exec "$SYNCTHING_CTID" -- sh -c '
-        cd "$1" 2>/dev/null || exit 0
+        cd "$1" 2>/dev/null || { tar -T /dev/null -cf -; exit; }
         find . -type f ! -name ".*" ! -name "*.new" ! -path "*/.st*" -newermt "@$2" -print0 |
             tar --null -T - -cf -' sh /srv/syncthing/InfraBackup \
         "$(stat -c %Y infra-backup.tgz)" </dev/null | tar --ignore-zeros --no-same-owner -xvf - | sed 's/^/  /'
