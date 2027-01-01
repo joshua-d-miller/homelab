@@ -24,7 +24,7 @@
 # ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::: #
 import difflib, json, re
 
-import firewall, lists
+import containers, firewall, lists
 from adopt import HEAD, KINDS, SYSTEMS, block, found, names, tidy
 from clients import ApiError
 from jobkit import Field, Job, Plan, Step, Stop
@@ -74,6 +74,8 @@ def look(ctx, facts):
     for part, system in SYSTEMS.items():
         if part != "opnsense" and not ctx.code.maybe(f"{part}/settings.tf"):
             continue
+        if part == "proxmox":
+            containers.follow(ctx)  # one that was moved to another host is no change
         if ctx.code.differs(part):
             tf = ctx.code.plan(part, deletes=True)
             tf.discard()

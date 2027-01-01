@@ -1188,9 +1188,13 @@ class Adopt(unittest.TestCase):
 
     def match(self, plans, lost=(), wifi_says="Omada already matches the code"):
         ctx = mock.Mock(settings=SETTINGS)
-        ctx.code.read.return_value = {}
+        app = {"app": {"id": 209, "node": "one"}}
+        ctx.code.read = lambda f: copy.deepcopy(app) if f == containers.FILE else {}
+        ctx.proxmox.get = lambda path: [{"vmid": 209, "node": "two"}]
 
         def plan(part):
+            if part == "proxmox":  # one that was moved by hand must not look gone
+                ctx.code.move.assert_called_with({209: "two"})
             changes = plans[part].pop(0)
             if isinstance(changes, Exception):
                 raise changes
@@ -2949,6 +2953,12 @@ class ByHand(unittest.TestCase):
         self.assertEqual(unread, [])
         ctx.opnsense.call.side_effect = clients.ApiError("no answer")
         self.assertEqual(byhand.look(ctx, {})[1], ["OPNsense, DNS name: no answer"])
+        with mock.patch.object(containers, "follow") as follow:
+            byhand.look(ctx, {})
+            follow.assert_not_called()  # the code has nothing of Proxmox
+            ctx.code.maybe = {"proxmox/settings.tf": "x"}.get
+            byhand.look(ctx, {})
+            follow.assert_called_once_with(ctx)
 
     def test_keep_changes_one_block_and_leaves_the_rest(self):
         new = self.TF.replace('"A"', '"New"')
