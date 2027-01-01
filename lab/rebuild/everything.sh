@@ -144,6 +144,12 @@ if [ -e .infra-unfinished ] && pct status "$CTID" >/dev/null 2>&1; then
 fi
 if pct status "$CTID" >/dev/null 2>&1; then
     step "The page is there already"
+    # The page builds its containers from this. A new one gets it by itself.
+    if ! pveam list local | grep 'debian-13-standard.*amd64' >/dev/null; then
+        pveam update >/dev/null
+        pveam download local "$(pveam available --section system |
+            awk '$2 ~ /^debian-13-standard.*amd64/ {print $2}' | sort -V | tail -n 1)" >/dev/null
+    fi
     # It still works on another host, and this is the one it does its work through.
     MAIN="$(pct exec "$CTID" -- python3 -Ic 'import json
 print(json.load(open("/opt/homelab-private/config/settings.json"))["proxmox_host"])')"
